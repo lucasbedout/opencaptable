@@ -1,0 +1,118 @@
+/* Allo design system tokens, vendored from themobilefirstco/allo-design-system@f9875e3 src/tokens.css.
+   Primitive scales only (colors, radius, shadows, motion). Allo's font-size scale is NOT imported:
+   it redefines text-xs/xl/2xl/3xl and would change the dashboard layout. Role aliases live in
+   app/globals.css. Re-sync: see docs/design-system.md. */
+@theme {
+  --color-neutral-0: #ffffff;
+  --color-neutral-100: #0d261e;
+  --color-neutral-90: #203a31;
+  --color-neutral-80: #3b504a;
+  --color-neutral-70: #516862;
+  --color-neutral-60: #6f8580;
+  --color-neutral-50: #849d96;
+  --color-neutral-40: #a0b3ad;
+  --color-neutral-30: #c0cbc7;
+  --color-neutral-20: #d2dfdb;
+  --color-neutral-10: #eaf1ee;
+  --color-neutral-5: #f3f7f6;
+  --color-neutral-3: #f7faf9;
+  --color-secondary-100: #b89530;
+  --color-secondary-80: #e5b635;
+  --color-secondary-60: #ecc85a;
+  --color-secondary-30: #f5e0a0;
+  --color-secondary-10: #faf1d8;
+  --color-secondary-5: #fdf8ec;
+  --color-tertiary-100: #8b4dd6;
+  --color-tertiary-dark: #6322ad;
+  --color-tertiary-60: #b07de8;
+  --color-tertiary-30: #d9c4f2;
+  --color-tertiary-10: #f0e8fa;
+  --color-tertiary-5: #f8f5fc;
+  --color-primary-darkest: #004734;
+  --color-primary-dark: #006647;
+  --color-primary-default: #008f63;
+  --color-primary-bright: #1a986c;
+  --color-primary-medium: #cce8df;
+  --color-primary-light: #f0faf6;
+  --color-neutral-alpha-5: rgba(13, 38, 30, 0.05); /* hover */
+  --color-neutral-alpha-10: rgba(13, 38, 30, 0.1); /* active/pressed */
+  --color-neutral-alpha-50: rgba(13, 38, 30, 0.3);
+  --color-neutral-alpha-60: rgba(13, 38, 30, 0.6); /* bottom sheet */
+  --color-white-100: #ffffff;
+  --color-white-80: rgba(255, 255, 255, 0.8);
+  --color-white-60: rgba(255, 255, 255, 0.6);
+  --color-white-40: rgba(255, 255, 255, 0.4);
+  --color-white-20: rgba(255, 255, 255, 0.2);
+  --color-white-10: rgba(255, 255, 255, 0.1);
+  --color-white-5: rgba(255, 255, 255, 0.05);
+  --color-black-100: #0d261e;
+  --color-status-warning: #ff881f;
+  --color-status-danger: #ed3821;
+  --color-status-success: #12b86a;
+  --color-status-warning-light: #fff0e0;
+  --color-status-danger-light: #fdecea;
+  --color-status-success-light: #e0f9ea;
+  --color-status-warning-dark: #c2410c;
+  --color-status-danger-dark: #b71d11;
+  --color-extra-answer: #2fd159;
+  --color-extra-answer-dark: #2cc654;
+  --color-extra-decline: #ff4539;
+  --color-extra-voip: #4576ed;
+  --color-extra-voip-light: #ecf1fd;
+  --color-extra-voip-dark: #1e3fb8;
+  --color-extra-message: #e6faf0;
+  --color-extra-yellow: #ffc300;
+  --color-extra-orange: #ff8d28;
+  --color-extra-pink: #eb00eb;
+  --color-extra-pink-light: #fde5fd;
+  --color-extra-pink-dark: #9a009a;
+  --color-extra-blue: #24b3f5;
+  --color-extra-teal-light: #cffafe;
+  --color-extra-teal: #0e7490;
+  --color-extra-teal-dark: #155e75;
+  --color-chart-1: #009a5c;
+  --color-chart-2: #427fd8;
+  --color-chart-3: #b9579c;
+  --color-chart-4: #b28700;
+  --color-chart-5: #8f68cb;
+  --color-chart-6: #d67228;
+  --color-chart-7: #00939a;
+  --color-chart-8: #ca5551;
+  --color-chart-seq-1: #77c49c;
+  --color-chart-seq-2: #3baf7b;
+  --color-chart-seq-3: #06915f;
+  --color-chart-seq-4: #007149;
+  --color-chart-seq-5: #075235;
+  --color-gradient-green-start: #005c48;
+  --color-gradient-green-end: #001f1d;
+  --color-gradient-brand-dark: linear-gradient(45deg, #001f1d 10%, #005c48 90%);
+  --color-gradient-primary: linear-gradient(45deg, #004734 10%, #006647 50%, #008f63 90%);
+  --color-gradient-secondary: linear-gradient(45deg, #b89530 10%, #e5b635 50%, #ecc85a 90%);
+  --color-gradient-tertiary: linear-gradient(45deg, #6b30c0 10%, #8b4dd6 50%, #b07de8 90%);
+  --radius-none: 0px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 20px;
+  --radius-full: 9999px;
+  --blur-2xs: 2px;
+  --ease-emphasized-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --duration-overlay-enter: 200ms;
+  --duration-overlay-exit: 120ms;
+  --duration-floating-enter: 120ms;
+  --duration-floating-exit: 90ms;
+  --duration-component: 150ms;
+  --shadow-xs: 0 1px 2px -1px color-mix(in srgb, var(--color-shadow) 4%, transparent), 0 1px 1px 0
+    color-mix(in srgb, var(--color-shadow) 4%, transparent);
+  --shadow-sm: 0 2px 4px -1px color-mix(in srgb, var(--color-shadow) 5%, transparent), 0 1px 2px -1px
+    color-mix(in srgb, var(--color-shadow) 4%, transparent);
+  --shadow-md: 0 4px 8px -3px color-mix(in srgb, var(--color-shadow) 6%, transparent), 0 2px 4px -2px
+    color-mix(in srgb, var(--color-shadow) 4%, transparent);
+  --shadow-lg: 0 8px 18px -5px color-mix(in srgb, var(--color-shadow) 7%, transparent), 0 4px 8px -4px
+    color-mix(in srgb, var(--color-shadow) 5%, transparent);
+  --shadow-xl: 0 16px 30px -8px color-mix(in srgb, var(--color-shadow) 8%, transparent), 0 6px 14px -5px
+    color-mix(in srgb, var(--color-shadow) 5%, transparent);
+}

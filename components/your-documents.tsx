@@ -1,0 +1,40 @@
+"use client";
+
+import { FileText } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FOLDER_LABELS } from "@/lib/documents";
+import type { DocumentFolder } from "@/lib/database.types";
+
+export interface HolderDocument {
+  id: string;
+  title: string;
+  folder: DocumentFolder;
+  created_at: string;
+}
+
+/** Documents linked to the signed-in holder's own grants and profile. Opens via a 2-minute link. */
+export function YourDocuments({ documents }: { documents: HolderDocument[] }) {
+  if (documents.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Your documents</CardTitle>
+        <CardDescription>The signed documents behind your equity. Only you and the admins can open them.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y divide-border">
+          {documents.map((d) => (
+            <li key={d.id} className="py-2.5 flex items-center gap-3">
+              <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+              <a href={`/api/documents/${d.id}`} target="_blank" rel="noreferrer" className="flex-1 text-sm font-medium hover:underline">
+                {d.title}
+              </a>
+              <span className="text-xs text-muted-foreground">{FOLDER_LABELS[d.folder]}</span>
+              <span className="text-xs text-muted-foreground">{new Date(d.created_at).toLocaleDateString()}</span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}

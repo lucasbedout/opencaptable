@@ -1,0 +1,125 @@
+// Plain-English sentences for equity_audit_log rows (admin Activity tab). Pure: no I/O.
+
+export interface AuditEntry {
+  id: number;
+  created_at: string;
+  actor: string;
+  action: string;
+  entity: string;
+  entity_id: string | null;
+  before: unknown;
+  after: unknown;
+  source_document: string | null;
+  reason: string | null;
+  via: string | null;
+  approved_by: string | null;
+  document_id: string | null;
+}
+
+type Row = Record<string, unknown>;
+const obj = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
+const n = (v: unknown) => (typeof v === "number" ? v : Number(v));
+const fmt = (v: unknown) => (Number.isFinite(n(v)) ? n(v).toLocaleString("en-US") : String(v));
+
+/** "agent:grok-bot" -> "grok-bot", "admin:a@b.co" -> "a@b.co". */
+export function actorLabel(actor: string): string {
+  if (actor.startsWith("unattributed:")) return "An unattributed database change";
+  const i = actor.indexOf(":");
+  return i >= 0 ? actor.slice(i + 1) : actor;
+}
+
+export function actorKind(actor: string): "agent" | "admin" | "self" | "system" | "unknown" {
+  if (actor.startsWith("agent:")) return "agent";
+  if (actor.startsWith("admin:")) return "admin";
+  if (actor.startsWith("self:")) return "self";
+  if (actor.startsWith("system:")) return "system";
+  return "unknown";
+}
+
+/** "mcp:Claude Code" -> "via MCP (Claude Code)". */
+export function viaLabel(via: string | null): string | null {
+  if (!via) return null;
+  if (via.startsWith("mcp:")) return `via MCP (${via.slice(4)})`;
+  if (via === "api") return "via the API";
+  if (via === "admin-ui") return "from the admin page";
+  if (via === "sign-in") return "at first sign-in";
+  return `via ${via}`;
+}
+
+function changedKeys(before: Row, after: Row): string[] {
+  const ignore = new Set([
+    "updated_at",
+    "updated_by",
+    "change_reason",
+    "source_document",
+    "changed_via",
+    "approved_by",
+    "verified_at",
+    "document_id",
+  ]);
+  return Object.keys(after).filter((k) => !ignore.has(k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+}
+
+/** One sentence, without the actor: "granted 200 BSPCE to Alice Martin". */
+export function describeChange(e: AuditEntry, people: Record<string, string>): string {
+  const before = obj(e.before);
+  const after = obj(e.after);
+  const row = Object.keys(after).length ? after : before;
+  const person = (id: unknown) => (typeof id === "string" && people[id]) || "someone";
+
+  switch (e.entity) {
+    case "allocations": {
+      const grant = `${fmt(row.shares)} ${String(row.equity_type ?? "")}`.trim();
+      const who = person(row.user_id);
+      if (e.action === "INSERT") return `granted ${grant} to ${who}`;
+      if (e.action === "DELETE") return `deleted a grant of ${grant} (${who})`;
+      if (!before.cancelled_at && after.cancelled_at) return `cancelled ${who}'s grant of ${grant}`;
+      if (before.termination_date !== after.termination_date)
+        return after.termination_date
+          ? `set ${who}'s departure date to ${after.termination_date}`
+          : `cleared ${who}'s departure date`;
+      if (before.exercised_shares !== after.exercised_shares || before.lapsed_shares !== after.lapsed_shares) {
+        const cleared = n(before.pending_exercise_shares) > 0 && !(n(after.pending_exercise_shares) > 0);
+        const recorded = `recorded ${fmt(after.exercised_shares)} exercised and ${fmt(after.lapsed_shares)} lapsed on ${who}'s grant of ${grant}`;
+        return cleared ? `${recorded} and cleared the pending exercise` : recorded;
+      }
+      if (
+        before.pending_exercise_shares !== after.pending_exercise_shares ||
+        before.pending_exercise_date !== after.pending_exercise_date ||
+        before.pending_exercise_note !== after.pending_exercise_note
+      ) {
+        const pendingBefore = n(before.pending_exercise_shares);
+        const pendingAfter = n(after.pending_exercise_shares);
+        if (!(pendingAfter > 0)) return `cleared the pending exercise on ${who}'s grant of ${grant}`;
+        if (!(pendingBefore > 0) || pendingBefore !== pendingAfter)
+          return `marked ${fmt(after.pending_exercise_shares)} shares pending exercise on ${who}'s grant of ${grant}`;
+        return `updated the pending exercise on ${who}'s grant of ${grant} (${fmt(after.pending_exercise_shares)} shares)`;
+      }
+      if (before.status !== after.status) return `marked ${who}'s grant of ${grant} as ${String(after.status)}`;
+      const keys = changedKeys(before, after);
+      return keys.length ? `updated ${who}'s grant of ${grant} (${keys.join(", ")})` : `confirmed ${who}'s grant of ${grant}`;
+    }
+    case "profiles": {
+      const name = String(row.full_name || row.email || "someone");
+      if (e.action === "INSERT") return `added ${name}`;
+      if (before.role !== after.role) return after.role === "admin" ? `made ${name} an admin` : `removed ${name}'s admin rights`;
+      if (before.email !== after.email) return `changed ${name}'s email from ${String(before.email)} to ${String(after.email)}`;
+      if (before.full_name !== after.full_name) return `renamed ${String(before.full_name || before.email)} to ${name}`;
+      return `updated ${name}`;
+    }
+    case "company_facts":
+      return `set the company fact ${String(row.key)}, effective ${String(row.effective_date)}`;
+    case "documents":
+      if (e.action === "INSERT") return row.replaces_id ? `uploaded a new version of "${String(row.title)}"` : `uploaded "${String(row.title)}"`;
+      if (!before.superseded_at && after.superseded_at) return `replaced "${String(row.title)}" with a newer version`;
+      return `updated "${String(row.title)}"`;
+    case "document_links": {
+      const target = row.allocation_id ? "a grant" : row.profile_id ? person(row.profile_id) : "a company fact";
+      if (e.action === "INSERT") return `linked a document to ${target}`;
+      if (!before.removed_at && after.removed_at) return `unlinked a document from ${target}`;
+      return `updated a document link`;
+    }
+    default:
+      return `${e.action.toLowerCase()} on ${e.entity}`;
+  }
+}

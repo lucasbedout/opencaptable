@@ -1,0 +1,159 @@
+// Hosted MCP server (Streamable HTTP, stateless, JSON responses).
+//
+// Connect an agent:
+//   claude mcp add --transport http equity <NEXT_PUBLIC_APP_URL>/api/mcp \
+//     --header "Authorization: Bearer eqa_..."
+//
+// Implements: initialize, notifications/*, ping, tools/list, tools/call.
+// No sessions and no SSE stream: every request is independent and authenticated.
+
+import { NextResponse } from "next/server";
+import { authenticateAgent, recordClientName, type AgentIdentity } from "@/lib/agent/auth";
+import { appConfig } from "@/lib/app-config";
+import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+function serverInfo() {
+  return { name: "equity", title: `${appConfig().companyName} equity (cap table)`, version: "1.1.0" };
+}
+
+function instructions(agent: AgentIdentity) {
+  const { companyName, appUrl, currency } = appConfig();
+  const writes =
+    agent.mode === "approval"
+      ? "- This token is in APPROVAL mode: every equity write returns status pending_approval and a change_id. Nothing on the cap table changes until an admin reviews the change and applies it. Pending changes expire after 7 days. Check them with get_change / list_pending_changes."
+      : "- This token is in LIVE mode: writes go live immediately on every employee's dashboard.";
+  return `${companyName} equity source of truth. Every grant and company fact on ${appUrl} comes from here.
+- Start with get_cap_table: it lists holders, grants, company facts and data-quality warnings.
+${writes}
+- Only write what a signed document (or a documented commitment, status "promised") states. Every write needs a reason and either source_document (where to find the document) or document_id.
+- Documents: upload the signed file with attach_document (applies directly, admin-only until linked), then pass its document_id to the write so the change points to the real file. link_document attaches an existing file. search_documents / get_document read them.
+- Holders see the documents linked to their own grants and profile. Never link a document that concerns other people to a holder.
+- Never delete: use cancel_grant for duplicates or grants that do not exist; use update_grant to correct a grant.
+- Legacy rows (verifiedAt null) were imported by hand and may be wrong; their grant_date holds the vesting start date. Reconcile them against the documents and fix them with update_grant (set both grant_date and vesting_start_date).
+- Exercises and lapses: record_exercise (totals per grant). A commitment to exercise, before the proof is on file, is set_pending_exercise; recording the exercise clears it. A holder whose login exists without a profile is repaired by upsert_holder; change_holder_email moves a holder to a new email.
+- Dates are YYYY-MM-DD (funding round dates may be YYYY-MM, YYYY or null). Money is ${currency}.`;
+}
+
+type JsonRpcId = string | number | null;
+interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id?: JsonRpcId;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+function rpcResult(id: JsonRpcId, result: unknown) {
+  return { jsonrpc: "2.0" as const, id, result };
+}
+function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown) {
+  return { jsonrpc: "2.0" as const, id, error: { code, message, ...(data !== undefined ? { data } : {}) } };
+}
+
+async function handle(msg: JsonRpcRequest, agentIn: AgentIdentity) {
+  const id = msg.id ?? null;
+  let agent = agentIn;
+  switch (msg.method) {
+    case "initialize": {
+      // Remember the client ("claude-code", "Claude Desktop", ...) so every later, stateless
+      // call from this token is recorded as "via MCP (<client>)".
+      const clientInfo = msg.params?.clientInfo as { name?: unknown; title?: unknown } | undefined;
+      agent = await recordClientName(agent, clientInfo?.title ?? clientInfo?.name);
+      const requested = String(msg.params?.protocolVersion ?? "");
+      return rpcResult(id, {
+        protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: serverInfo(),
+        instructions: instructions(agent),
+      });
+    }
+    case "ping":
+      return rpcResult(id, {});
+    case "tools/list":
+      return rpcResult(id, {
+        tools: TOOLS.filter((t) => agent.scopes.includes(t.scope)).map((t) => ({
+          name: t.name,
+          title: t.title,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          annotations: {
+            title: t.title,
+            readOnlyHint: t.scope === "read",
+            destructiveHint: t.destructive === true,
+            idempotentHint: t.scope === "read",
+            openWorldHint: false,
+          },
+        })),
+      });
+    case "tools/call": {
+      const name = String(msg.params?.name ?? "");
+      try {
+        const result = await runTool(name, msg.params?.arguments, { agent });
+        const structured = result !== null && typeof result === "object" && !Array.isArray(result) ? result : { result };
+        return rpcResult(id, {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          structuredContent: structured,
+          isError: false,
+        });
+      } catch (e) {
+        const err = e instanceof ToolError ? e : new ToolError("Internal error", "internal");
+        if (!(e instanceof ToolError)) console.error("[mcp] tool crashed:", name, e);
+        // Tool failures are results with isError so the model can read and fix them.
+        return rpcResult(id, {
+          content: [{ type: "text", text: JSON.stringify({ error: err.code, message: err.message, details: err.details }, null, 2) }],
+          isError: true,
+        });
+      }
+    }
+    default:
+      return rpcError(id, -32601, `Method not found: ${msg.method}`);
+  }
+}
+
+export async function POST(request: Request) {
+  const agent = await authenticateAgent(request, "mcp");
+  if (!agent) {
+    return NextResponse.json(rpcError(null, -32001, "Unauthorized: send Authorization: Bearer <agent token>"), {
+      status: 401,
+      headers: { "WWW-Authenticate": 'Bearer realm="equity"' },
+    });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(rpcError(null, -32700, "Parse error"), { status: 400 });
+  }
+
+  const batch = Array.isArray(body);
+  const messages = (batch ? body : [body]) as JsonRpcRequest[];
+  if (messages.length === 0 || messages.length > 20) {
+    return NextResponse.json(rpcError(null, -32600, "Invalid request"), { status: 400 });
+  }
+
+  const responses = [];
+  for (const msg of messages) {
+    if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+      responses.push(rpcError(null, -32600, "Invalid request"));
+      continue;
+    }
+    const isNotification = msg.id === undefined;
+    if (isNotification) continue; // notifications/initialized etc.: nothing to answer
+    responses.push(await handle(msg, agent));
+  }
+
+  if (responses.length === 0) return new Response(null, { status: 202 });
+  return NextResponse.json(batch ? responses : responses[0]);
+}
+
+// No server-initiated stream and no sessions.
+export async function GET() {
+  return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+}
+export async function DELETE() {
+  return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+}

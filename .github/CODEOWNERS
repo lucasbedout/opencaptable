@@ -1,0 +1,8 @@
+# Default owner for everything in this repo.
+* @theGoillot
+
+# Equity math and constants are the highest-stakes code — flag for review.
+/lib/calculations.ts @theGoillot
+/lib/constants.ts @theGoillot
+/lib/constants-public.ts @theGoillot
+/supabase/migrations/ @theGoillot

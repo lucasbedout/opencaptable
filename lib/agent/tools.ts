@@ -1,0 +1,1631 @@
+// Agent tools: the single implementation behind /api/mcp (MCP) and /api/agent/* (REST).
+//
+// Writes go live immediately. Safety comes from:
+//   - scoped tokens (read / write), actor recorded on every row;
+//   - source_document + reason required on every write;
+//   - the DB audit trigger (before/after of every change, append-only);
+//   - no hard deletes: grants are cancelled, company facts are superseded;
+//   - duplicate-grant rejection and validation of every field.
+
+import { createAdminClient } from "@/lib/supabase/admin";
+import { getCompanyFacts } from "@/lib/company-facts.server";
+import {
+  COMPANY_FACT_KEYS,
+  validateFactValue,
+  validateVestingTerms,
+  type CompanyFactKey,
+  type CompanyFacts,
+} from "@/lib/company-facts";
+import { calculateEquity, getStrikePrice, parseDateOnly, resolveTerms, toDateOnly, todayUTC, vestedSharesAt } from "@/lib/calculations";
+import {
+  mergePendingExerciseInput,
+  pendingAfterRecordedExercise,
+  pendingExerciseColumns,
+  pendingExerciseAmount,
+  formatAmount,
+  resolvePendingExercise,
+  type PendingExerciseState,
+} from "@/lib/pending-exercise";
+import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
+import type { DbAllocation, DbAllocationUpdate, DbDocument, Json, Profile } from "@/lib/database.types";
+import {
+  DocumentError,
+  MAX_INLINE_DOCUMENT_BYTES,
+  isFolder,
+  signedDocumentUrl,
+  storeDocument,
+} from "@/lib/documents.server";
+import { DOCUMENT_FOLDERS, FOLDER_HINTS } from "@/lib/documents";
+import type { AgentIdentity, AgentScope } from "./auth";
+
+export class ToolError extends Error {
+  constructor(
+    message: string,
+    public code: "invalid_input" | "not_found" | "conflict" | "forbidden" | "internal" = "invalid_input",
+    public details?: unknown
+  ) {
+    super(message);
+  }
+}
+
+export interface ToolContext {
+  agent: AgentIdentity;
+  /** Validate and describe the change, write nothing (approval mode). */
+  dryRun?: boolean;
+  /** Set when an admin applies a pending change: written to approved_by. */
+  approvedBy?: string;
+  /** Set when an admin applies a pending change: skips the approval gate. */
+  applyingChangeId?: string;
+}
+
+/** What a write would do. Returned by a dry run, stored on the pending change. */
+export interface ChangePreview {
+  summary: string;
+  entity: "allocations" | "profiles" | "company_facts" | "documents" | "document_links";
+  entityId: string | null;
+  before: unknown;
+  after: unknown;
+  /** Row version the change was computed against (updated_at / latest fact id). Stale check on apply. */
+  targetVersion: string | null;
+  warnings?: string[];
+}
+
+/** Thrown by a write handler in dry-run mode, right before it would write. */
+export class Staged {
+  constructor(public preview: ChangePreview) {}
+}
+
+function stage(ctx: ToolContext, preview: ChangePreview) {
+  if (ctx.dryRun) throw new Staged(preview);
+}
+
+/** Attribution columns for profiles / allocations writes. */
+function attr(ctx: ToolContext) {
+  return { updated_by: ctx.agent.actor, changed_via: ctx.agent.via, approved_by: ctx.approvedBy ?? null };
+}
+
+export interface ToolDef {
+  name: string;
+  title: string;
+  description: string;
+  scope: AgentScope;
+  destructive?: boolean;
+  inputSchema: Record<string, unknown>;
+  handler: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Argument helpers
+// ---------------------------------------------------------------------------
+
+type Args = Record<string, unknown>;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EQUITY_TYPES = ["BSPCE", "BSA", "SO"] as const;
+
+function has(args: Args, key: string) {
+  return Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined;
+}
+
+function str(args: Args, key: string, required: true): string;
+function str(args: Args, key: string, required?: false): string | undefined;
+function str(args: Args, key: string, required = false): string | undefined {
+  const v = args[key];
+  if (v === undefined || v === null || v === "") {
+    if (required) throw new ToolError(`${key} is required`);
+    return undefined;
+  }
+  if (typeof v !== "string") throw new ToolError(`${key} must be a string`);
+  const t = v.trim();
+  if (required && t.length === 0) throw new ToolError(`${key} is required`);
+  if (t.length > 2000) throw new ToolError(`${key} is too long`);
+  return t;
+}
+
+function dateArg(args: Args, key: string, required: true): string;
+function dateArg(args: Args, key: string, required?: false): string | undefined;
+function dateArg(args: Args, key: string, required = false): string | undefined {
+  const v = str(args, key, required as false);
+  if (v === undefined) return undefined;
+  if (!DATE_RE.test(v) || isNaN(Date.parse(v)) || toDateOnly(parseDateOnly(v)) !== v)
+    throw new ToolError(`${key} must be a real date in YYYY-MM-DD format`);
+  return v;
+}
+
+function numArg(args: Args, key: string, opts: { required?: boolean; integer?: boolean; min?: number } = {}) {
+  const v = args[key];
+  if (v === undefined || v === null) {
+    if (opts.required) throw new ToolError(`${key} is required`);
+    return undefined;
+  }
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new ToolError(`${key} must be a number`);
+  if (opts.integer && !Number.isInteger(v)) throw new ToolError(`${key} must be an integer`);
+  if (opts.min !== undefined && v < opts.min) throw new ToolError(`${key} must be >= ${opts.min}`);
+  return v;
+}
+
+function uuidArg(args: Args, key: string): string {
+  const v = str(args, key, true);
+  if (!UUID_RE.test(v)) throw new ToolError(`${key} must be a UUID`);
+  return v;
+}
+
+function emailArg(args: Args, key = "email"): string {
+  const v = str(args, key, true).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new ToolError(`${key} must be an email address`);
+  return v;
+}
+
+function equityTypeArg(args: Args, key: string, required: boolean) {
+  const v = str(args, key, required as false);
+  if (v === undefined) return undefined;
+  if (!(EQUITY_TYPES as readonly string[]).includes(v)) throw new ToolError(`${key} must be one of ${EQUITY_TYPES.join(", ")}`);
+  return v as (typeof EQUITY_TYPES)[number];
+}
+
+/**
+ * source_document + reason, and optionally document_id (a file uploaded with attach_document).
+ * With a document_id, source_document defaults to the file's title.
+ */
+async function provenanceArgs(args: Args) {
+  const reason = str(args, "reason", true);
+  const document_id = has(args, "document_id") ? uuidArg(args, "document_id") : null;
+  let source_document = str(args, "source_document");
+  if (document_id) {
+    const { data, error } = await db().from("documents").select("id, title, file_name").eq("id", document_id).maybeSingle();
+    if (error) throw new ToolError(error.message, "internal");
+    if (!data) throw new ToolError(`Document ${document_id} not found. Upload it with attach_document first.`, "not_found");
+    source_document ??= `${data.title} (${data.file_name})`;
+  }
+  if (!source_document) throw new ToolError("source_document is required (or pass document_id)");
+  if (source_document.length < 3) throw new ToolError("source_document must identify the signed document");
+  return { source_document, reason, document_id };
+}
+
+/** Link a document to a grant / holder / fact as part of a write. Idempotent. */
+async function linkDocument(
+  documentId: string | null,
+  target: { allocation_id?: string; profile_id?: string; company_fact_id?: string },
+  ctx: ToolContext
+) {
+  if (!documentId) return;
+  const supabase = db();
+  let q = supabase.from("document_links").select("id").eq("document_id", documentId).is("removed_at", null);
+  q = target.allocation_id ? q.eq("allocation_id", target.allocation_id) : q.is("allocation_id", null);
+  q = target.profile_id ? q.eq("profile_id", target.profile_id) : q.is("profile_id", null);
+  q = target.company_fact_id ? q.eq("company_fact_id", target.company_fact_id) : q.is("company_fact_id", null);
+  const { data: existing } = await q.maybeSingle();
+  if (existing) return;
+  const { error } = await supabase
+    .from("document_links")
+    .insert({ document_id: documentId, ...target, created_by: ctx.agent.actor });
+  if (error) throw new ToolError(`Could not link the document: ${error.message}`, "internal");
+}
+
+// ---------------------------------------------------------------------------
+// Data access
+// ---------------------------------------------------------------------------
+
+function db() {
+  return createAdminClient();
+}
+
+function escapeLike(s: string) {
+  return s.replace(/[\\%_]/g, (m) => `\\${m}`);
+}
+
+async function findHolder(email: string): Promise<Profile | null> {
+  const { data, error } = await db().from("profiles").select("*").ilike("email", escapeLike(email)).maybeSingle();
+  if (error) throw new ToolError(error.message, "internal");
+  return data as Profile | null;
+}
+
+/** Auth login for an email, or null. Small user base: page through listUsers. */
+async function findAuthUserByEmail(email: string): Promise<{ id: string; email?: string } | null> {
+  const target = email.toLowerCase();
+  for (let page = 1; page <= 50; page++) {
+    const { data, error } = await db().auth.admin.listUsers({ page, perPage: 200 });
+    if (error) throw new ToolError(error.message, "internal");
+    const hit = data.users.find((u) => u.email?.toLowerCase() === target);
+    if (hit) return { id: hit.id, email: hit.email };
+    if (data.users.length < 200) return null;
+  }
+  return null;
+}
+
+async function requireHolder(email: string): Promise<Profile> {
+  const holder = await findHolder(email);
+  if (!holder) throw new ToolError(`No holder with email ${email}. Call upsert_holder first.`, "not_found");
+  return holder;
+}
+
+async function getGrant(id: string): Promise<DbAllocation> {
+  const { data, error } = await db().from("allocations").select("*").eq("id", id).maybeSingle();
+  if (error) throw new ToolError(error.message, "internal");
+  if (!data) throw new ToolError(`Grant ${id} not found`, "not_found");
+  return data as DbAllocation;
+}
+
+function pendingPosition(row: DbAllocation): PendingExerciseState & {
+  shares: number;
+  exercisedShares: number;
+  lapsedShares: number;
+} {
+  return {
+    shares: row.shares,
+    exercisedShares: row.exercised_shares ?? 0,
+    lapsedShares: row.lapsed_shares ?? 0,
+    pendingExerciseShares: row.pending_exercise_shares ?? 0,
+    pendingExerciseDate: row.pending_exercise_date,
+    pendingExerciseNote: row.pending_exercise_note,
+  };
+}
+
+/** "Alice Martin's 1,200 BSPCE (BSPCE 2025-1)": for change summaries an admin can read at a glance. */
+async function grantLabel(g: DbAllocation): Promise<string> {
+  const { data } = await db().from("profiles").select("full_name, email").eq("id", g.user_id).maybeSingle();
+  const who = data?.full_name || data?.email || "unknown holder";
+  return `${who}'s ${g.shares.toLocaleString("en-US")} ${g.equity_type}${g.grant_reference ? ` (${g.grant_reference})` : ""}`;
+}
+
+function summarizeHolder(profile: Pick<Profile, "id" | "email" | "full_name">, rows: DbAllocation[], facts: CompanyFacts) {
+  const grants = rows.map(dbToApi);
+  const active = grants.filter((g) => !g.cancelledAt);
+  const base = {
+    email: profile.email,
+    full_name: profile.full_name,
+    holder_id: profile.id,
+  };
+  if (active.length === 0) {
+    return { ...base, total_shares: 0, vested_shares: 0, vested_pct: 0, next_vesting: null, grants: grants.map((g) => ({ ...g, vestedShares: 0 })) };
+  }
+  const calc = calculateEquity({ allocations: active.map(apiToAllocation) }, facts);
+  const byId = new Map(calc.allocations.map((c) => [c.id, c]));
+  return {
+    ...base,
+    total_shares: calc.totalShares,
+    vested_shares: calc.totalVestedShares,
+    vested_pct: Math.round(calc.combinedVestingPercentage * 100) / 100,
+    ownership_pct: Math.round(calc.percentageOwnership * 10000) / 10000,
+    next_vesting: calc.nextVestingMilestone ? toDateOnly(calc.nextVestingMilestone) : null,
+    grants: grants.map((g) => {
+      const c = byId.get(g.id);
+      return {
+        ...g,
+        vestedShares: c?.vestedShares ?? 0,
+        effectiveTerms: c?.terms ?? null,
+        cliffDate: c ? toDateOnly(c.cliffDate) : null,
+        vestingEndDate: c ? toDateOnly(c.vestingEndDate) : null,
+      };
+    }),
+  };
+}
+
+function duplicateKey(g: Pick<ApiAllocation, "equityType" | "shares">, userId: string) {
+  return `${userId}|${g.equityType}|${g.shares}`;
+}
+
+// ---------------------------------------------------------------------------
+// Shared schema fragments
+// ---------------------------------------------------------------------------
+
+const PROVENANCE_PROPS = {
+  source_document: {
+    type: "string",
+    description:
+      "The signed document this change comes from, precise enough to find it again (file name / Drive URL / e-signature ID, and page if useful). Required unless document_id is given.",
+  },
+  document_id: {
+    type: "string",
+    description:
+      "ID of the file uploaded with attach_document that proves this change. Preferred over a text reference: the file is linked to the grant / holder / fact and opens from the audit log.",
+  },
+  reason: { type: "string", description: "Why this change is being made, in one sentence. Required." },
+};
+
+const DATE = { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" };
+
+const GRANT_FIELDS = {
+  shares: { type: "integer", minimum: 1, description: "Number of shares / warrants / options." },
+  equity_type: { type: "string", enum: [...EQUITY_TYPES] },
+  grant_date: { ...DATE, description: "Board / grant date (decides the strike tier)." },
+  vesting_start_date: { ...DATE, description: "Date vesting counts from. Defaults to grant_date." },
+  signature_date: { ...DATE, description: "Date the holder signed." },
+  strike_price: { type: "number", minimum: 0, description: "Exercise price per share in EUR, as written in the document." },
+  subscription_price: {
+    type: "number",
+    minimum: 0,
+    description: "Price paid per share to subscribe (BSA). 0 for BSPCE / SO.",
+  },
+  status: { type: "string", enum: ["signed", "promised"], description: "signed = executed document; promised = committed, not yet signed." },
+  grant_reference: { type: "string", description: "Tranche / plan name, e.g. 'BSA 2026-2'." },
+  cliff_months: { type: "integer", minimum: 0, description: "Per-grant cliff. Omit to use the company default." },
+  vesting_months: { type: "integer", minimum: 1, description: "Per-grant total vesting length. Omit for the company default." },
+  vesting_yearly_pct: {
+    type: "array",
+    items: { type: "number" },
+    description: "Per-year vesting %, e.g. [10,20,30,40]; [] = linear. Omit for the company default.",
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: "get_cap_table",
+    title: "Get cap table",
+    scope: "read",
+    description:
+      "Full equity picture: company facts in effect (with source), every holder with their grants and vesting, pool usage, and data-quality warnings (unverified grants, likely duplicates, pool overrun, strike mismatches). Start here.",
+    inputSchema: {
+      type: "object",
+      properties: { include_cancelled: { type: "boolean", description: "Include cancelled grants (default false)." } },
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const includeCancelled = args.include_cancelled === true;
+      const supabase = db();
+      const [facts, profilesRes, allocRes] = await Promise.all([
+        getCompanyFacts(),
+        supabase.from("profiles").select("id, email, full_name"),
+        supabase.from("allocations").select("*").order("grant_date", { ascending: true }),
+      ]);
+      if (profilesRes.error) throw new ToolError(profilesRes.error.message, "internal");
+      if (allocRes.error) throw new ToolError(allocRes.error.message, "internal");
+
+      // select("*") is typed {} by supabase-js with the hand-written types: cast.
+      const rows = allocRes.data as DbAllocation[];
+      const byUser = new Map<string, DbAllocation[]>();
+      for (const r of rows) byUser.set(r.user_id, [...(byUser.get(r.user_id) ?? []), r]);
+
+      const holders = profilesRes.data
+        .filter((p) => byUser.has(p.id))
+        .map((p) => {
+          const s = summarizeHolder(p, byUser.get(p.id)!, facts);
+          return includeCancelled ? s : { ...s, grants: s.grants.filter((g) => !g.cancelledAt) };
+        })
+        .sort((a, b) => b.total_shares - a.total_shares);
+
+      const active = rows.filter((r) => !r.cancelled_at).map((r) => ({ row: r, api: dbToApi(r) }));
+      // Lapsed shares leave the totals and go back to the pool.
+      const held = (g: { api: ApiAllocation }) => g.api.shares - g.api.lapsedShares;
+      const grantedActive = active.reduce((s, g) => s + held(g), 0);
+      const signed = active.filter((g) => g.api.status === "signed").reduce((s, g) => s + held(g), 0);
+      const exercised = active.reduce((s, g) => s + g.api.exercisedShares, 0);
+      const lapsed = active.reduce((s, g) => s + g.api.lapsedShares, 0);
+      const pendingExercise = active.reduce((s, g) => s + g.api.pendingExerciseShares, 0);
+      const pendingExerciseAmountTotal =
+        Math.round(active.reduce((s, g) => s + g.api.pendingExerciseAmount, 0) * 100) / 100;
+      const byType = Object.fromEntries(
+        EQUITY_TYPES.map((t) => [t, active.filter((g) => g.api.equityType === t).reduce((s, g) => s + held(g), 0)])
+      );
+
+      const warnings: string[] = [];
+      if (facts.source === "code-fallback")
+        warnings.push("Some company facts are missing from the database and use neutral defaults (zero). Record them with set_company_fact.");
+      for (const [key, p] of Object.entries(facts.provenance)) {
+        if (!p.sourceDocument) warnings.push(`Company fact '${key}' has no source document (legacy import).`);
+      }
+      const unverified = active.filter((g) => !g.api.verifiedAt);
+      if (unverified.length)
+        warnings.push(`${unverified.length} active grant(s) never verified against a signed document: ${unverified.map((g) => g.api.id).join(", ")}`);
+
+      const dupes = new Map<string, string[]>();
+      for (const g of active) {
+        const k = duplicateKey(g.api, g.row.user_id);
+        dupes.set(k, [...(dupes.get(k) ?? []), g.api.id]);
+      }
+      for (const ids of dupes.values()) {
+        if (ids.length > 1) warnings.push(`Possible duplicate grants (same holder, type and share count): ${ids.join(", ")}`);
+      }
+      if (grantedActive > facts.esopPoolShares)
+        warnings.push(`Active grants (${grantedActive}) exceed the ESOP pool (${facts.esopPoolShares}).`);
+      for (const g of active) {
+        const expected = getStrikePrice(parseDateOnly(g.api.grantDate), facts.strikeTiers).price;
+        if (Math.abs(expected - g.api.strikePrice) > 0.005)
+          warnings.push(
+            `Grant ${g.api.id}: strike ${g.api.strikePrice} differs from the tier for grant_date ${g.api.grantDate} (${expected}). Check the document; legacy rows store the vesting date in grant_date.`
+          );
+      }
+      const orphan = rows.filter((r) => !profilesRes.data.some((p) => p.id === r.user_id));
+      if (orphan.length) warnings.push(`${orphan.length} grant(s) belong to no profile.`);
+      for (const h of holders) {
+        for (const g of h.grants) {
+          if (g.cancelledAt || g.pendingExerciseShares <= 0) continue;
+          if (g.pendingExerciseShares > g.vestedShares)
+            warnings.push(
+              `Grant ${g.id}: ${g.pendingExerciseShares} shares are pending exercise but only ${g.vestedShares} are vested.`
+            );
+        }
+      }
+
+      return {
+        as_of: toDateOnly(new Date()),
+        company_facts: facts,
+        totals: {
+          active_granted_shares: grantedActive,
+          signed_shares: signed,
+          promised_shares: grantedActive - signed,
+          exercised_shares: exercised,
+          lapsed_shares: lapsed,
+          pending_exercise_shares: pendingExercise,
+          pending_exercise_amount: pendingExerciseAmountTotal,
+          by_type: byType,
+          esop_pool_shares: facts.esopPoolShares,
+          pool_remaining: facts.esopPoolShares - grantedActive,
+          holders: holders.length,
+        },
+        holders,
+        warnings,
+      };
+    },
+  },
+  {
+    name: "get_holder",
+    title: "Get one holder",
+    scope: "read",
+    description: "One holder by email: profile, every grant (including cancelled), vesting per grant, next vesting date.",
+    inputSchema: {
+      type: "object",
+      properties: { email: { type: "string" } },
+      required: ["email"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const holder = await requireHolder(emailArg(args));
+      const [facts, res] = await Promise.all([
+        getCompanyFacts(),
+        db().from("allocations").select("*").eq("user_id", holder.id).order("grant_date"),
+      ]);
+      if (res.error) throw new ToolError(res.error.message, "internal");
+      return summarizeHolder(holder, res.data as DbAllocation[], facts);
+    },
+  },
+  {
+    name: "list_holders",
+    title: "List holders",
+    scope: "read",
+    description: "Every profile (people who can log in or hold equity) with their active share count.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    handler: async () => {
+      const supabase = db();
+      const [p, a] = await Promise.all([
+        supabase.from("profiles").select("id, email, full_name, role").order("email"),
+        supabase.from("allocations").select("user_id, shares, cancelled_at"),
+      ]);
+      if (p.error) throw new ToolError(p.error.message, "internal");
+      if (a.error) throw new ToolError(a.error.message, "internal");
+      return p.data.map((h) => {
+        const mine = a.data.filter((x) => x.user_id === h.id && !x.cancelled_at);
+        return { email: h.email, full_name: h.full_name, role: h.role, active_grants: mine.length, active_shares: mine.reduce((s, x) => s + x.shares, 0) };
+      });
+    },
+  },
+  {
+    name: "get_company_facts",
+    title: "Get company facts",
+    scope: "read",
+    description:
+      "Company facts in effect today (share price, 409A FMV, valuation, fully diluted shares, ESOP pool, default vesting, strike tiers, funding rounds, projection scenarios), with provenance. include_history returns every row ever written.",
+    inputSchema: {
+      type: "object",
+      properties: { include_history: { type: "boolean" } },
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const facts = await getCompanyFacts();
+      if (args.include_history !== true) return facts;
+      const { data, error } = await db().from("company_facts").select("*").order("key").order("effective_date", { ascending: false });
+      if (error) throw new ToolError(error.message, "internal");
+      return { current: facts, history: data };
+    },
+  },
+  {
+    name: "get_audit_log",
+    title: "Get audit log",
+    scope: "read",
+    description: "Change history (before/after) for grants and company facts, newest first. Filter by entity_id (grant or fact id) or actor.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        actor: { type: "string", description: "e.g. agent:legal-bot or admin:someone@company.com" },
+        limit: { type: "integer", minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const limit = numArg(args, "limit", { integer: true, min: 1 }) ?? 50;
+      let q = db().from("equity_audit_log").select("*").order("id", { ascending: false }).limit(Math.min(limit, 500));
+      const entityId = str(args, "entity_id");
+      const actor = str(args, "actor");
+      if (entityId) q = q.eq("entity_id", entityId);
+      if (actor) q = q.eq("actor", actor);
+      const { data, error } = await q;
+      if (error) throw new ToolError(error.message, "internal");
+      return data;
+    },
+  },
+
+  {
+    name: "search_documents",
+    title: "Search documents",
+    scope: "read",
+    description:
+      "Find documents in the store by text (title, file name), folder, grant or holder. Returns metadata and links, newest first. Superseded versions are excluded unless include_superseded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        folder: { type: "string", enum: [...DOCUMENT_FOLDERS] },
+        grant_id: { type: "string" },
+        holder_email: { type: "string" },
+        include_superseded: { type: "boolean" },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const supabase = db();
+      let ids: string[] | null = null;
+      if (has(args, "grant_id") || has(args, "holder_email")) {
+        let lq = supabase.from("document_links").select("document_id").is("removed_at", null);
+        if (has(args, "grant_id")) lq = lq.eq("allocation_id", uuidArg(args, "grant_id"));
+        if (has(args, "holder_email")) {
+          const h = await requireHolder(emailArg(args, "holder_email"));
+          const { data: grants } = await supabase.from("allocations").select("id").eq("user_id", h.id);
+          const grantIds = (grants ?? []).map((g) => g.id);
+          lq = lq.or([`profile_id.eq.${h.id}`, ...grantIds.map((g) => `allocation_id.eq.${g}`)].join(","));
+        }
+        const { data, error } = await lq;
+        if (error) throw new ToolError(error.message, "internal");
+        ids = [...new Set((data ?? []).map((l) => l.document_id))];
+        if (ids.length === 0) return [];
+      }
+      let q = supabase.from("documents").select("*").order("created_at", { ascending: false });
+      q = q.limit(Math.min(numArg(args, "limit", { integer: true, min: 1 }) ?? 50, 200));
+      if (ids) q = q.in("id", ids);
+      const folder = str(args, "folder");
+      if (folder) {
+        if (!isFolder(folder)) throw new ToolError(`folder must be one of ${DOCUMENT_FOLDERS.join(", ")}`);
+        q = q.eq("folder", folder);
+      }
+      if (args.include_superseded !== true) q = q.is("superseded_at", null);
+      const text = str(args, "query");
+      if (text) {
+        const like = `%${escapeLike(text).replace(/[,()]/g, " ")}%`;
+        q = q.or(`title.ilike.${like},file_name.ilike.${like}`);
+      }
+      const { data, error } = await q;
+      if (error) throw new ToolError(error.message, "internal");
+      return (data as DbDocument[]).map(describeDocument);
+    },
+  },
+  {
+    name: "get_document",
+    title: "Get a document",
+    scope: "read",
+    description:
+      "One document: metadata, what it is linked to, its version history, and a download URL valid for 2 minutes.",
+    inputSchema: {
+      type: "object",
+      properties: { document_id: { type: "string" } },
+      required: ["document_id"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const id = uuidArg(args, "document_id");
+      const supabase = db();
+      const { data: doc, error } = await supabase.from("documents").select("*").eq("id", id).maybeSingle();
+      if (error) throw new ToolError(error.message, "internal");
+      if (!doc) throw new ToolError(`Document ${id} not found`, "not_found");
+      const [{ data: links }, { data: newer }] = await Promise.all([
+        supabase.from("document_links").select("allocation_id, profile_id, company_fact_id, created_by, created_at").eq("document_id", id).is("removed_at", null),
+        supabase.from("documents").select("id, created_at").eq("replaces_id", id).maybeSingle(),
+      ]);
+      return {
+        ...describeDocument(doc as DbDocument),
+        links: links ?? [],
+        replaced_by: newer?.id ?? null,
+        download_url: await signedDocumentUrl(doc.storage_path, doc.file_name),
+        download_url_expires_in_seconds: 120,
+      };
+    },
+  },
+
+  // --------------------------- approval inbox ------------------------------
+  {
+    name: "list_pending_changes",
+    title: "List proposed changes",
+    scope: "read",
+    description:
+      "Changes this server is holding for admin approval (status pending), or the decided ones (status history: applied, rejected, expired, failed) with the admin's note.",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string", enum: ["pending", "history"] } },
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const { listChanges } = await import("./approvals");
+      const status = str(args, "status") === "history" ? "history" : "pending";
+      return (await listChanges(status, 100)).map(describeChange);
+    },
+  },
+  {
+    name: "get_change",
+    title: "Get a proposed change",
+    scope: "read",
+    description: "One proposed change with its before/after preview and, once decided, its status, the admin's note and the result.",
+    inputSchema: {
+      type: "object",
+      properties: { change_id: { type: "string" } },
+      required: ["change_id"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const id = uuidArg(args, "change_id");
+      const { data, error } = await db().from("pending_changes").select("*").eq("id", id).maybeSingle();
+      if (error) throw new ToolError(error.message, "internal");
+      if (!data) throw new ToolError(`Change ${id} not found`, "not_found");
+      return { ...describeChange(data), args: data.args, preview: data.preview, result: data.result };
+    },
+  },
+
+  // ------------------------------- writes ---------------------------------
+  {
+    name: "upsert_holder",
+    title: "Create or rename a holder",
+    scope: "write",
+    description:
+      "Create a holder (login account + profile, no email is sent) or update their full name. Never changes roles. Needed before create_grant for someone new. If a login already exists for the email but has no profile (broken record), the missing profile is created and linked to it.",
+    inputSchema: {
+      type: "object",
+      properties: { email: { type: "string" }, full_name: { type: "string" }, ...PROVENANCE_PROPS },
+      required: ["email", "full_name", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const email = emailArg(args);
+      const fullName = str(args, "full_name", true);
+      const reason = str(args, "reason", true);
+      const hasProvenance = has(args, "source_document") || has(args, "document_id");
+      const prov = hasProvenance ? await provenanceArgs(args) : null;
+      const attribution = {
+        ...attr(ctx),
+        change_reason: reason,
+        source_document: prov?.source_document ?? null,
+        document_id: prov?.document_id ?? null,
+      };
+      const supabase = db();
+      const existing = await findHolder(email);
+      if (existing) {
+        if (existing.full_name === fullName) return { created: false, holder: existing };
+        stage(ctx, {
+          summary: `Rename holder ${email}: "${existing.full_name ?? ""}" to "${fullName}"`,
+          entity: "profiles",
+          entityId: existing.id,
+          before: { full_name: existing.full_name },
+          after: { full_name: fullName },
+          targetVersion: existing.updated_at,
+        });
+        const { data, error } = await supabase
+          .from("profiles")
+          .update({ full_name: fullName, ...attribution, updated_at: new Date().toISOString() })
+          .eq("id", existing.id)
+          .select()
+          .single();
+        if (error) throw new ToolError(error.message, "internal");
+        await linkDocument(attribution.document_id, { profile_id: existing.id }, ctx);
+        return { created: false, updated: true, holder: data };
+      }
+
+      // A login can exist without a profile (e.g. the profile row was lost). Repair it instead of failing.
+      const orphanLogin = await findAuthUserByEmail(email);
+      stage(ctx, {
+        summary: orphanLogin
+          ? `Repair holder ${email} (${fullName}): the login exists, the profile is missing`
+          : `Add holder ${fullName} <${email}> (no email is sent)`,
+        entity: "profiles",
+        entityId: orphanLogin?.id ?? null,
+        before: null,
+        after: { email, full_name: fullName, role: "user" },
+        targetVersion: null,
+      });
+      if (orphanLogin) {
+        const { data, error } = await supabase
+          .from("profiles")
+          .insert({ id: orphanLogin.id, email, full_name: fullName, role: "user", ...attribution })
+          .select()
+          .single();
+        if (error) throw new ToolError(`Could not create the missing profile: ${error.message}`, "internal");
+        await linkDocument(attribution.document_id, { profile_id: orphanLogin.id }, ctx);
+        return { created: false, repaired: true, holder: data };
+      }
+
+      const { data: auth, error: authError } = await supabase.auth.admin.createUser({
+        email,
+        email_confirm: true,
+        user_metadata: { full_name: fullName, created_by: ctx.agent.actor },
+      });
+      if (authError || !auth.user) throw new ToolError(authError?.message ?? "Could not create login", "internal");
+      const { data, error } = await supabase
+        .from("profiles")
+        .upsert(
+          { id: auth.user.id, email, full_name: fullName, role: "user", ...attribution },
+          { onConflict: "id", ignoreDuplicates: false }
+        )
+        .select()
+        .single();
+      if (error) {
+        await supabase.auth.admin.deleteUser(auth.user.id);
+        throw new ToolError(`Could not create profile: ${error.message}`, "internal");
+      }
+      await linkDocument(attribution.document_id, { profile_id: auth.user.id }, ctx);
+      return { created: true, holder: data };
+    },
+  },
+  {
+    name: "change_holder_email",
+    title: "Change a holder's email",
+    scope: "write",
+    description:
+      "Move a holder to a new email address: their login and profile change together and every grant stays attached. The holder logs in with the new email from then on (it must be allowed to sign in: see NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS). Audited.",
+    inputSchema: {
+      type: "object",
+      properties: { email: { type: "string", description: "Current email." }, new_email: { type: "string" }, ...PROVENANCE_PROPS },
+      required: ["email", "new_email", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const holder = await requireHolder(emailArg(args));
+      const newEmail = emailArg(args, "new_email");
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      if (newEmail.toLowerCase() === holder.email.toLowerCase()) return { changed: false, holder };
+      if (await findHolder(newEmail)) throw new ToolError(`${newEmail} already belongs to another holder`, "conflict");
+      if (await findAuthUserByEmail(newEmail))
+        throw new ToolError(`${newEmail} already has a login without a profile. Resolve that record first.`, "conflict");
+
+      stage(ctx, {
+        summary: `Change ${holder.full_name ?? holder.email}'s email from ${holder.email} to ${newEmail}`,
+        entity: "profiles",
+        entityId: holder.id,
+        before: { email: holder.email },
+        after: { email: newEmail },
+        targetVersion: holder.updated_at,
+      });
+      const supabase = db();
+      const { error: authError } = await supabase.auth.admin.updateUserById(holder.id, { email: newEmail, email_confirm: true });
+      if (authError) throw new ToolError(`Could not change the login email: ${authError.message}`, "internal");
+      const { data, error } = await supabase
+        .from("profiles")
+        .update({
+          email: newEmail,
+          ...attr(ctx),
+          change_reason: reason,
+          source_document,
+          document_id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", holder.id)
+        .select()
+        .single();
+      if (error) {
+        // Keep login and profile consistent.
+        await supabase.auth.admin.updateUserById(holder.id, { email: holder.email, email_confirm: true });
+        throw new ToolError(`Could not change the profile email: ${error.message}`, "internal");
+      }
+      await linkDocument(document_id, { profile_id: holder.id }, ctx);
+      return { changed: true, before: { email: holder.email }, holder: data };
+    },
+  },
+  {
+    name: "create_grant",
+    title: "Record a grant",
+    scope: "write",
+    description:
+      "Record a grant from a signed (or promised) document. Goes live immediately on the holder's dashboard. Rejected if the holder already has an active grant with the same type and share count unless allow_duplicate is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        email: { type: "string" },
+        ...GRANT_FIELDS,
+        allow_duplicate: { type: "boolean" },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["email", "shares", "equity_type", "grant_date", "strike_price", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const holder = await requireHolder(emailArg(args));
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const shares = numArg(args, "shares", { required: true, integer: true, min: 1 })!;
+      const equity_type = equityTypeArg(args, "equity_type", true)!;
+      const grant_date = dateArg(args, "grant_date", true);
+      const vesting_start_date = dateArg(args, "vesting_start_date") ?? grant_date;
+      const signature_date = dateArg(args, "signature_date") ?? null;
+      const strike_price = numArg(args, "strike_price", { required: true, min: 0 })!;
+      const subscription_price = numArg(args, "subscription_price", { min: 0 });
+      if (equity_type === "BSA" && subscription_price === undefined)
+        throw new ToolError("subscription_price is required for a BSA (the price paid per warrant). Use 0 if none.");
+      const status = (str(args, "status") ?? "signed") as "signed" | "promised";
+      if (status !== "signed" && status !== "promised") throw new ToolError("status must be signed or promised");
+
+      const facts = await getCompanyFacts();
+      const terms = vestingTermsFromArgs(args);
+      const termsError = validateVestingTerms(resolveTerms(terms, facts.defaultVesting));
+      if (termsError) throw new ToolError(`vesting terms: ${termsError}`);
+
+      const supabase = db();
+      if (args.allow_duplicate !== true) {
+        const { data: existing, error } = await supabase
+          .from("allocations")
+          .select("id, grant_reference, grant_date")
+          .eq("user_id", holder.id)
+          .eq("equity_type", equity_type)
+          .eq("shares", shares)
+          .is("cancelled_at", null);
+        if (error) throw new ToolError(error.message, "internal");
+        if (existing.length > 0)
+          throw new ToolError(
+            "Holder already has an active grant with the same type and share count. Update it with update_grant, or pass allow_duplicate: true if this is a genuinely separate grant.",
+            "conflict",
+            { existing }
+          );
+      }
+
+      const row = {
+          user_id: holder.id,
+          shares,
+          equity_type,
+          grant_date,
+          vesting_start_date,
+          signature_date,
+          strike_price,
+          subscription_price: subscription_price ?? 0,
+          status,
+          grant_reference: str(args, "grant_reference") ?? null,
+          cliff_months: terms.cliffMonths ?? null,
+          vesting_months: terms.totalMonths ?? null,
+          vesting_yearly_pct: terms.yearlyPercentages ?? null,
+          source_document,
+          change_reason: reason,
+          verified_at: status === "signed" ? new Date().toISOString() : null,
+          document_id,
+          ...attr(ctx),
+      };
+
+      const warnings: string[] = [];
+      const tier = getStrikePrice(parseDateOnly(grant_date), facts.strikeTiers);
+      if (Math.abs(tier.price - strike_price) > 0.005)
+        warnings.push(`strike_price ${strike_price} differs from the ${tier.roundName} tier (${tier.price}) for ${grant_date}.`);
+
+      stage(ctx, {
+        summary: `Grant ${shares.toLocaleString("en-US")} ${equity_type} to ${holder.full_name ?? holder.email} (${status}, grant date ${grant_date}, strike ${strike_price})`,
+        entity: "allocations",
+        entityId: null,
+        before: null,
+        after: row,
+        targetVersion: null,
+        warnings,
+      });
+
+      const { data, error } = await supabase.from("allocations").insert(row).select().single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { allocation_id: (data as DbAllocation).id }, ctx);
+      return { grant: dbToApi(data as DbAllocation), warnings };
+    },
+  },
+  {
+    name: "update_grant",
+    title: "Correct or amend a grant",
+    scope: "write",
+    description:
+      "Change fields of an existing grant (correction or amendment). Pass only the fields that change; null clears an optional field. The previous values are kept in the audit log.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        grant_id: { type: "string" },
+        changes: {
+          type: "object",
+          properties: {
+            ...GRANT_FIELDS,
+            termination_date: { ...DATE, type: ["string", "null"], description: "Vesting stops at this date. null clears." },
+          },
+          additionalProperties: false,
+        },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["grant_id", "changes", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const id = uuidArg(args, "grant_id");
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const changes = args.changes;
+      if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw new ToolError("changes must be an object");
+      const c = changes as Args;
+      const current = await getGrant(id);
+      if (current.cancelled_at) throw new ToolError("Grant is cancelled. Create a new grant instead.", "conflict");
+
+      const patch: DbAllocationUpdate = {};
+      if (has(c, "shares")) patch.shares = numArg(c, "shares", { required: true, integer: true, min: 1 });
+      if (has(c, "equity_type")) patch.equity_type = equityTypeArg(c, "equity_type", true);
+      if (has(c, "grant_date")) patch.grant_date = dateArg(c, "grant_date", true);
+      if (has(c, "vesting_start_date")) patch.vesting_start_date = dateArg(c, "vesting_start_date", true);
+      if (has(c, "signature_date")) patch.signature_date = c.signature_date === null ? null : dateArg(c, "signature_date", true);
+      if (has(c, "strike_price")) patch.strike_price = numArg(c, "strike_price", { required: true, min: 0 });
+      if (has(c, "subscription_price")) patch.subscription_price = numArg(c, "subscription_price", { required: true, min: 0 });
+      if (has(c, "status")) {
+        const s = str(c, "status", true);
+        if (s !== "signed" && s !== "promised") throw new ToolError("status must be signed or promised");
+        patch.status = s;
+      }
+      if (has(c, "grant_reference")) patch.grant_reference = c.grant_reference === null ? null : str(c, "grant_reference", true);
+      if (has(c, "termination_date")) patch.termination_date = c.termination_date === null ? null : dateArg(c, "termination_date", true);
+      for (const [argKey, col] of [
+        ["cliff_months", "cliff_months"],
+        ["vesting_months", "vesting_months"],
+      ] as const) {
+        if (has(c, argKey)) patch[col] = c[argKey] === null ? null : numArg(c, argKey, { required: true, integer: true, min: argKey === "cliff_months" ? 0 : 1 });
+      }
+      if (has(c, "vesting_yearly_pct")) patch.vesting_yearly_pct = c.vesting_yearly_pct === null ? null : vestingTermsFromArgs(c).yearlyPercentages;
+
+      if (Object.keys(patch).length === 0) throw new ToolError("changes is empty");
+
+      const facts = await getCompanyFacts();
+      const merged = { ...current, ...patch } as DbAllocation;
+      const settled =
+        (current.exercised_shares ?? 0) + (current.lapsed_shares ?? 0) + (current.pending_exercise_shares ?? 0);
+      if (merged.shares < settled)
+        throw new ToolError(
+          `shares (${merged.shares}) cannot be below exercised + lapsed + pending exercise (${settled}). Fix them with record_exercise or set_pending_exercise first.`
+        );
+      const termsError = validateVestingTerms(
+        resolveTerms(
+          {
+            cliffMonths: merged.cliff_months ?? undefined,
+            totalMonths: merged.vesting_months ?? undefined,
+            yearlyPercentages: merged.vesting_yearly_pct?.map(Number) ?? undefined,
+          },
+          facts.defaultVesting
+        )
+      );
+      if (termsError) throw new ToolError(`vesting terms: ${termsError}`);
+
+      const changed = Object.keys(patch) as (keyof DbAllocationUpdate)[];
+      stage(ctx, {
+        summary: `Update ${await grantLabel(current)}: ${changed.join(", ")}`,
+        entity: "allocations",
+        entityId: id,
+        before: Object.fromEntries(changed.map((k) => [k, current[k as keyof DbAllocation]])),
+        after: patch,
+        targetVersion: current.updated_at,
+      });
+
+      const { data, error } = await db()
+        .from("allocations")
+        .update({
+          ...patch,
+          source_document,
+          document_id,
+          change_reason: reason,
+          verified_at: merged.status === "signed" ? new Date().toISOString() : null,
+          ...attr(ctx),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { allocation_id: id }, ctx);
+      return { before: dbToApi(current), after: dbToApi(data as DbAllocation) };
+    },
+  },
+  {
+    name: "cancel_grant",
+    title: "Cancel a grant",
+    scope: "write",
+    destructive: true,
+    description:
+      "Cancel a grant (never deleted: it disappears from every total and dashboard but stays in history). Use for duplicates, grants that were never signed, or forfeitures.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        grant_id: { type: "string" },
+        cancelled_at: { ...DATE, description: "Effective date. Defaults to today." },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["grant_id", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const id = uuidArg(args, "grant_id");
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const cancelled_at = dateArg(args, "cancelled_at") ?? toDateOnly(new Date());
+      const current = await getGrant(id);
+      if (current.cancelled_at) return { already_cancelled: true, grant: dbToApi(current) };
+      stage(ctx, {
+        summary: `Cancel ${await grantLabel(current)}, effective ${cancelled_at}`,
+        entity: "allocations",
+        entityId: id,
+        before: { cancelled_at: null },
+        after: { cancelled_at },
+        targetVersion: current.updated_at,
+      });
+      const { data, error } = await db()
+        .from("allocations")
+        .update({
+          cancelled_at,
+          source_document,
+          document_id,
+          change_reason: reason,
+          ...attr(ctx),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { allocation_id: id }, ctx);
+      return { grant: dbToApi(data as DbAllocation) };
+    },
+  },
+  {
+    name: "set_termination",
+    title: "Set a holder's departure date",
+    scope: "write",
+    description:
+      "Record that a holder left: vesting stops at termination_date on all their active grants and unvested shares are forfeited. Pass null to clear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        email: { type: "string" },
+        termination_date: { ...DATE, type: ["string", "null"] },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["email", "termination_date", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const holder = await requireHolder(emailArg(args));
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      if (!has(args, "termination_date")) throw new ToolError("termination_date is required (date or null)");
+      const termination_date = args.termination_date === null ? null : dateArg(args, "termination_date", true);
+      const { data: grants, error: readError } = await db()
+        .from("allocations")
+        .select("*")
+        .eq("user_id", holder.id)
+        .is("cancelled_at", null);
+      if (readError) throw new ToolError(readError.message, "internal");
+      const rows = grants as DbAllocation[];
+      stage(ctx, {
+        summary: termination_date
+          ? `${holder.full_name ?? holder.email} leaves on ${termination_date}: vesting stops on ${rows.length} active grant(s)`
+          : `Clear ${holder.full_name ?? holder.email}'s departure date on ${rows.length} active grant(s)`,
+        entity: "allocations",
+        entityId: null,
+        before: rows.map((r) => ({ id: r.id, termination_date: r.termination_date })),
+        after: rows.map((r) => ({ id: r.id, termination_date })),
+        targetVersion: rows.map((r) => `${r.id}@${r.updated_at}`).sort().join(","),
+      });
+      const { data, error } = await db()
+        .from("allocations")
+        .update({
+          termination_date,
+          source_document,
+          document_id,
+          change_reason: reason,
+          ...attr(ctx),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("user_id", holder.id)
+        .is("cancelled_at", null)
+        .select();
+      if (error) throw new ToolError(error.message, "internal");
+      for (const r of data as DbAllocation[]) await linkDocument(document_id, { allocation_id: r.id }, ctx);
+      return { updated_grants: data.length, grants: (data as DbAllocation[]).map(dbToApi) };
+    },
+  },
+  {
+    name: "record_exercise",
+    title: "Record an exercise or a lapse",
+    scope: "write",
+    description:
+      "Record that shares of a grant were exercised and/or lapsed. Values are TOTALS for the grant, not increments: calling again with the same values changes nothing. " +
+      "Exercised shares stay in the holder's total and count as owned. Lapsed shares (exercise window expired, forfeited) leave the holder's total and return to the pool. " +
+      "exercised_shares + lapsed_shares can never exceed the grant's shares. Example: 200 BSPCE, 40 exercised and the other 160 lapsed -> exercised_shares 40, lapsed_shares 160. " +
+      "Recording an exercise (exercised_shares > 0) clears a pending exercise on the same grant. A lapse-only update leaves the pending exercise in place when it still fits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        grant_id: { type: "string" },
+        exercised_shares: { type: "integer", minimum: 0, description: "Total shares exercised on this grant." },
+        exercise_date: { ...DATE, description: "Date of the exercise. Required when exercised_shares > 0." },
+        exercise_price: { type: "number", minimum: 0, description: "Price per share actually paid. Defaults to the grant's strike." },
+        lapsed_shares: { type: "integer", minimum: 0, description: "Total shares that lapsed and can no longer be exercised." },
+        lapsed_date: { ...DATE, description: "Date they lapsed (end of the exercise window). Required when lapsed_shares > 0." },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["grant_id", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const id = uuidArg(args, "grant_id");
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      if (!has(args, "exercised_shares") && !has(args, "lapsed_shares"))
+        throw new ToolError("Pass exercised_shares and/or lapsed_shares");
+      const current = await getGrant(id);
+      if (current.cancelled_at) throw new ToolError("Grant is cancelled.", "conflict");
+
+      const exercised = has(args, "exercised_shares")
+        ? numArg(args, "exercised_shares", { required: true, integer: true, min: 0 })!
+        : current.exercised_shares ?? 0;
+      const lapsed = has(args, "lapsed_shares")
+        ? numArg(args, "lapsed_shares", { required: true, integer: true, min: 0 })!
+        : current.lapsed_shares ?? 0;
+      if (exercised + lapsed > current.shares)
+        throw new ToolError(
+          `exercised_shares (${exercised}) + lapsed_shares (${lapsed}) exceeds the grant's ${current.shares} shares`
+        );
+      const exercise_date = exercised > 0 ? dateArg(args, "exercise_date") ?? current.exercise_date : null;
+      if (exercised > 0 && !exercise_date) throw new ToolError("exercise_date is required when exercised_shares > 0");
+      const lapsed_date = lapsed > 0 ? dateArg(args, "lapsed_date") ?? current.lapsed_date : null;
+      if (lapsed > 0 && !lapsed_date) throw new ToolError("lapsed_date is required when lapsed_shares > 0");
+      const exercise_price =
+        exercised > 0
+          ? numArg(args, "exercise_price", { min: 0 }) ?? (current.exercise_price != null ? Number(current.exercise_price) : Number(current.strike_price))
+          : null;
+
+      const pendingResult = pendingAfterRecordedExercise(pendingPosition(current), { exercisedShares: exercised, lapsedShares: lapsed });
+      if (pendingResult.error) throw new ToolError(pendingResult.error);
+      const pendingCols = pendingExerciseColumns(pendingResult.state);
+
+      // Exercising more than was vested at that date is unusual (early exercise): allowed, but flagged.
+      const warnings: string[] = [];
+      if (exercised > 0 && exercise_date) {
+        const facts = await getCompanyFacts();
+        const alloc = apiToAllocation(dbToApi(current));
+        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), parseDateOnly(exercise_date));
+        if (exercised > vestedThen)
+          warnings.push(`${exercised} exercised but only ${vestedThen} were vested on ${exercise_date}. Check the document (early exercise?).`);
+      }
+
+      const clearedPending = (current.pending_exercise_shares ?? 0) > 0 && pendingResult.state.pendingExerciseShares === 0;
+      const after = {
+        exercised_shares: exercised,
+        exercise_date,
+        exercise_price,
+        lapsed_shares: lapsed,
+        lapsed_date,
+        ...pendingCols,
+      };
+      stage(ctx, {
+        summary: `${await grantLabel(current)}: ${exercised.toLocaleString("en-US")} exercised, ${lapsed.toLocaleString("en-US")} lapsed${clearedPending ? "; pending exercise cleared" : ""}`,
+        entity: "allocations",
+        entityId: id,
+        before: {
+          exercised_shares: current.exercised_shares,
+          exercise_date: current.exercise_date,
+          exercise_price: current.exercise_price,
+          lapsed_shares: current.lapsed_shares,
+          lapsed_date: current.lapsed_date,
+          ...pendingExerciseColumns(pendingPosition(current)),
+        },
+        after,
+        targetVersion: current.updated_at,
+        warnings,
+      });
+      const { data, error } = await db()
+        .from("allocations")
+        .update({
+          ...after,
+          source_document,
+          document_id,
+          change_reason: reason,
+          ...attr(ctx),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { allocation_id: id }, ctx);
+      return { before: dbToApi(current), after: dbToApi(data as DbAllocation), warnings };
+    },
+  },
+  {
+    name: "set_pending_exercise",
+    title: "Mark shares pending exercise",
+    scope: "write",
+    description:
+      "Record that a holder has committed to exercise some shares of a grant while the proof (signed subscription form, strike payment) is not on file yet. " +
+      "pending_shares is the TOTAL still pending, not an increment; pass 0 to clear the commitment (date and note clear with it). " +
+      "Pending shares stay outstanding: they are not exercised, not lapsed, and vesting totals do not change. " +
+      "They cannot exceed the shares still outstanding (granted minus exercised minus lapsed). " +
+      "expected_date and note are optional, and only allowed while pending_shares > 0. Omit either one to keep its current value. " +
+      "Recording the exercise later with record_exercise (exercised_shares > 0) clears this state. " +
+      "Example: 200 BSPCE, 80 committed and not yet proved -> pending_shares 80.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        grant_id: { type: "string" },
+        pending_shares: {
+          type: "integer",
+          minimum: 0,
+          description: "Total shares committed to exercise and still waiting on proof. 0 clears the pending exercise.",
+        },
+        expected_date: {
+          ...DATE,
+          type: ["string", "null"],
+          description: "Expected or declared exercise date. Optional. null clears it. Omit to keep the current date.",
+        },
+        note: {
+          type: ["string", "null"],
+          description: "What was promised and what proof is still missing, up to 500 characters. null clears it. Omit to keep the current note.",
+        },
+        ...PROVENANCE_PROPS,
+      },
+      required: ["grant_id", "pending_shares", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const id = uuidArg(args, "grant_id");
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      if (!has(args, "pending_shares")) throw new ToolError("pending_shares is required");
+      const pendingShares = numArg(args, "pending_shares", { required: true, integer: true, min: 0 })!;
+      const current = await getGrant(id);
+      if (current.cancelled_at) throw new ToolError("Grant is cancelled.", "conflict");
+
+      const position = pendingPosition(current);
+      let expectedDate: string | null | undefined;
+      if (!has(args, "expected_date")) expectedDate = undefined;
+      else if (args.expected_date === null) expectedDate = null;
+      else expectedDate = dateArg(args, "expected_date", true);
+      let note: string | null | undefined;
+      if (!has(args, "note")) note = undefined;
+      else if (args.note === null) note = null;
+      else note = str(args, "note", true);
+
+      const merged = mergePendingExerciseInput(position, { pendingShares, expectedDate, note });
+      const resolved = resolvePendingExercise(position, {
+        pendingShares,
+        expectedDate: merged.expectedDate,
+        note: merged.note,
+      });
+      if (resolved.error) throw new ToolError(resolved.error);
+
+      const before = pendingExerciseColumns(position);
+      const after = pendingExerciseColumns(resolved.state);
+      if (
+        before.pending_exercise_shares === after.pending_exercise_shares &&
+        before.pending_exercise_date === after.pending_exercise_date &&
+        before.pending_exercise_note === after.pending_exercise_note
+      ) {
+        return { unchanged: true, grant: dbToApi(current) };
+      }
+
+      const warnings: string[] = [];
+      if (resolved.state.pendingExerciseShares > 0) {
+        const facts = await getCompanyFacts();
+        const alloc = apiToAllocation(dbToApi(current));
+        const asOf = resolved.state.pendingExerciseDate ? parseDateOnly(resolved.state.pendingExerciseDate) : todayUTC();
+        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), asOf);
+        if (resolved.state.pendingExerciseShares > vestedThen) {
+          warnings.push(
+            `${resolved.state.pendingExerciseShares} shares are pending exercise but only ${vestedThen} were vested on ${toDateOnly(asOf)}. Check the document.`
+          );
+        }
+      }
+
+      const label = await grantLabel(current);
+      const summary =
+        after.pending_exercise_shares === 0
+          ? `Clear the pending exercise on ${label}`
+          : `${label}: ${after.pending_exercise_shares.toLocaleString("en-US")} shares pending exercise (${formatAmount(pendingExerciseAmount(after.pending_exercise_shares, Number(current.strike_price)))} to pay)${after.pending_exercise_date ? `, expected ${after.pending_exercise_date}` : ""}`;
+      stage(ctx, {
+        summary,
+        entity: "allocations",
+        entityId: id,
+        before,
+        after,
+        targetVersion: current.updated_at,
+        warnings,
+      });
+      const { data, error } = await db()
+        .from("allocations")
+        .update({
+          ...after,
+          source_document,
+          document_id,
+          change_reason: reason,
+          ...attr(ctx),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { allocation_id: id }, ctx);
+      return { before: dbToApi(current), after: dbToApi(data as DbAllocation), warnings };
+    },
+  },
+  {
+    name: "set_company_fact",
+    title: "Set a company fact",
+    scope: "write",
+    description:
+      "Record a company-level fact effective from a date (new round price, 409A FMV, fully diluted share count, ESOP pool size, default vesting, strike tiers, funding rounds, projection scenarios). Facts are append-only: the newest row with effective_date <= today is used, older rows stay as history. Changes every dashboard at once.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: { type: "string", enum: [...COMPANY_FACT_KEYS] },
+        value: {
+          description:
+            "share_price / fmv_per_share / valuation: number (EUR). fully_diluted_shares / esop_pool_shares: integer. default_vesting: {cliffMonths, totalMonths, yearlyPercentages}. strike_tiers: [{beforeDate: 'YYYY-MM-DD' | null (last), strikePrice, roundName}]. funding_rounds: [{name, date: 'YYYY-MM-DD' | 'YYYY-MM' | 'YYYY' | null (only as precise as the document), sharePrice, valuation, description}]. projection_scenarios: [{label, valuation (EUR M), dilutionFromCurrent, company, companyLogo, companyNote, emoji, color}].",
+        },
+        effective_date: DATE,
+        ...PROVENANCE_PROPS,
+      },
+      required: ["key", "value", "effective_date", "source_document", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const key = str(args, "key", true) as CompanyFactKey;
+      if (!(COMPANY_FACT_KEYS as readonly string[]).includes(key)) throw new ToolError(`key must be one of ${COMPANY_FACT_KEYS.join(", ")}`);
+      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const effective_date = dateArg(args, "effective_date", true);
+      const err = validateFactValue(key, args.value);
+      if (err) throw new ToolError(err);
+      const { data: latest, error: latestError } = await db()
+        .from("company_facts")
+        .select("id, value, effective_date")
+        .eq("key", key)
+        .order("effective_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestError) throw new ToolError(latestError.message, "internal");
+      stage(ctx, {
+        summary: `Set company fact ${key}, effective ${effective_date}`,
+        entity: "company_facts",
+        entityId: null,
+        before: latest ? { value: latest.value, effective_date: latest.effective_date } : null,
+        after: { value: args.value, effective_date },
+        targetVersion: latest?.id ?? null,
+      });
+      const { data, error } = await db()
+        .from("company_facts")
+        .insert({
+          key,
+          value: args.value as Json,
+          effective_date,
+          source_document,
+          document_id,
+          note: reason,
+          created_by: ctx.agent.actor,
+          changed_via: ctx.agent.via,
+          approved_by: ctx.approvedBy ?? null,
+        })
+        .select()
+        .single();
+      if (error) throw new ToolError(error.message, "internal");
+      await linkDocument(document_id, { company_fact_id: data.id }, ctx);
+      return { fact: data, now_in_effect: await getCompanyFacts() };
+    },
+  },
+  // ------------------------------ documents --------------------------------
+  {
+    name: "attach_document",
+    title: "Upload a document",
+    scope: "write",
+    description:
+      "Upload a signed document (PDF, PNG, JPEG, DOCX, XLSX; max 3 MB inline) to the private document store. " +
+      "Applies immediately: a new file is visible to admins only until it is linked. Then pass its document_id to create_grant / update_grant / set_company_fact / ..., or call link_document, so the change points to the real file. " +
+      "The same file (same SHA-256) is not stored twice: the existing document is returned. To upload a corrected version, pass replaces_document_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_name: { type: "string", description: "Original file name with its extension, e.g. 'PV AGE 2025-08-13.pdf'." },
+        content_base64: { type: "string", description: "The file content, base64-encoded." },
+        folder: {
+          type: "string",
+          enum: [...DOCUMENT_FOLDERS],
+          description: DOCUMENT_FOLDERS.map((f) => `${f}: ${FOLDER_HINTS[f]}`).join("; "),
+        },
+        title: { type: "string", description: "Human title, e.g. 'AGE 13 Aug 2025: Seed capital increase'. Defaults to file_name." },
+        note: { type: "string", description: "Where the file came from (Drive path, email subject). Admin-only." },
+        replaces_document_id: { type: "string", description: "Upload a new version of this document." },
+        reason: { type: "string" },
+      },
+      required: ["file_name", "content_base64", "folder", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const fileName = str(args, "file_name", true);
+      const folder = str(args, "folder", true);
+      if (!isFolder(folder)) throw new ToolError(`folder must be one of ${DOCUMENT_FOLDERS.join(", ")}`);
+      str(args, "reason", true);
+      const raw = args.content_base64;
+      if (typeof raw !== "string" || raw.length === 0) throw new ToolError("content_base64 is required");
+      if (raw.length > Math.ceil((MAX_INLINE_DOCUMENT_BYTES * 4) / 3) + 8)
+        throw new ToolError("File too large to send inline (max 3 MB). Ask an admin to upload it from /admin.");
+      const clean = raw.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
+      const bytes = new Uint8Array(Buffer.from(clean, "base64"));
+
+      const { sha256Hex } = await import("@/lib/documents.server");
+      const hash = sha256Hex(bytes);
+      const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
+      if (!replacesId) {
+        const { data: same } = await db()
+          .from("documents")
+          .select("*")
+          .eq("sha256", hash)
+          .is("superseded_at", null)
+          .limit(1)
+          .maybeSingle();
+        if (same) return { document: describeDocument(same as DbDocument), already_stored: true };
+      }
+      try {
+        const doc = await storeDocument({
+          bytes,
+          fileName,
+          title: str(args, "title"),
+          folder,
+          note: str(args, "note") ?? null,
+          createdBy: ctx.agent.actor,
+          via: ctx.agent.via,
+          replacesId,
+        });
+        return { document: describeDocument(doc), already_stored: false };
+      } catch (e) {
+        if (e instanceof DocumentError) throw new ToolError(e.message, e.status === 404 ? "not_found" : e.status === 409 ? "conflict" : "invalid_input");
+        throw e;
+      }
+    },
+  },
+  {
+    name: "link_document",
+    title: "Link a document",
+    scope: "write",
+    description:
+      "Attach an uploaded document to a grant (grant_id), a holder (holder_email) or a company fact (company_fact_id). " +
+      "A holder sees the documents linked to their own grants and profile on their dashboard, so link only what concerns them.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        document_id: { type: "string" },
+        grant_id: { type: "string" },
+        holder_email: { type: "string" },
+        company_fact_id: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["document_id", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      const documentId = uuidArg(args, "document_id");
+      str(args, "reason", true);
+      const targets = ["grant_id", "holder_email", "company_fact_id"].filter((k) => has(args, k));
+      if (targets.length !== 1) throw new ToolError("Pass exactly one of grant_id, holder_email, company_fact_id");
+      const { data: doc, error } = await db().from("documents").select("*").eq("id", documentId).maybeSingle();
+      if (error) throw new ToolError(error.message, "internal");
+      if (!doc) throw new ToolError(`Document ${documentId} not found`, "not_found");
+      if (doc.superseded_at) throw new ToolError("This document was replaced by a newer version. Link the latest version.", "conflict");
+
+      let target: { allocation_id?: string; profile_id?: string; company_fact_id?: string };
+      let label: string;
+      if (has(args, "grant_id")) {
+        const g = await getGrant(uuidArg(args, "grant_id"));
+        const { data: owner } = await db().from("profiles").select("email, full_name").eq("id", g.user_id).maybeSingle();
+        target = { allocation_id: g.id };
+        label = `grant ${g.id} (${g.shares.toLocaleString("en-US")} ${g.equity_type}, ${owner?.full_name ?? owner?.email ?? "unknown holder"})`;
+      } else if (has(args, "holder_email")) {
+        const h = await requireHolder(emailArg(args, "holder_email"));
+        target = { profile_id: h.id };
+        label = `holder ${h.full_name ?? h.email}`;
+      } else {
+        const factId = uuidArg(args, "company_fact_id");
+        const { data: fact } = await db().from("company_facts").select("id, key, effective_date").eq("id", factId).maybeSingle();
+        if (!fact) throw new ToolError(`Company fact ${factId} not found`, "not_found");
+        target = { company_fact_id: fact.id };
+        label = `company fact ${fact.key} (${fact.effective_date})`;
+      }
+      stage(ctx, {
+        summary: `Link "${doc.title}" to ${label}`,
+        entity: "document_links",
+        entityId: null,
+        before: null,
+        after: { document_id: documentId, ...target },
+        targetVersion: null,
+      });
+      await linkDocument(documentId, target, ctx);
+      return { linked: true, document_id: documentId, target };
+    },
+  },
+];
+
+function describeDocument(d: DbDocument) {
+  return {
+    id: d.id,
+    title: d.title,
+    file_name: d.file_name,
+    folder: d.folder,
+    mime_type: d.mime_type,
+    size_bytes: d.size_bytes,
+    sha256: d.sha256,
+    uploaded_by: d.created_by,
+    uploaded_via: d.changed_via,
+    uploaded_at: d.created_at,
+    replaces_id: d.replaces_id,
+    superseded_at: d.superseded_at,
+    note: d.note,
+  };
+}
+
+function describeChange(c: {
+  id: string;
+  tool: string;
+  summary: string;
+  status: string;
+  proposed_by: string;
+  proposed_via: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+}) {
+  return {
+    change_id: c.id,
+    tool: c.tool,
+    summary: c.summary,
+    status: c.status,
+    proposed_by: c.proposed_by,
+    proposed_via: c.proposed_via,
+    proposed_at: c.created_at,
+    expires_at: c.expires_at,
+    decided_by: c.decided_by,
+    decided_at: c.decided_at,
+    decision_note: c.decision_note,
+  };
+}
+
+function vestingTermsFromArgs(args: Args) {
+  const out: { cliffMonths?: number; totalMonths?: number; yearlyPercentages?: number[] } = {};
+  const cliff = numArg(args, "cliff_months", { integer: true, min: 0 });
+  const total = numArg(args, "vesting_months", { integer: true, min: 1 });
+  if (cliff !== undefined) out.cliffMonths = cliff;
+  if (total !== undefined) out.totalMonths = total;
+  if (has(args, "vesting_yearly_pct") && args.vesting_yearly_pct !== null) {
+    const v = args.vesting_yearly_pct;
+    if (!Array.isArray(v) || !v.every((n) => typeof n === "number" && Number.isFinite(n)))
+      throw new ToolError("vesting_yearly_pct must be an array of numbers");
+    out.yearlyPercentages = v as number[];
+  }
+  return out;
+}
+
+export function findTool(name: string): ToolDef | undefined {
+  return TOOLS.find((t) => t.name === name);
+}
+
+/** Run a tool with scope check. Throws ToolError. */
+export async function runTool(name: string, args: unknown, ctx: ToolContext): Promise<unknown> {
+  const tool = findTool(name);
+  if (!tool) throw new ToolError(`Unknown tool: ${name}`, "not_found");
+  if (!ctx.agent.scopes.includes(tool.scope))
+    throw new ToolError(`This token lacks the '${tool.scope}' scope required by ${name}`, "forbidden");
+  if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args)))
+    throw new ToolError("arguments must be an object");
+  const a = (args ?? {}) as Args;
+  // Approval mode: equity writes become pending changes. Uploading a file is not an equity
+  // change (a new file is visible to admins only), so it applies directly.
+  if (tool.scope === "write" && ctx.agent.mode === "approval" && !ctx.applyingChangeId && tool.name !== "attach_document") {
+    const { proposeChange } = await import("./approvals");
+    return proposeChange(tool.name, a, ctx.agent);
+  }
+  return tool.handler(a, ctx);
+}

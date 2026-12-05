@@ -1,0 +1,479 @@
+// Equity math. Pure functions, client-safe.
+//
+// Every company-level number (share price, fully diluted shares, default vesting,
+// strike tiers) comes in through a CompanyFacts object loaded from the database
+// (ADR-0003). Nothing here hard-codes an equity value.
+//
+// Dates: grants are calendar dates ("YYYY-MM-DD") parsed to UTC midnight. All date
+// math below uses UTC components, so the result is identical for a viewer in Paris,
+// Miami or Buenos Aires.
+
+import type { CompanyFacts, VestingTerms, StrikeTier } from "./company-facts";
+import { pendingExerciseAmount } from "./pending-exercise";
+
+export type EquityType = "BSPCE" | "BSA" | "SO";
+
+// Single allocation (grant)
+export interface Allocation {
+  id: string;
+  /** Board / grant date. Legacy rows: same as vestingStartDate. */
+  grantDate: Date;
+  /** Vesting is counted from this date. */
+  vestingStartDate: Date;
+  shares: number;
+  equityType: EquityType;
+  strikePrice: number;
+  /** Price paid per share to subscribe (BSA). 0 for BSPCE / SO. */
+  subscriptionPrice: number;
+  status: "signed" | "promised";
+  grantReference?: string;
+  /** Per-grant terms; missing fields fall back to the company default. */
+  vesting?: Partial<VestingTerms>;
+  /** Vesting stops at this date (leaver). */
+  terminationDate?: Date | null;
+  /** Shares already exercised (owned outright). */
+  exercisedShares?: number;
+  /** Price per share actually paid at exercise. Defaults to strikePrice. */
+  exercisePrice?: number | null;
+  /** Shares that can no longer be exercised (window expired / forfeited). */
+  lapsedShares?: number;
+  /**
+   * Shares the holder has committed to exercise, proof not yet on file.
+   * Still outstanding: not included in exercisedShares or lapsedShares.
+   */
+  pendingExerciseShares?: number;
+  /** Expected or declared exercise date. */
+  pendingExerciseDate?: Date | null;
+  pendingExerciseNote?: string | null;
+}
+
+export interface EquityData {
+  allocations: Allocation[];
+}
+
+// Legacy single-allocation format (localStorage migration)
+export interface LegacyEquityData {
+  joinDate: Date;
+  totalShares: number;
+  equityType: EquityType;
+}
+
+export interface AllocationCalculations {
+  id: string;
+  grantDate: Date;
+  vestingStartDate: Date;
+  shares: number;
+  equityType: EquityType;
+  status: "signed" | "promised";
+  grantReference?: string;
+  terms: VestingTerms;
+  terminationDate: Date | null;
+  strikePrice: string;
+  strikePriceValue: number;
+  subscriptionPrice: number;
+  /** All shares at the last-round price. */
+  currentValue: number;
+  /** Vested shares at the last-round price. */
+  vestedValue: number;
+  /** shares * (strike + subscription) */
+  exerciseCost: number;
+  netValue: number;
+  vestedShares: number;
+  /** Shares exercised (subset of shares). */
+  exercisedShares: number;
+  /** Shares that lapsed; already removed from shares. */
+  lapsedShares: number;
+  /** Committed to exercise, still outstanding. Not part of exercised or lapsed. */
+  pendingExerciseShares: number;
+  /** Pending shares x strike price: what the holder will pay to exercise them. */
+  pendingExerciseAmount: number;
+  pendingExerciseDate: Date | null;
+  pendingExerciseNote: string | null;
+  unvestedShares: number;
+  vestingPercentage: number;
+  monthsVested: number;
+  isCliffMet: boolean;
+  cliffDate: Date;
+  vestingEndDate: Date;
+  nextVestingMilestone: Date | null;
+}
+
+export interface EquityCalculations {
+  totalShares: number;
+  totalVestedShares: number;
+  totalUnvestedShares: number;
+  totalCurrentValue: number;
+  totalVestedValue: number;
+  totalExerciseCost: number;
+  totalNetValue: number;
+  percentageOwnership: number;
+  combinedVestingPercentage: number;
+
+  /** Earliest vesting start across grants. */
+  firstJoinDate: Date;
+  /** Full months since the earliest vesting start (tenure). */
+  monthsEmployed: number;
+  isCliffMet: boolean;
+
+  // Aliases kept for existing components
+  currentValue: number;
+  totalGain: number;
+  vestedShares: number;
+  unvestedShares: number;
+  vestingPercentage: number;
+  nextVestingMilestone: Date | null;
+  exerciseCost: number;
+  netValueAtExit: number;
+  /** Share-weighted average strike across grants. */
+  averageStrikePrice: number;
+  /** Share-weighted average subscription price across grants. */
+  averageSubscriptionPrice: number;
+
+  allocations: AllocationCalculations[];
+}
+
+export function generateAllocationId(): string {
+  return `alloc_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Date helpers (UTC, calendar-month aware)
+// ---------------------------------------------------------------------------
+
+/** Parse "YYYY-MM-DD" (or a full ISO string) to a UTC-midnight Date. */
+export function parseDateOnly(value: string): Date {
+  return new Date(`${value.slice(0, 10)}T00:00:00Z`);
+}
+
+export function toDateOnly(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** Add calendar months in UTC, clamping to the last day of the target month. */
+export function addMonthsUTC(date: Date, months: number): Date {
+  const y = date.getUTCFullYear();
+  const m = date.getUTCMonth() + months;
+  const targetYear = y + Math.floor(m / 12);
+  const targetMonth = ((m % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(targetYear, targetMonth, Math.min(date.getUTCDate(), lastDay)));
+}
+
+/**
+ * Number of full calendar months elapsed from `start` to `at`.
+ * 2024-07-22 -> 2025-07-21 is 11 months; -> 2025-07-22 is 12.
+ */
+export function fullMonthsBetween(start: Date, at: Date): number {
+  if (at < start) return 0;
+  let months =
+    (at.getUTCFullYear() - start.getUTCFullYear()) * 12 + (at.getUTCMonth() - start.getUTCMonth());
+  if (addMonthsUTC(start, months) > at) months -= 1;
+  return Math.max(0, months);
+}
+
+/** Today at UTC midnight (so "today" vests the same for every viewer). */
+export function todayUTC(now: Date = new Date()): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+// ---------------------------------------------------------------------------
+// Strike and vesting
+// ---------------------------------------------------------------------------
+
+export function getStrikePrice(
+  grantDate: Date,
+  tiers: StrikeTier[]
+): { price: number; roundName: string } {
+  const iso = toDateOnly(grantDate);
+  for (const tier of tiers) {
+    if (tier.beforeDate === null || iso < tier.beforeDate) {
+      return { price: tier.strikePrice, roundName: tier.roundName };
+    }
+  }
+  const last = tiers[tiers.length - 1];
+  return { price: last.strikePrice, roundName: last.roundName };
+}
+
+/** Name of the strike tier a price belongs to (for display). */
+export function strikeTierName(strike: number, tiers: StrikeTier[]): string {
+  return tiers.find((t) => Math.abs(t.strikePrice - strike) < 0.005)?.roundName ?? "Custom strike";
+}
+
+export function resolveTerms(partial: Partial<VestingTerms> | undefined, defaults: VestingTerms): VestingTerms {
+  return {
+    cliffMonths: partial?.cliffMonths ?? defaults.cliffMonths,
+    totalMonths: partial?.totalMonths ?? defaults.totalMonths,
+    yearlyPercentages: partial?.yearlyPercentages ?? defaults.yearlyPercentages,
+  };
+}
+
+/**
+ * Percent vested after `months` full months.
+ * Each year's percentage accrues monthly over that year; nothing vests before the
+ * cliff, everything accrued so far vests at the cliff. With [] percentages, or when
+ * the yearly table does not cover totalMonths, vesting is linear.
+ */
+export function calculateVestedPercentage(months: number, terms: VestingTerms): number {
+  const { cliffMonths, totalMonths, yearlyPercentages } = terms;
+  if (months < cliffMonths) return 0;
+  if (months >= totalMonths) return 100;
+
+  if (yearlyPercentages.length === 0 || yearlyPercentages.length * 12 !== totalMonths) {
+    return (months / totalMonths) * 100;
+  }
+
+  let pct = 0;
+  yearlyPercentages.forEach((yearPct, i) => {
+    const monthsInYear = Math.min(Math.max(months - 12 * i, 0), 12);
+    pct += (yearPct * monthsInYear) / 12;
+  });
+  return Math.min(100, pct);
+}
+
+/** Vested shares of one grant at a date (respects termination). */
+export function vestedSharesAt(
+  allocation: Pick<Allocation, "shares" | "vestingStartDate" | "terminationDate" | "lapsedShares">,
+  terms: VestingTerms,
+  at: Date
+): number {
+  const effective =
+    allocation.terminationDate && allocation.terminationDate < at ? allocation.terminationDate : at;
+  const months = fullMonthsBetween(allocation.vestingStartDate, effective);
+  const raw = Math.floor((allocation.shares * calculateVestedPercentage(months, terms)) / 100);
+  return Math.min(raw, allocation.shares - (allocation.lapsedShares ?? 0));
+}
+
+export function getNextVestingMilestone(
+  vestingStartDate: Date,
+  monthsVested: number,
+  terms: VestingTerms,
+  terminationDate?: Date | null
+): Date | null {
+  if (monthsVested >= terms.totalMonths) return null;
+  const next =
+    monthsVested < terms.cliffMonths
+      ? addMonthsUTC(vestingStartDate, terms.cliffMonths)
+      : addMonthsUTC(vestingStartDate, monthsVested + 1);
+  if (terminationDate && next > terminationDate) return null;
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation
+// ---------------------------------------------------------------------------
+
+export function calculateAllocation(
+  allocation: Allocation,
+  facts: CompanyFacts,
+  now: Date = todayUTC()
+): AllocationCalculations {
+  const terms = resolveTerms(allocation.vesting, facts.defaultVesting);
+  const terminationDate = allocation.terminationDate ?? null;
+  const effective = terminationDate && terminationDate < now ? terminationDate : now;
+  const monthsVested = fullMonthsBetween(allocation.vestingStartDate, effective);
+  const vestingPercentage = calculateVestedPercentage(monthsVested, terms);
+  const vestedRaw = Math.floor((allocation.shares * vestingPercentage) / 100);
+  // A terminated grant forfeits its unvested shares; lapsed shares are gone too.
+  const lapsedShares = allocation.lapsedShares ?? 0;
+  const base = terminationDate && terminationDate < now ? vestedRaw : allocation.shares;
+  const shares = Math.max(0, Math.min(base, allocation.shares - lapsedShares));
+  // Exercised shares are owned outright, so they always count as vested.
+  const exercisedShares = Math.min(allocation.exercisedShares ?? 0, shares);
+  const vestedShares = Math.max(Math.min(vestedRaw, shares), exercisedShares);
+  const unvestedShares = shares - vestedShares;
+
+  const strikePriceValue = allocation.strikePrice;
+  const currentValue = shares * facts.sharePrice;
+  const vestedValue = vestedShares * facts.sharePrice;
+  const paidPrice = allocation.exercisePrice ?? strikePriceValue;
+  // Total cost of the shares held: what was paid for exercised ones, what is still due for the rest.
+  const exerciseCost =
+    exercisedShares * (paidPrice + allocation.subscriptionPrice) +
+    (shares - exercisedShares) * (strikePriceValue + allocation.subscriptionPrice);
+
+  return {
+    id: allocation.id,
+    grantDate: allocation.grantDate,
+    vestingStartDate: allocation.vestingStartDate,
+    shares,
+    equityType: allocation.equityType,
+    status: allocation.status,
+    grantReference: allocation.grantReference,
+    terms,
+    terminationDate,
+    strikePrice: strikeTierName(strikePriceValue, facts.strikeTiers),
+    strikePriceValue,
+    subscriptionPrice: allocation.subscriptionPrice,
+    currentValue,
+    vestedValue,
+    exerciseCost,
+    netValue: currentValue - exerciseCost,
+    vestedShares,
+    exercisedShares,
+    lapsedShares,
+    pendingExerciseShares: allocation.pendingExerciseShares ?? 0,
+    pendingExerciseAmount: pendingExerciseAmount(allocation.pendingExerciseShares ?? 0, strikePriceValue),
+    pendingExerciseDate: allocation.pendingExerciseDate ?? null,
+    pendingExerciseNote: allocation.pendingExerciseNote ?? null,
+    unvestedShares,
+    vestingPercentage,
+    monthsVested,
+    isCliffMet: monthsVested >= terms.cliffMonths,
+    cliffDate: addMonthsUTC(allocation.vestingStartDate, terms.cliffMonths),
+    vestingEndDate: addMonthsUTC(allocation.vestingStartDate, terms.totalMonths),
+    nextVestingMilestone: getNextVestingMilestone(
+      allocation.vestingStartDate,
+      monthsVested,
+      terms,
+      terminationDate
+    ),
+  };
+}
+
+export function calculateEquity(
+  data: EquityData,
+  facts: CompanyFacts,
+  now: Date = todayUTC()
+): EquityCalculations {
+  const { allocations } = data;
+  if (allocations.length === 0) throw new Error("No allocations found");
+
+  const calcs = allocations.map((a) => calculateAllocation(a, facts, now));
+  const first = [...calcs].sort((a, b) => a.vestingStartDate.getTime() - b.vestingStartDate.getTime())[0];
+
+  const sum = (f: (a: AllocationCalculations) => number) => calcs.reduce((s, a) => s + f(a), 0);
+  const totalShares = sum((a) => a.shares);
+  const totalVestedShares = sum((a) => a.vestedShares);
+  const totalUnvestedShares = sum((a) => a.unvestedShares);
+  const totalCurrentValue = sum((a) => a.currentValue);
+  const totalVestedValue = sum((a) => a.vestedValue);
+  const totalExerciseCost = sum((a) => a.exerciseCost);
+  const totalNetValue = totalCurrentValue - totalExerciseCost;
+  const combinedVestingPercentage = totalShares > 0 ? (totalVestedShares / totalShares) * 100 : 0;
+
+  const nextVestingMilestone =
+    calcs
+      .map((a) => a.nextVestingMilestone)
+      .filter((d): d is Date => d !== null)
+      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+
+  const weighted = (f: (a: AllocationCalculations) => number) =>
+    totalShares > 0 ? sum((a) => f(a) * a.shares) / totalShares : 0;
+
+  return {
+    totalShares,
+    totalVestedShares,
+    totalUnvestedShares,
+    totalCurrentValue,
+    totalVestedValue,
+    totalExerciseCost,
+    totalNetValue,
+    percentageOwnership: (totalShares / facts.fullyDilutedShares) * 100,
+    combinedVestingPercentage,
+
+    firstJoinDate: first.vestingStartDate,
+    monthsEmployed: fullMonthsBetween(first.vestingStartDate, now),
+    isCliffMet: calcs.some((a) => a.isCliffMet),
+
+    currentValue: totalCurrentValue,
+    totalGain: totalNetValue,
+    vestedShares: totalVestedShares,
+    unvestedShares: totalUnvestedShares,
+    vestingPercentage: combinedVestingPercentage,
+    nextVestingMilestone,
+    exerciseCost: totalExerciseCost,
+    netValueAtExit: totalNetValue,
+    averageStrikePrice: weighted((a) => a.strikePriceValue),
+    averageSubscriptionPrice: weighted((a) => a.subscriptionPrice),
+
+    allocations: calcs,
+  };
+}
+
+export function projectValueAtValuation(
+  totalShares: number,
+  targetValuationMillions: number,
+  facts: CompanyFacts
+): number {
+  const multiplier = targetValuationMillions / (facts.valuation / 1_000_000);
+  return totalShares * facts.sharePrice * multiplier;
+}
+
+export interface SchedulePoint {
+  month: number;
+  date: Date;
+  vestedPercent: number;
+  linearPercent: number;
+  vestedShares: number;
+  year: number;
+}
+
+/**
+ * Month-by-month vested shares summed over every grant, each on its own start
+ * date and terms. Month 0 = earliest vesting start.
+ */
+export function calculateCombinedVestingScheduleData(
+  allocations: Allocation[],
+  facts: CompanyFacts
+): SchedulePoint[] {
+  if (allocations.length === 0) return [];
+  const start = allocations.reduce(
+    (min, a) => (a.vestingStartDate < min ? a.vestingStartDate : min),
+    allocations[0].vestingStartDate
+  );
+  const end = allocations.reduce((max, a) => {
+    const e = addMonthsUTC(a.vestingStartDate, resolveTerms(a.vesting, facts.defaultVesting).totalMonths);
+    return e > max ? e : max;
+  }, start);
+  const span = Math.max(1, fullMonthsBetween(start, end));
+  const totalShares = allocations.reduce((s, a) => s + a.shares - (a.lapsedShares ?? 0), 0);
+
+  const points: SchedulePoint[] = [];
+  for (let month = 0; month <= span; month++) {
+    const date = addMonthsUTC(start, month);
+    const vested = allocations.reduce(
+      (s, a) => s + vestedSharesAt(a, resolveTerms(a.vesting, facts.defaultVesting), date),
+      0
+    );
+    points.push({
+      month,
+      date,
+      vestedPercent: totalShares > 0 ? Math.round((vested / totalShares) * 10000) / 100 : 0,
+      linearPercent: Math.round((month / span) * 10000) / 100,
+      vestedShares: vested,
+      year: Math.floor(month / 12) + 1,
+    });
+  }
+  return points;
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** Format a calendar date in UTC so it never shifts a day for viewers west of UTC. */
+export function formatDateUTC(d: Date, style: "long" | "monthYear" | "shortMonthYear" = "long"): string {
+  const month = MONTHS[d.getUTCMonth()];
+  if (style === "monthYear") return `${month} ${d.getUTCFullYear()}`;
+  if (style === "shortMonthYear") return `${month.slice(0, 3)} ${d.getUTCFullYear()}`;
+  return `${month} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
+export function formatCurrency(value: number, currency = "€"): string {
+  if (value >= 1_000_000) return `${currency}${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${currency}${(value / 1_000).toFixed(1)}K`;
+  return `${currency}${value.toFixed(2)}`;
+}
+
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat("en-US").format(value);
+}
+
+export function formatPercentage(value: number, decimals = 2): string {
+  return `${value.toFixed(decimals)}%`;
+}
