@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { Settings, ChevronLeft, HelpCircle, Users, Shield, ShieldCheck, Loader2, TrendingUp, Plus, Trash2, UserPlus, Inbox } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/auth/user-menu";
+import { InviteCard } from "@/components/admin/invite-card";
 import type { User } from "@supabase/supabase-js";
 import type { Viewer } from "@/components/auth/user-menu";
 
@@ -408,6 +409,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
 
         {tab === "people" && (
         <div className="space-y-6">
+          <InviteCard onInvited={fetchMembers} />
           {/* Team Members Management */}
           <Card>
             <CardHeader>

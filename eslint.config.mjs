@@ -38,6 +38,7 @@ const eslintConfig = defineConfig([
       "lib/agent/auth.ts", // token hash lookup (unique), yields the token's company
       "lib/self-host.server.ts", // self-host: the single company row
       "lib/rate-limit.server.ts", // rate limit counters
+      "lib/companies.server.ts", // hosted signup: the new company row
       "lib/**/*.test.ts",
     ],
     rules: {

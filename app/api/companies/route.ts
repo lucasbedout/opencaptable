@@ -1,0 +1,46 @@
+// POST { name, shortName?, country?, currency? } -> create a company; the caller becomes its owner.
+// Hosted mode only (self-host is one company, created on first sign-in). Rate-limited per user.
+import { NextResponse } from "next/server";
+import { limitOr429 } from "@/lib/admin-guard";
+import { createCompanyWithOwner } from "@/lib/companies.server";
+import { ACTIVE_COMPANY_COOKIE, getSessionUser, isHostedMode } from "@/lib/tenant";
+import { clientIp } from "@/lib/rate-limit.server";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request) {
+  if (!isHostedMode()) return NextResponse.json({ error: "This install hosts one company." }, { status: 403 });
+  const session = await getSessionUser();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const limited =
+    (await limitOr429(`company-create:${session.user.id}`, 5, 86400)) ?? (await limitOr429(`company-create-ip:${clientIp(request)}`, 10, 86400));
+  if (limited) return limited;
+
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
+  }
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (name.length < 2 || name.length > 200) return NextResponse.json({ error: "Company name: 2 to 200 characters." }, { status: 400 });
+  const shortName = (typeof body.shortName === "string" && body.shortName.trim() ? body.shortName.trim() : name).slice(0, 80);
+  const country = typeof body.country === "string" && /^[A-Za-z]{2}$/.test(body.country) ? body.country.toUpperCase() : null;
+  const currency = typeof body.currency === "string" && /^[A-Za-z]{3}$/.test(body.currency) ? body.currency.toUpperCase() : "EUR";
+
+  try {
+    const company = await createCompanyWithOwner(session.user, { name, shortName, country, currency });
+    const res = NextResponse.json({ company });
+    res.cookies.set(ACTIVE_COMPANY_COOKIE, company.id, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 365,
+    });
+    return res;
+  } catch (e) {
+    console.error("[companies]", e);
+    return NextResponse.json({ error: "Could not create the company." }, { status: 500 });
+  }
+}
