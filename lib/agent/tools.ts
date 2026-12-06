@@ -1689,6 +1689,11 @@ export async function runTool(name: string, args: unknown, ctx: ToolContext): Pr
   if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args)))
     throw new ToolError("arguments must be an object");
   const a = (args ?? {}) as Args;
+  // additionalProperties: false is enforced, not just advertised. In particular no tool takes a
+  // company id: the company is the token's.
+  const known = Object.keys((tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {});
+  const unknown = Object.keys(a).filter((k) => !known.includes(k));
+  if (unknown.length) throw new ToolError(`Unknown argument(s) for ${name}: ${unknown.join(", ")}`);
   return runInTenant(ctx.agent.companyId, async () => {
     // Approval mode: equity writes become pending changes. Uploading a file is not an equity
     // change (a new file is visible to admins only), so it applies directly. Imports always draft.
