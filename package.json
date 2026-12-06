@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:isolation": "vitest run --config vitest.isolation.config.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:push": "supabase db push --linked",

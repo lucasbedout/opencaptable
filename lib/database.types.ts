@@ -1,8 +1,10 @@
-// Generated with `supabase gen types typescript` from the migrations in supabase/migrations,
-// then narrowed: text columns with a CHECK constraint get their literal union. Regenerate with
-// `pnpm db:types` after a schema change and re-apply the narrowing (see the bottom of this file).
+// Generated with `supabase gen types typescript --local` from the migrations in supabase/migrations,
+// then narrowed: text columns with a CHECK constraint get their literal union. Regenerate after a
+// schema change and re-apply the narrowing (see docs/runbook.md "Regenerate types").
 
 export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other";
+export type MemberRole = "owner" | "admin" | "holder";
+export type LlmProvider = "anthropic" | "openai" | "gateway";
 
 export type Json =
   | string
@@ -18,7 +20,9 @@ export type Database = {
       agent_tokens: {
         Row: {
           client_name: string | null
+          company_id: string
           created_at: string
+          created_by: string | null
           id: string
           last_used_at: string | null
           mode: "approval" | "live"
@@ -29,7 +33,9 @@ export type Database = {
         }
         Insert: {
           client_name?: string | null
+          company_id?: string
           created_at?: string
+          created_by?: string | null
           id?: string
           last_used_at?: string | null
           mode?: "approval" | "live"
@@ -40,7 +46,9 @@ export type Database = {
         }
         Update: {
           client_name?: string | null
+          company_id?: string
           created_at?: string
+          created_by?: string | null
           id?: string
           last_used_at?: string | null
           mode?: "approval" | "live"
@@ -49,7 +57,15 @@ export type Database = {
           scopes?: string[]
           token_hash?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "agent_tokens_company_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       allocations: {
         Row: {
@@ -58,6 +74,7 @@ export type Database = {
           change_reason: string | null
           changed_via: string | null
           cliff_months: number | null
+          company_id: string
           created_at: string | null
           document_id: string | null
           equity_type: "BSPCE" | "BSA" | "SO"
@@ -93,6 +110,7 @@ export type Database = {
           change_reason?: string | null
           changed_via?: string | null
           cliff_months?: number | null
+          company_id?: string
           created_at?: string | null
           document_id?: string | null
           equity_type: "BSPCE" | "BSA" | "SO"
@@ -128,6 +146,7 @@ export type Database = {
           change_reason?: string | null
           changed_via?: string | null
           cliff_months?: number | null
+          company_id?: string
           created_at?: string | null
           document_id?: string | null
           equity_type?: "BSPCE" | "BSA" | "SO"
@@ -159,25 +178,69 @@ export type Database = {
         }
         Relationships: [
           {
-            foreignKeyName: "allocations_document_id_fkey"
-            columns: ["document_id"]
+            foreignKeyName: "allocations_company_fkey"
+            columns: ["company_id"]
             isOneToOne: false
-            referencedRelation: "documents"
+            referencedRelation: "companies"
             referencedColumns: ["id"]
           },
           {
-            foreignKeyName: "allocations_user_id_fkey"
-            columns: ["user_id"]
+            foreignKeyName: "allocations_document_fkey"
+            columns: ["company_id", "document_id"]
             isOneToOne: false
-            referencedRelation: "profiles"
-            referencedColumns: ["id"]
+            referencedRelation: "documents"
+            referencedColumns: ["company_id", "id"]
+          },
+          {
+            foreignKeyName: "allocations_member_fkey"
+            columns: ["company_id", "user_id"]
+            isOneToOne: false
+            referencedRelation: "company_members"
+            referencedColumns: ["company_id", "user_id"]
           },
         ]
+      }
+      companies: {
+        Row: {
+          country: string | null
+          created_at: string
+          created_by: string | null
+          currency: string
+          id: string
+          name: string
+          plan: "free" | "self_host"
+          require_mfa: boolean
+          short_name: string
+        }
+        Insert: {
+          country?: string | null
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          id?: string
+          name: string
+          plan?: "free" | "self_host"
+          require_mfa?: boolean
+          short_name: string
+        }
+        Update: {
+          country?: string | null
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          id?: string
+          name?: string
+          plan?: "free" | "self_host"
+          require_mfa?: boolean
+          short_name?: string
+        }
+        Relationships: []
       }
       company_facts: {
         Row: {
           approved_by: string | null
           changed_via: string | null
+          company_id: string
           created_at: string
           created_by: string
           document_id: string | null
@@ -191,6 +254,7 @@ export type Database = {
         Insert: {
           approved_by?: string | null
           changed_via?: string | null
+          company_id?: string
           created_at?: string
           created_by: string
           document_id?: string | null
@@ -204,6 +268,7 @@ export type Database = {
         Update: {
           approved_by?: string | null
           changed_via?: string | null
+          company_id?: string
           created_at?: string
           created_by?: string
           document_id?: string | null
@@ -216,10 +281,160 @@ export type Database = {
         }
         Relationships: [
           {
-            foreignKeyName: "company_facts_document_id_fkey"
-            columns: ["document_id"]
+            foreignKeyName: "company_facts_company_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "company_facts_document_fkey"
+            columns: ["company_id", "document_id"]
             isOneToOne: false
             referencedRelation: "documents"
+            referencedColumns: ["company_id", "id"]
+          },
+        ]
+      }
+      company_members: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          document_id: string | null
+          email: string
+          full_name: string | null
+          id: string
+          invited_by: string | null
+          role: MemberRole
+          source_document: string | null
+          updated_at: string
+          updated_by: string | null
+          user_id: string
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          email: string
+          full_name?: string | null
+          id?: string
+          invited_by?: string | null
+          role?: MemberRole
+          source_document?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id: string
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          email?: string
+          full_name?: string | null
+          id?: string
+          invited_by?: string | null
+          role?: MemberRole
+          source_document?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "company_members_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "company_members_document_fkey"
+            columns: ["company_id", "document_id"]
+            isOneToOne: false
+            referencedRelation: "documents"
+            referencedColumns: ["company_id", "id"]
+          },
+          {
+            foreignKeyName: "company_members_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      company_secrets: {
+        Row: {
+          ciphertext: string
+          company_id: string
+          key_hint: string
+          provider: LlmProvider
+          updated_at: string
+          updated_by: string
+        }
+        Insert: {
+          ciphertext: string
+          company_id?: string
+          key_hint: string
+          provider: LlmProvider
+          updated_at?: string
+          updated_by: string
+        }
+        Update: {
+          ciphertext?: string
+          company_id?: string
+          key_hint?: string
+          provider?: LlmProvider
+          updated_at?: string
+          updated_by?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "company_secrets_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: true
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      company_usage: {
+        Row: {
+          company_id: string
+          documents: number
+          pages: number
+          period: string
+          updated_at: string
+        }
+        Insert: {
+          company_id?: string
+          documents?: number
+          pages?: number
+          period: string
+          updated_at?: string
+        }
+        Update: {
+          company_id?: string
+          documents?: number
+          pages?: number
+          period?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "company_usage_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
             referencedColumns: ["id"]
           },
         ]
@@ -228,6 +443,7 @@ export type Database = {
         Row: {
           allocation_id: string | null
           company_fact_id: string | null
+          company_id: string
           created_at: string
           created_by: string
           document_id: string
@@ -239,6 +455,7 @@ export type Database = {
         Insert: {
           allocation_id?: string | null
           company_fact_id?: string | null
+          company_id?: string
           created_at?: string
           created_by: string
           document_id: string
@@ -250,6 +467,7 @@ export type Database = {
         Update: {
           allocation_id?: string | null
           company_fact_id?: string | null
+          company_id?: string
           created_at?: string
           created_by?: string
           document_id?: string
@@ -260,38 +478,46 @@ export type Database = {
         }
         Relationships: [
           {
-            foreignKeyName: "document_links_allocation_id_fkey"
-            columns: ["allocation_id"]
+            foreignKeyName: "document_links_allocation_fkey"
+            columns: ["company_id", "allocation_id"]
             isOneToOne: false
             referencedRelation: "allocations"
-            referencedColumns: ["id"]
+            referencedColumns: ["company_id", "id"]
           },
           {
-            foreignKeyName: "document_links_company_fact_id_fkey"
-            columns: ["company_fact_id"]
+            foreignKeyName: "document_links_company_fkey"
+            columns: ["company_id"]
             isOneToOne: false
-            referencedRelation: "company_facts"
+            referencedRelation: "companies"
             referencedColumns: ["id"]
           },
           {
-            foreignKeyName: "document_links_document_id_fkey"
-            columns: ["document_id"]
+            foreignKeyName: "document_links_document_fkey"
+            columns: ["company_id", "document_id"]
             isOneToOne: false
             referencedRelation: "documents"
-            referencedColumns: ["id"]
+            referencedColumns: ["company_id", "id"]
           },
           {
-            foreignKeyName: "document_links_profile_id_fkey"
-            columns: ["profile_id"]
+            foreignKeyName: "document_links_fact_fkey"
+            columns: ["company_id", "company_fact_id"]
             isOneToOne: false
-            referencedRelation: "profiles"
-            referencedColumns: ["id"]
+            referencedRelation: "company_facts"
+            referencedColumns: ["company_id", "id"]
+          },
+          {
+            foreignKeyName: "document_links_member_fkey"
+            columns: ["company_id", "profile_id"]
+            isOneToOne: false
+            referencedRelation: "company_members"
+            referencedColumns: ["company_id", "user_id"]
           },
         ]
       }
       documents: {
         Row: {
           changed_via: string | null
+          company_id: string
           created_at: string
           created_by: string
           file_name: string
@@ -309,6 +535,7 @@ export type Database = {
         }
         Insert: {
           changed_via?: string | null
+          company_id?: string
           created_at?: string
           created_by: string
           file_name: string
@@ -326,6 +553,7 @@ export type Database = {
         }
         Update: {
           changed_via?: string | null
+          company_id?: string
           created_at?: string
           created_by?: string
           file_name?: string
@@ -343,11 +571,18 @@ export type Database = {
         }
         Relationships: [
           {
-            foreignKeyName: "documents_replaces_id_fkey"
-            columns: ["replaces_id"]
+            foreignKeyName: "documents_company_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "documents_replaces_fkey"
+            columns: ["company_id", "replaces_id"]
             isOneToOne: false
             referencedRelation: "documents"
-            referencedColumns: ["id"]
+            referencedColumns: ["company_id", "id"]
           },
         ]
       }
@@ -358,6 +593,7 @@ export type Database = {
           after: Json | null
           approved_by: string | null
           before: Json | null
+          company_id: string
           created_at: string
           document_id: string | null
           entity: string
@@ -373,6 +609,7 @@ export type Database = {
           after?: Json | null
           approved_by?: string | null
           before?: Json | null
+          company_id?: string
           created_at?: string
           document_id?: string | null
           entity: string
@@ -388,6 +625,7 @@ export type Database = {
           after?: Json | null
           approved_by?: string | null
           before?: Json | null
+          company_id?: string
           created_at?: string
           document_id?: string | null
           entity?: string
@@ -397,11 +635,21 @@ export type Database = {
           source_document?: string | null
           via?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "equity_audit_log_company_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       pending_changes: {
         Row: {
           args: Json
+          batch_id: string | null
+          company_id: string
           created_at: string
           decided_at: string | null
           decided_by: string | null
@@ -424,6 +672,8 @@ export type Database = {
         }
         Insert: {
           args: Json
+          batch_id?: string | null
+          company_id?: string
           created_at?: string
           decided_at?: string | null
           decided_by?: string | null
@@ -446,6 +696,8 @@ export type Database = {
         }
         Update: {
           args?: Json
+          batch_id?: string | null
+          company_id?: string
           created_at?: string
           decided_at?: string | null
           decided_by?: string | null
@@ -468,11 +720,18 @@ export type Database = {
         }
         Relationships: [
           {
-            foreignKeyName: "pending_changes_document_id_fkey"
-            columns: ["document_id"]
+            foreignKeyName: "pending_changes_company_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "pending_changes_document_fkey"
+            columns: ["company_id", "document_id"]
             isOneToOne: false
             referencedRelation: "documents"
-            referencedColumns: ["id"]
+            referencedColumns: ["company_id", "id"]
           },
         ]
       }
@@ -487,7 +746,7 @@ export type Database = {
           email: string
           full_name: string | null
           id: string
-          role: "user" | "admin"
+          role: "user" | "admin" | null
           source_document: string | null
           updated_at: string | null
           updated_by: string | null
@@ -502,7 +761,7 @@ export type Database = {
           email: string
           full_name?: string | null
           id: string
-          role?: "user" | "admin"
+          role?: "user" | "admin" | null
           source_document?: string | null
           updated_at?: string | null
           updated_by?: string | null
@@ -517,20 +776,30 @@ export type Database = {
           email?: string
           full_name?: string | null
           id?: string
-          role?: "user" | "admin"
+          role?: "user" | "admin" | null
           source_document?: string | null
           updated_at?: string | null
           updated_by?: string | null
         }
-        Relationships: [
-          {
-            foreignKeyName: "profiles_document_id_fkey"
-            columns: ["document_id"]
-            isOneToOne: false
-            referencedRelation: "documents"
-            referencedColumns: ["id"]
-          },
-        ]
+        Relationships: []
+      }
+      rate_limits: {
+        Row: {
+          bucket: string
+          hits: number
+          window_start: string
+        }
+        Insert: {
+          bucket: string
+          hits?: number
+          window_start: string
+        }
+        Update: {
+          bucket?: string
+          hits?: number
+          window_start?: string
+        }
+        Relationships: []
       }
     }
     Views: {
@@ -538,7 +807,23 @@ export type Database = {
     }
     Functions: {
       can_read_document: { Args: { doc: string }; Returns: boolean }
-      is_admin: { Args: never; Returns: boolean }
+      can_read_profile: { Args: { profile: string }; Returns: boolean }
+      is_company_admin: { Args: { company: string }; Returns: boolean }
+      is_member: { Args: { company: string }; Returns: boolean }
+      rate_limit_hit: {
+        Args: { p_bucket: string; p_max: number; p_window_seconds: number }
+        Returns: boolean
+      }
+      reserve_import_usage: {
+        Args: {
+          p_company: string
+          p_documents: number
+          p_max_documents: number
+          p_max_pages: number
+          p_pages: number
+        }
+        Returns: boolean
+      }
     }
     Enums: {
       [_ in never]: never
@@ -672,9 +957,13 @@ export const Constants = {
   },
 } as const
 
+
 export type Profile = Database["public"]["Tables"]["profiles"]["Row"];
 export type ProfileInsert = Database["public"]["Tables"]["profiles"]["Insert"];
 export type ProfileUpdate = Database["public"]["Tables"]["profiles"]["Update"];
+
+export type DbCompany = Database["public"]["Tables"]["companies"]["Row"];
+export type DbMember = Database["public"]["Tables"]["company_members"]["Row"];
 
 export type DbAllocation = Database["public"]["Tables"]["allocations"]["Row"];
 export type DbAllocationInsert = Database["public"]["Tables"]["allocations"]["Insert"];
