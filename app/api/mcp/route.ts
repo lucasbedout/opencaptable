@@ -10,23 +10,29 @@
 import { NextResponse } from "next/server";
 import { authenticateAgent, recordClientName, type AgentIdentity } from "@/lib/agent/auth";
 import { appConfig } from "@/lib/app-config";
+import { brandFor } from "@/lib/brand.server";
+import { companyById } from "@/lib/tenant";
 import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-function serverInfo() {
-  return { name: "equity", title: `${appConfig().companyName} equity (cap table)`, version: "1.1.0" };
+type Brand = { companyName: string; currency: string };
+
+function serverInfo(brand: Brand) {
+  return { name: "equity", title: `${brand.companyName} equity (cap table)`, version: "1.2.0" };
 }
 
-function instructions(agent: AgentIdentity) {
-  const { companyName, appUrl, currency } = appConfig();
+function instructions(agent: AgentIdentity, brand: Brand) {
+  const { companyName, currency } = brand;
+  const { appUrl } = appConfig();
   const writes =
     agent.mode === "approval"
       ? "- This token is in APPROVAL mode: every equity write returns status pending_approval and a change_id. Nothing on the cap table changes until an admin reviews the change and applies it. Pending changes expire after 7 days. Check them with get_change / list_pending_changes."
       : "- This token is in LIVE mode: writes go live immediately on every employee's dashboard.";
   return `${companyName} equity source of truth. Every grant and company fact on ${appUrl} comes from here.
+- This token only sees and changes ${companyName}: the company comes from the token, never from tool arguments.
 - Start with get_cap_table: it lists holders, grants, company facts and data-quality warnings.
 ${writes}
 - Only write what a signed document (or a documented commitment, status "promised") states. Every write needs a reason and either source_document (where to find the document) or document_id.
@@ -53,7 +59,7 @@ function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown) 
   return { jsonrpc: "2.0" as const, id, error: { code, message, ...(data !== undefined ? { data } : {}) } };
 }
 
-async function handle(msg: JsonRpcRequest, agentIn: AgentIdentity) {
+async function handle(msg: JsonRpcRequest, agentIn: AgentIdentity, brand: Brand) {
   const id = msg.id ?? null;
   let agent = agentIn;
   switch (msg.method) {
@@ -66,8 +72,8 @@ async function handle(msg: JsonRpcRequest, agentIn: AgentIdentity) {
       return rpcResult(id, {
         protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: serverInfo(),
-        instructions: instructions(agent),
+        serverInfo: serverInfo(brand),
+        instructions: instructions(agent, brand),
       });
     }
     case "ping":
@@ -122,6 +128,11 @@ export async function POST(request: Request) {
     });
   }
 
+  // The company comes from the token only. Every tool call below is pinned to it (runTool).
+  const company = await companyById(agent.companyId);
+  if (!company) return NextResponse.json(rpcError(null, -32001, "Unauthorized"), { status: 401 });
+  const brand = brandFor({ company });
+
   let body: unknown;
   try {
     body = await request.json();
@@ -143,7 +154,7 @@ export async function POST(request: Request) {
     }
     const isNotification = msg.id === undefined;
     if (isNotification) continue; // notifications/initialized etc.: nothing to answer
-    responses.push(await handle(msg, agent));
+    responses.push(await handle(msg, agent, brand));
   }
 
   if (responses.length === 0) return new Response(null, { status: 202 });

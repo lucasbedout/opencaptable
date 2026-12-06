@@ -1,12 +1,14 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { createAdminClient } from "@/lib/supabase/admin";
+import type { TenantDb } from "@/lib/tenant-db";
 import type { DbDocument, DocumentFolder } from "@/lib/database.types";
 import { DOCUMENT_FOLDERS } from "@/lib/documents";
 
 // Equity documents (statuts, AG minutes, BSPCE plans, grant letters, ...).
 //
-// Files live in the private Storage bucket below. Only the service role reads or writes it:
+// Files live in the private Storage bucket below, under "<company_id>/" (ADR-0006). Every function
+// takes the caller's company-scoped client (tenantDb), so it can only touch that company's files.
+// Only the service role writes the bucket:
 // callers check access first (RLS on `documents` via the user's own client, or admin role),
 // then get a short-lived signed URL from here. Files are never deleted: a new version
 // supersedes the old one (documents.replaces_id / superseded_at).
@@ -70,8 +72,8 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function newStoragePath(folder: DocumentFolder, fileName: string): string {
-  return `${folder}/${randomUUID()}/${safeFileName(fileName)}`;
+export function newStoragePath(db: TenantDb, folder: DocumentFolder, fileName: string): string {
+  return db.storage.path(`${folder}/${randomUUID()}/${safeFileName(fileName)}`);
 }
 
 export interface StoreDocumentInput {
@@ -87,19 +89,15 @@ export interface StoreDocumentInput {
 }
 
 /** Upload bytes to the private bucket and register them. Returns the document row. */
-export async function storeDocument(input: StoreDocumentInput): Promise<DbDocument> {
+export async function storeDocument(db: TenantDb, input: StoreDocumentInput): Promise<DbDocument> {
   if (input.bytes.byteLength === 0) throw new DocumentError("The file is empty.");
   if (input.bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("The file is larger than 25 MB.");
   const mime = detectMimeType(input.fileName, input.bytes);
-  const path = newStoragePath(input.folder, input.fileName);
-  const supabase = createAdminClient();
-
-  const { error: upErr } = await supabase.storage
-    .from(DOCUMENT_BUCKET)
-    .upload(path, input.bytes, { contentType: mime, upsert: false });
+  const path = newStoragePath(db, input.folder, input.fileName);
+  const { error: upErr } = await db.storage.upload(DOCUMENT_BUCKET, path, input.bytes, { contentType: mime, upsert: false });
   if (upErr) throw new DocumentError(`Upload failed: ${upErr.message}`, 500);
 
-  return registerDocument({
+  return registerDocument(db, {
     storagePath: path,
     fileName: input.fileName,
     title: input.title,
@@ -118,7 +116,7 @@ export async function storeDocument(input: StoreDocumentInput): Promise<DbDocume
  * Register a file already in the bucket (admin browser uploads go straight to Storage with a
  * signed upload URL). Re-reads the object to hash it and check its type: the client is not trusted.
  */
-export async function finalizeUpload(input: {
+export async function finalizeUpload(db: TenantDb, input: {
   storagePath: string;
   fileName: string;
   title?: string;
@@ -128,14 +126,15 @@ export async function finalizeUpload(input: {
   via: string;
   replacesId?: string | null;
 }): Promise<DbDocument> {
-  if (!input.storagePath.startsWith(`${input.folder}/`)) throw new DocumentError("Storage path does not match the folder.");
-  const supabase = createAdminClient();
-  const { data: blob, error } = await supabase.storage.from(DOCUMENT_BUCKET).download(input.storagePath);
+  // The path must be one this company was handed: "<company_id>/<folder>/<uuid>/<name>".
+  if (!input.storagePath.startsWith(`${db.companyId}/${input.folder}/`) || input.storagePath.includes(".."))
+    throw new DocumentError("Storage path does not match this company and folder.");
+  const { data: blob, error } = await db.storage.download(DOCUMENT_BUCKET, input.storagePath);
   if (error || !blob) throw new DocumentError("The uploaded file was not found. Upload it again.", 404);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("Invalid file size.");
   const mime = detectMimeType(input.fileName, bytes);
-  return registerDocument({
+  return registerDocument(db, {
     storagePath: input.storagePath,
     fileName: input.fileName,
     title: input.title,
@@ -150,7 +149,7 @@ export async function finalizeUpload(input: {
   });
 }
 
-async function registerDocument(d: {
+async function registerDocument(db: TenantDb, d: {
   storagePath: string;
   fileName: string;
   title?: string;
@@ -163,7 +162,7 @@ async function registerDocument(d: {
   via: string;
   replacesId?: string | null;
 }): Promise<DbDocument> {
-  const supabase = createAdminClient();
+  const supabase = db;
   if (d.replacesId) {
     const { data: old, error } = await supabase.from("documents").select("id, superseded_at").eq("id", d.replacesId).maybeSingle();
     if (error) throw new DocumentError(error.message, 500);
@@ -210,19 +209,24 @@ async function registerDocument(d: {
   return data as DbDocument;
 }
 
-/** Short-lived download link. Call only after checking the caller may read the document. */
-export async function signedDocumentUrl(storagePath: string, fileName: string, seconds = SIGNED_URL_SECONDS): Promise<string> {
-  const { data, error } = await createAdminClient()
-    .storage.from(DOCUMENT_BUCKET)
-    .createSignedUrl(storagePath, seconds, { download: fileName });
+/**
+ * Short-lived download link for a document row read through `db` (so it belongs to that company).
+ * Call only after checking the caller may read the document.
+ */
+export async function signedDocumentUrl(
+  db: TenantDb,
+  doc: { company_id: string; storage_path: string; file_name: string },
+  seconds = SIGNED_URL_SECONDS
+): Promise<string> {
+  const { data, error } = await db.storage.signedUrlForRow(DOCUMENT_BUCKET, doc, seconds, doc.file_name);
   if (error || !data) throw new DocumentError("Could not create a download link.", 500);
   return data.signedUrl;
 }
 
 /** Signed upload URL for an admin's browser: the file goes straight to Storage, not through our API. */
-export async function createUploadUrl(folder: DocumentFolder, fileName: string) {
-  const path = newStoragePath(folder, fileName);
-  const { data, error } = await createAdminClient().storage.from(DOCUMENT_BUCKET).createSignedUploadUrl(path);
+export async function createUploadUrl(db: TenantDb, folder: DocumentFolder, fileName: string) {
+  const path = newStoragePath(db, folder, fileName);
+  const { data, error } = await db.storage.createSignedUploadUrl(DOCUMENT_BUCKET, path);
   if (error || !data) throw new DocumentError(`Could not prepare the upload: ${error?.message ?? "unknown error"}`, 500);
   return { path, token: data.token, signedUrl: data.signedUrl };
 }

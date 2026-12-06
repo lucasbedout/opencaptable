@@ -27,7 +27,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         },
         maybeSingle: async () => {
           if (table === "allocations") return { data: grantBox.row, error: null };
-          if (table === "profiles")
+          if (table === "company_members")
             return { data: { full_name: "Casey Lee", email: "casey@acme.test" }, error: null };
           return { data: null, error: null };
         },
@@ -47,8 +47,10 @@ import { findTool, TOOLS, ToolError } from "./tools";
 import { previewTool } from "./approvals";
 
 const GRANT_ID = "00000000-0000-4000-8000-000000000011";
+const COMPANY_ID = "00000000-0000-4000-8000-0000000000c1";
 const agent: AgentIdentity = {
   id: "token-1",
+  companyId: COMPANY_ID,
   name: "test-bot",
   scopes: ["read", "write"],
   mode: "live",
@@ -60,6 +62,7 @@ const agent: AgentIdentity = {
 function grant(overrides: Partial<DbAllocation> = {}): DbAllocation {
   return {
     id: GRANT_ID,
+    company_id: COMPANY_ID,
     user_id: "00000000-0000-4000-8000-000000000012",
     grant_date: "2024-01-01",
     vesting_start_date: "2024-01-01",

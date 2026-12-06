@@ -99,10 +99,13 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
       const keys = changedKeys(before, after);
       return keys.length ? `updated ${who}'s grant of ${grant} (${keys.join(", ")})` : `confirmed ${who}'s grant of ${grant}`;
     }
-    case "profiles": {
+    case "profiles":
+    case "company_members": {
       const name = String(row.full_name || row.email || "someone");
-      if (e.action === "INSERT") return `added ${name}`;
-      if (before.role !== after.role) return after.role === "admin" ? `made ${name} an admin` : `removed ${name}'s admin rights`;
+      if (e.action === "INSERT") return row.role === "holder" || !row.role ? `added ${name}` : `added ${name} as ${String(row.role)}`;
+      if (e.action === "DELETE") return `removed ${name} from the company`;
+      if (before.role !== after.role)
+        return after.role === "holder" ? `removed ${name}'s admin rights` : `made ${name} ${after.role === "owner" ? "the owner" : "an admin"}`;
       if (before.email !== after.email) return `changed ${name}'s email from ${String(before.email)} to ${String(after.email)}`;
       if (before.full_name !== after.full_name) return `renamed ${String(before.full_name || before.email)} to ${name}`;
       return `updated ${name}`;

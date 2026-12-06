@@ -25,6 +25,35 @@ const eslintConfig = defineConfig([
       "react-hooks/immutability": "warn",
     },
   },
+  {
+    // Tenancy (ADR-0006): the raw service-role client bypasses RLS and sees every company.
+    // Company data goes through tenantDb() (lib/tenant-db.ts). Only the files below may import
+    // the raw client, each for a global lookup that is not company data.
+    files: ["**/*.ts", "**/*.tsx"],
+    ignores: [
+      "lib/supabase/admin.ts",
+      "lib/tenant-db.ts", // the company-scoped wrapper itself
+      "lib/tenant.ts", // the caller's own memberships; a company row by an id already proven
+      "lib/accounts.server.ts", // global logins and profiles (identity only)
+      "lib/agent/auth.ts", // token hash lookup (unique), yields the token's company
+      "lib/self-host.server.ts", // self-host: the single company row
+      "lib/rate-limit.server.ts", // rate limit counters
+      "lib/**/*.test.ts",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@/lib/supabase/admin",
+              message: "Use tenantDb(companyId) from @/lib/tenant-db (or ctx.db). The raw service-role client sees every company.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);
 
 export default eslintConfig;

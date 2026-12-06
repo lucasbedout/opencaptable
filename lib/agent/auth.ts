@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { tenantDb } from "@/lib/tenant-db";
 
 export type AgentScope = "read" | "write";
 /** approval: writes become pending changes an admin applies. live: writes apply immediately. */
@@ -7,6 +8,8 @@ export type AgentMode = "approval" | "live";
 
 export interface AgentIdentity {
   id: string;
+  /** The company this token belongs to. Taken from the token row, never from a request. */
+  companyId: string;
   name: string;
   scopes: AgentScope[];
   mode: AgentMode;
@@ -29,7 +32,7 @@ export function cleanClientName(raw: unknown): string | null {
 export async function recordClientName(agent: AgentIdentity, raw: unknown): Promise<AgentIdentity> {
   const name = cleanClientName(raw);
   if (!name || name === agent.clientName) return agent;
-  await createAdminClient().from("agent_tokens").update({ client_name: name }).eq("id", agent.id);
+  await tenantDb(agent.companyId).from("agent_tokens").update({ client_name: name }).eq("id", agent.id);
   return { ...agent, clientName: name, via: agent.via.startsWith("mcp") ? `mcp:${name}` : agent.via };
 }
 
@@ -44,7 +47,8 @@ export function generateToken(): string {
 }
 
 /**
- * Resolve `Authorization: Bearer eqa_...` to an agent identity.
+ * Resolve `Authorization: Bearer eqa_...` to an agent identity and its company. The token hash is
+ * looked up globally (it is unique); everything after that is scoped to the token's company.
  * Returns null for a missing, malformed, unknown or revoked token.
  */
 export async function authenticateAgent(request: Request, channel: "mcp" | "api"): Promise<AgentIdentity | null> {
@@ -56,7 +60,7 @@ export async function authenticateAgent(request: Request, channel: "mcp" | "api"
   const supabase = createAdminClient();
   const { data, error } = await supabase
     .from("agent_tokens")
-    .select("id, name, token_hash, scopes, revoked_at, mode, client_name")
+    .select("id, company_id, name, token_hash, scopes, revoked_at, mode, client_name")
     .eq("token_hash", hash)
     .maybeSingle();
 
@@ -67,11 +71,12 @@ export async function authenticateAgent(request: Request, channel: "mcp" | "api"
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
 
   // Supabase query builders are lazy: they only run when awaited. Failure is ignored.
-  await supabase.from("agent_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
+  await tenantDb(data.company_id).from("agent_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
 
   const clientName = cleanClientName(data.client_name);
   return {
     id: data.id,
+    companyId: data.company_id,
     name: data.name,
     scopes: data.scopes.filter((s): s is AgentScope => s === "read" || s === "write"),
     // Anything but an explicit "live" is approval mode: the safe default.

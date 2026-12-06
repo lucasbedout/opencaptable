@@ -6,7 +6,16 @@ import { Settings, ChevronLeft, HelpCircle, Users, Shield, ShieldCheck, Loader2,
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/auth/user-menu";
 import type { User } from "@supabase/supabase-js";
-import type { Profile } from "@/lib/database.types";
+import type { Viewer } from "@/components/auth/user-menu";
+
+interface MemberRow {
+  id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url?: string | null;
+  role: "owner" | "admin" | "holder";
+  created_at?: string;
+}
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -17,15 +26,17 @@ import { ChangesPanel } from "@/components/admin/changes-panel";
 import { DocumentsPanel } from "@/components/admin/documents-panel";
 import { ActivityPanel } from "@/components/admin/activity-panel";
 import { CompanyPanel } from "@/components/admin/company-panel";
-import { appConfig } from "@/lib/app-config";
+import { useBrand } from "@/components/company-brand";
 import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
 
 interface AdminClientProps {
   user: User;
-  profile: Profile | null;
+  profile: Viewer | null;
   /** Loaded server-side (app/admin/page.tsx); no company figures live in this client bundle. */
   facts: CompanyFacts;
+  /** Owners manage agent tokens and the company LLM key. */
+  isOwner?: boolean;
 }
 
 type AdminTab = "people" | "changes" | "documents" | "activity" | "company";
@@ -50,11 +61,12 @@ interface AdminAllocation {
   } | null;
 }
 
-export function AdminClient({ user, profile, facts }: AdminClientProps) {
+export function AdminClient({ user, profile, facts, isOwner = false }: AdminClientProps) {
+  const brand = useBrand();
   const [tab, setTab] = useState<AdminTab>("people");
   const [pendingCount, setPendingCount] = useState(0);
   const [mounted, setMounted] = useState(false);
-  const [members, setMembers] = useState<Profile[]>([]);
+  const [members, setMembers] = useState<MemberRow[]>([]);
   const [membersLoading, setMembersLoading] = useState(true);
   const [updatingMember, setUpdatingMember] = useState<string | null>(null);
   const [allocations, setAllocations] = useState<AdminAllocation[]>([]);
@@ -170,7 +182,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
   };
 
   const handleDeleteMember = async (memberId: string, memberName: string) => {
-    if (!confirm(`Delete ${memberName}? This will remove their account, profile, and all allocations. This cannot be undone.`)) return;
+    if (!confirm(`Delete ${memberName}? They lose access to this company. People with equity history cannot be removed.`)) return;
 
     setDeletingMemberId(memberId);
     try {
@@ -286,7 +298,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
 
   const toggleAdminRole = async (memberId: string, currentRole: string) => {
     setUpdatingMember(memberId);
-    const newRole = currentRole === "admin" ? "user" : "admin";
+    const newRole: MemberRow["role"] = currentRole === "admin" ? "holder" : "admin";
 
     try {
       const response = await fetch("/api/admin/members", {
@@ -321,7 +333,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
   }, [fetchMembers, fetchAllocations]);
 
   const formatCurrency = (value: number) => {
-    const { locale, currency } = appConfig();
+    const { locale, currency } = brand;
     return new Intl.NumberFormat(locale, {
       style: "currency",
       currency,
@@ -330,7 +342,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
   };
 
   const formatNumber = (value: number) => {
-    return new Intl.NumberFormat(appConfig().locale).format(value);
+    return new Intl.NumberFormat(brand.locale).format(value);
   };
 
   if (!mounted) {
@@ -392,7 +404,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
         {tab === "changes" && <ChangesPanel onCountChange={setPendingCount} onApplied={() => { fetchMembers(); fetchAllocations(); }} />}
         {tab === "documents" && <DocumentsPanel members={members} allocations={allocations} />}
         {tab === "activity" && <ActivityPanel />}
-        {tab === "company" && <CompanyPanel facts={facts} />}
+        {tab === "company" && <CompanyPanel facts={facts} isOwner={isOwner} />}
 
         {tab === "people" && (
         <div className="space-y-6">
@@ -544,7 +556,7 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
 
                     {/* Defaults info */}
                     <div className="mt-3 p-2 rounded bg-muted/50 text-xs text-muted-foreground">
-                      Defaults: BSA type, strike derived from the grant date, status signed. The member can log in via magic link at {appConfig().appUrl.replace(/^https?:\/\//, "")}.
+                      Defaults: BSA type, strike derived from the grant date, status signed. The member can log in via magic link at {brand.appUrl.replace(/^https?:\/\//, "")}.
                     </div>
 
                     {/* Submit */}
@@ -605,10 +617,10 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
                             <p className="text-sm font-medium">
                               {member.full_name || member.email?.split("@")[0]}
                             </p>
-                            {member.role === "admin" && (
+                            {member.role !== "holder" && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-primary/10 text-primary">
                                 <ShieldCheck className="h-3 w-3" />
-                                Admin
+                                {member.role === "owner" ? "Owner" : "Admin"}
                               </span>
                             )}
                             {member.id === user.id && (
@@ -625,9 +637,9 @@ export function AdminClient({ user, profile, facts }: AdminClientProps) {
                             <Loader2 className="h-4 w-4 animate-spin" />
                           ) : (
                             <Switch
-                              checked={member.role === "admin"}
-                              onCheckedChange={() => toggleAdminRole(member.id, member.role || "user")}
-                              disabled={member.id === user.id}
+                              checked={member.role !== "holder"}
+                              onCheckedChange={() => toggleAdminRole(member.id, member.role)}
+                              disabled={member.id === user.id || member.role === "owner"}
                             />
                           )}
                         </div>
