@@ -1610,6 +1610,67 @@ export const TOOLS: ToolDef[] = [
       return { linked: true, document_id: documentId, target };
     },
   },
+  {
+    name: "import_cap_table",
+    title: "Import a cap table (spreadsheet or grant letters)",
+    scope: "write",
+    description:
+      "Onboard a whole cap table from one file: .xlsx / .csv (columns mapped automatically, or pass `mapping`: field -> column header) or a PDF grant letter (read by an AI model). " +
+      "The file is stored in this company's documents and EVERY row becomes a draft (import_grant) in the approval inbox, linked to the file, whatever the token's mode. Nothing is live until an admin applies the drafts. " +
+      "Returns the batch id, the drafts, the rows skipped with their problems, and totals (shares by type; compares with a Total line in the file or expected_total_shares). Max 3 MB inline, 500 rows.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_name: { type: "string", description: "With its extension: .xlsx, .csv or .pdf" },
+        content_base64: { type: "string" },
+        sheet: { type: "string", description: "Sheet name (xlsx). Default: the first sheet with a table." },
+        mapping: {
+          type: "object",
+          description: "Optional: field -> column header, e.g. {\"email\": \"Work email\", \"shares\": \"Nb BSPCE\"}. Fields: email, full_name, shares, equity_type, grant_date, strike_price, vesting_start_date, grant_reference, status, cliff_months, vesting_months, subscription_price.",
+        },
+        default_equity_type: { type: "string", enum: [...EQUITY_TYPES], description: "Type for rows without a type column." },
+        expected_total_shares: { type: "integer", description: "Total the drafts must add up to (checked, reported)." },
+        reason: { type: "string" },
+      },
+      required: ["file_name", "content_base64", "reason"],
+      additionalProperties: false,
+    },
+    handler: async (args, ctx) => {
+      if (ctx.dryRun) throw new ToolError("import_cap_table cannot be previewed: it only drafts.", "invalid_input");
+      const fileName = str(args, "file_name", true);
+      str(args, "reason", true);
+      const raw = args.content_base64;
+      if (typeof raw !== "string" || raw.length === 0) throw new ToolError("content_base64 is required");
+      if (raw.length > Math.ceil((MAX_INLINE_DOCUMENT_BYTES * 4) / 3) + 8) throw new ToolError("File too large to send inline (max 3 MB).");
+      const clean = raw.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
+      const bytes = new Uint8Array(Buffer.from(clean, "base64"));
+      const defaultType = equityTypeArg(args, "default_equity_type", false) ?? null;
+      const expected = numArg(args, "expected_total_shares", { integer: true, min: 0 }) ?? null;
+      let mapping: Record<string, string> | null = null;
+      if (has(args, "mapping")) {
+        if (!args.mapping || typeof args.mapping !== "object" || Array.isArray(args.mapping)) throw new ToolError("mapping must be an object");
+        mapping = Object.fromEntries(Object.entries(args.mapping as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+      }
+
+      const imp = await import("@/lib/import/import.server");
+      const importer = { db: db(), actor: ctx.agent.actor, via: ctx.agent.via };
+      try {
+        const doc = await imp.storeImportFile(importer, fileName, bytes);
+        if (imp.fileKind(fileName) === "pdf") {
+          const r = await imp.pdfRows(importer.db, doc.id);
+          const result = await imp.draftRows(importer, doc, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares });
+          return { document_id: doc.id, kind: "pdf", model: r.model, notes: r.notes, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
+        }
+        const r = await imp.sheetRows(importer.db, doc.id, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected });
+        const result = await imp.draftRows(importer, doc, r.rows, r.totals);
+        return { document_id: doc.id, kind: "spreadsheet", sheet: r.sheet, mapping: r.mapping, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
+      } catch (e) {
+        if (e instanceof imp.ImportError || e instanceof DocumentError) throw new ToolError(e.message, e.status === 429 ? "conflict" : "invalid_input");
+        throw e;
+      }
+    },
+  },
 ];
 
 function describeDocument(d: DbDocument) {

@@ -187,3 +187,29 @@ export async function listChanges(companyId: string, status: "pending" | "histor
   if (error) throw new ToolError(error.message, "internal");
   return data as DbPendingChange[];
 }
+
+/** Apply every pending change of one import batch of this company, in order. */
+export async function applyBatch(companyId: string, batchId: string, adminActor: string) {
+  await expireOldChanges(companyId);
+  const { data, error } = await tenantDb(companyId)
+    .from("pending_changes")
+    .select("id")
+    .eq("batch_id", batchId)
+    .eq("status", "pending")
+    .order("created_at", { ascending: true });
+  if (error) throw new ToolError(error.message, "internal");
+  const results: { id: string; status: string; note: string | null }[] = [];
+  for (const { id } of data ?? []) {
+    try {
+      const c = await applyChange(companyId, id, adminActor);
+      results.push({ id, status: c.status, note: c.decision_note });
+    } catch (e) {
+      results.push({ id, status: "failed", note: e instanceof ToolError ? e.message : "Internal error" });
+    }
+  }
+  return {
+    applied: results.filter((r) => r.status === "applied").length,
+    failed: results.filter((r) => r.status !== "applied"),
+    total: results.length,
+  };
+}

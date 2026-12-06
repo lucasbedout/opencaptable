@@ -5,6 +5,7 @@ import { useBrand } from "@/components/company-brand";
 import { esopPercentage, formatRoundDate, type CompanyFactKey, type CompanyFacts } from "@/lib/company-facts";
 import { actorLabel } from "@/lib/activity";
 import { AgentsCard } from "@/components/admin/agents-card";
+import { LlmKeyCard } from "@/components/admin/llm-key-card";
 
 export function CompanyPanel({ facts, isOwner = false }: { facts: CompanyFacts; isOwner?: boolean }) {
   const brand = useBrand();
@@ -74,6 +75,7 @@ export function CompanyPanel({ facts, isOwner = false }: { facts: CompanyFacts; 
       </Card>
 
       <AgentsCard appUrl={appUrl} isOwner={isOwner} />
+      <LlmKeyCard />
     </div>
   );
 }

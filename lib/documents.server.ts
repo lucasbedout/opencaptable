@@ -27,6 +27,7 @@ const MIME_BY_EXT: Record<string, string> = {
   jpeg: "image/jpeg",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
 };
 
 export class DocumentError extends Error {
@@ -56,7 +57,17 @@ export function safeFileName(name: string): string {
 export function detectMimeType(fileName: string, bytes: Uint8Array): string {
   const ext = fileName.toLowerCase().split(".").pop() ?? "";
   const mime = MIME_BY_EXT[ext];
-  if (!mime) throw new DocumentError(`Unsupported file type .${ext}. Use PDF, PNG, JPEG, DOCX or XLSX.`);
+  if (!mime) throw new DocumentError(`Unsupported file type .${ext}. Use PDF, PNG, JPEG, DOCX, XLSX or CSV.`);
+  if (mime === "text/csv") {
+    // Text only: valid UTF-8, no NUL bytes (a binary renamed .csv is refused).
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new DocumentError("The file content does not match its .csv extension.");
+    }
+    if (bytes.slice(0, 65536).includes(0)) throw new DocumentError("The file content does not match its .csv extension.");
+    return mime;
+  }
   const head = Array.from(bytes.slice(0, 8));
   const starts = (...sig: number[]) => sig.every((b, i) => head[i] === b);
   const ok =

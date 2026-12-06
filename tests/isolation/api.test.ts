@@ -2,7 +2,9 @@
 // against the running app (OCT_TEST_APP_URL, default http://localhost:4022, HOSTED_MODE=true).
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { ACME, GLOBEX, GRANTS, PEOPLE, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
+import { buildFixtures } from "./fixtures";
 
 type Persona = "anon" | "acmeHolder" | "acmeAdmin" | "acmeAdminNoMfa" | "globexHolder" | "globexAdmin" | "zoeBoth" | "chloe";
 const cookies = {} as Record<Persona, string>;
@@ -339,6 +341,31 @@ describe("Agent tokens are scoped to their company", () => {
 
   it("a session cookie does not authenticate the agent endpoints", async () => {
     expect((await appFetch("/api/agent/get_cap_table", { cookie: cookies.acmeAdmin, method: "POST", body: "{}" })).status).toBe(401);
+  });
+
+  it("import_cap_table: a token's spreadsheet import drafts into its own company only", async () => {
+    const tag = randomUUID().slice(0, 6);
+    const files = buildFixtures(tag);
+    await files.ready;
+    const r = await mcp(tokens.globexLive, "import_cap_table", {
+      file_name: "cap.xlsx",
+      content_base64: readFileSync(files.globexXlsx).toString("base64"),
+      default_equity_type: "BSPCE",
+      reason: "iso test",
+    });
+    expect(r.isError).toBe(false);
+    expect(r.json.drafted).toHaveLength(3);
+    expect(r.json.totals.matches).toBe(true);
+    const { data } = await serviceClient().from("pending_changes").select("company_id, status").eq("batch_id", r.json.batchId);
+    expect(data?.every((d) => d.company_id === GLOBEX && d.status === "pending")).toBe(true);
+    const { data: doc } = await serviceClient().from("documents").select("company_id, storage_path").eq("id", r.json.document_id).single();
+    expect(doc?.company_id).toBe(GLOBEX);
+    expect(doc?.storage_path.startsWith(`${GLOBEX}/`)).toBe(true);
+    // Acme can neither see nor apply that batch.
+    const inbox = await (await appFetch("/api/admin/changes?status=pending", { cookie: cookies.acmeAdmin })).text();
+    expect(inbox).not.toContain(r.json.batchId);
+    const apply = await (await appFetch("/api/admin/changes", { cookie: cookies.acmeAdmin, method: "POST", body: JSON.stringify({ action: "apply_batch", batchId: r.json.batchId }) })).json();
+    expect(apply.total).toBe(0);
   });
 
   it("REST mirror: Acme token cannot read Globex", async () => {

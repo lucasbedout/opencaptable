@@ -149,7 +149,7 @@ enabled = true
 # in emails.
 site_url = "http://localhost:4022"
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-additional_redirect_urls = ["http://localhost:4022/api/auth/callback", "http://localhost:3000/api/auth/callback"]
+additional_redirect_urls = ["http://localhost:4022/api/auth/callback**", "http://localhost:3000/api/auth/callback**"]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
 jwt_expiry = 3600
 # JWT issuer URL. If not set, defaults to the local API URL (http://127.0.0.1:<port>/auth/v1).
@@ -222,10 +222,16 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Uncomment to customize email template
-# [auth.email.template.invite]
-# subject = "You have been invited"
-# content_path = "./supabase/templates/invite.html"
+# Magic links carry a token hash verified server-side by /api/auth/callback (verifyOtp), so a link
+# works in any browser (invites, server-sent links). Use the same templates on the hosted project:
+# Auth -> Email Templates -> Magic Link and Confirm signup (see docs/runbook.md).
+[auth.email.template.magic_link]
+subject = "Your sign-in link"
+content_path = "./supabase/templates/magic-link.html"
+
+[auth.email.template.confirmation]
+subject = "Your sign-in link"
+content_path = "./supabase/templates/magic-link.html"
 
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
