@@ -142,7 +142,12 @@ for (const c of [acme, globex]) {
       // Owner without TOTP yet: admin screens send them to /mfa, admin APIs refuse.
       expect((await call(jar, "/admin")).headers.get("location")).toContain("/mfa");
       expect((await call(jar, "/api/admin/members")).status).toBe(403);
+      const mfaPage = await call(jar, "/mfa?next=/onboarding");
+      expect(mfaPage.status).toBe(200);
+      expect(await mfaPage.text()).toContain("Authenticator");
       c.owners = await enrollTotp(jar);
+      expect((await call(c.owners, "/onboarding/import")).status).toBe(200);
+      expect((await call(c.owners, "/dashboard")).status).toBe(200);
       expect((await call(c.owners, "/admin")).status).toBe(200);
     });
 
