@@ -122,7 +122,12 @@ export async function pdfRows(db: TenantDb, documentId: string) {
   const { text, pages } = await pdfText(bytes);
   if (pages > FREE_LIMITS.maxPagesPerDocument) throw new ImportError(`This PDF has ${pages} pages; the limit is ${FREE_LIMITS.maxPagesPerDocument} per document.`);
   if (text.replace(/\s/g, "").length < 40) throw new ImportError("No text found in this PDF (a scan?). Upload a text PDF or use a spreadsheet.");
-  const resolved = await resolveModel(db);
+  const resolved = await resolveModel(db).catch(() => {
+    throw new ImportError(
+      "Reading PDFs is not available right now: add your company's own model key in /admin, or upload a spreadsheet.",
+      503
+    );
+  });
   if (resolved.source === "free") {
     const ok = await db.reserveImportUsage(1, pages, FREE_LIMITS.documents, FREE_LIMITS.pages);
     if (!ok)
