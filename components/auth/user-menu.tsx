@@ -3,7 +3,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { LogOut, User, Shield, ChevronDown, Building2, Check, KeyRound } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
 
 /** What the menu needs about the signed-in person in the active company. Built server-side. */
 export interface Viewer {
@@ -11,8 +10,12 @@ export interface Viewer {
   avatar_url?: string | null;
   /** "admin" for owners and admins of the active company. */
   role: "admin" | "user";
+  /** Owner or admin by role, whether or not MFA is done in this session. */
+  adminRole?: boolean;
   /** Admin role, but the TOTP step is still to do in this session. */
   mfaPending?: boolean;
+  /** A verified authenticator exists (so the pending step is "verify", not "set up"). */
+  mfaEnrolled?: boolean;
   companies?: { id: string; name: string }[];
   activeCompanyId?: string;
 }
@@ -68,11 +71,9 @@ export function UserMenu({ user, profile }: UserMenuProps) {
     }
   };
 
-  const handleSignOut = async () => {
-    const supabase = createClient();
-    await supabase.auth.signOut();
-    router.push("/login");
-    router.refresh();
+  // Server-side sign out (/logout clears the session cookies even if the browser auth client is stuck).
+  const handleSignOut = () => {
+    window.location.assign("/logout");
   };
 
   return (
@@ -135,13 +136,13 @@ export function UserMenu({ user, profile }: UserMenuProps) {
               <>
                 <button
                   onClick={() => {
-                    router.push("/mfa");
+                    router.push(`/mfa?next=${encodeURIComponent(profile?.adminRole ? "/admin" : "/dashboard")}`);
                     setIsOpen(false);
                   }}
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
                 >
                   <KeyRound className="h-4 w-4" />
-                  Verify authenticator to administer
+                  {profile?.mfaEnrolled ? "Verify authenticator to administer" : "Set up authenticator to administer"}
                 </button>
                 <div className="my-1 h-px bg-border" />
               </>

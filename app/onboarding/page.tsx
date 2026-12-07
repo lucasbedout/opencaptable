@@ -3,11 +3,13 @@ import { redirect } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getCompanyContext, getSessionUser, isHostedMode } from "@/lib/tenant";
 import { CreateCompanyForm } from "./create-company-form";
+import { onboardingStepLabel, ONBOARDING_STEPS } from "@/lib/auth-redirect";
 
 export const dynamic = "force-dynamic";
 
-// Hosted onboarding: 1. account (magic link) 2. company (you become owner) 3. authenticator (TOTP)
-// 4. import the cap table (Excel / CSV or PDF grant letters) as drafts you review and apply.
+// Hosted onboarding. The account (magic link) is done by the time anyone lands here, so the steps
+// shown are: 1. your company (you become owner) 2. authenticator (TOTP, on /mfa) 3. import the
+// cap table (Excel / CSV or PDF grant letters) as drafts you review and apply.
 export default async function OnboardingPage() {
   const session = await getSessionUser();
   if (!session) redirect(isHostedMode() ? "/signup" : "/login");
@@ -16,7 +18,7 @@ export default async function OnboardingPage() {
   if (!ctx) {
     if (!isHostedMode()) redirect("/login?error=" + encodeURIComponent("Ask an admin to add you."));
     return (
-      <Shell step={2} title="Your company" description="You become its owner. You can invite admins and employees after.">
+      <Shell step="company" title="Your company" description="You become its owner. You can invite admins and employees after.">
         <CreateCompanyForm />
       </Shell>
     );
@@ -25,7 +27,7 @@ export default async function OnboardingPage() {
   if (ctx.mfaRequired) redirect("/mfa?next=/onboarding");
 
   return (
-    <Shell step={4} title={`Import ${ctx.company.short_name}'s cap table`} description="Every row becomes a draft. Nothing is live until you review the totals and apply.">
+    <Shell step="import" title={`Import ${ctx.company.short_name}'s cap table`} description="Every row becomes a draft. Nothing is live until you review the totals and apply.">
       <div className="space-y-3">
         <Link href="/onboarding/import" className="block rounded-md border p-4 hover:bg-muted">
           <p className="font-medium">Upload a spreadsheet or grant letters</p>
@@ -40,11 +42,11 @@ export default async function OnboardingPage() {
   );
 }
 
-function Shell({ step, title, description, children }: { step: number; title: string; description: string; children: React.ReactNode }) {
+function Shell({ step, title, description, children }: { step: keyof typeof ONBOARDING_STEPS; title: string; description: string; children: React.ReactNode }) {
   return (
     <main className="min-h-screen bg-background flex items-center justify-center p-4">
       <div className="w-full max-w-md">
-        <p className="text-xs text-muted-foreground mb-2">Step {step} of 4</p>
+        <p className="text-xs text-muted-foreground mb-2">{onboardingStepLabel(step)}</p>
         <Card>
           <CardHeader>
             <CardTitle>{title}</CardTitle>
@@ -52,6 +54,11 @@ function Shell({ step, title, description, children }: { step: number; title: st
           </CardHeader>
           <CardContent>{children}</CardContent>
         </Card>
+        <p className="mt-4 text-center text-xs text-muted-foreground">
+          <a href="/logout" className="hover:underline">
+            Sign out
+          </a>
+        </p>
       </div>
     </main>
   );

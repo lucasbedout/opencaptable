@@ -119,7 +119,11 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-muted-foreground">
-                            {allocation.isCliffMet ? "Vesting" : `Cliff in ${cliffMonths}mo`}
+                            {!allocation.scheduleRecorded
+                              ? "Vesting schedule not recorded"
+                              : allocation.isCliffMet
+                                ? "Vesting"
+                                : `Cliff in ${cliffMonths}mo`}
                           </span>
                           <span className="font-medium text-foreground">
                             {formatPercentage(allocation.vestingPercentage, 1)}
@@ -167,7 +171,7 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
           <div className="pt-2 border-t border-border/50">
             <p className="text-xs text-muted-foreground">
               Each grant vests independently from its own start date.{" "}
-              {[...new Set(sortedAllocations.map((a) => `${a.terms.totalMonths / 12} years (${a.terms.yearlyPercentages.length ? a.terms.yearlyPercentages.join("/") + "%" : "linear"}) with a ${a.terms.cliffMonths}-month cliff`))].join("; ")}.
+              {[...new Set(sortedAllocations.filter((a) => a.scheduleRecorded).map((a) => `${a.terms.totalMonths / 12} years (${a.terms.yearlyPercentages.length ? a.terms.yearlyPercentages.join("/") + "%" : "linear"}) with a ${a.terms.cliffMonths}-month cliff`))].join("; ") || "No vesting schedule recorded yet"}.
             </p>
           </div>
         </CardContent>

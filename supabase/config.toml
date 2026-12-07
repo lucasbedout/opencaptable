@@ -222,9 +222,11 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Magic links carry a token hash verified server-side by /api/auth/callback (verifyOtp), so a link
-# works in any browser (invites, server-sent links). Use the same templates on the hosted project:
-# Auth -> Email Templates -> Magic Link and Confirm signup (see docs/runbook.md).
+# Magic links carry a token hash. /api/auth/callback sends them to /auth/confirm, and only the
+# Continue button there (POST /api/auth/confirm, verifyOtp) uses the token, so email scanners do
+# not burn it. Works in any browser (invites, server-sent links). The template names the company
+# and the inviter for invites ({{ .Data.invite_company }}, set by the invite). Use the same template
+# on the hosted project: Auth -> Email Templates -> Magic Link and Confirm signup (see docs/runbook.md).
 [auth.email.template.magic_link]
 subject = "Your sign-in link"
 content_path = "./supabase/templates/magic-link.html"

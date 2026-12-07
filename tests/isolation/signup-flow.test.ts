@@ -64,9 +64,25 @@ async function signInByEmail(email: string, next: string) {
   expect(r.status).toBe(200);
   const link = await latestLink(email, t);
   expect(link.startsWith(`${APP_URL}/api/auth/callback?next=`)).toBe(true);
+  // GET on the link never signs in (email scanners would burn it): it lands on the confirm page.
   const cb = await call(jar, link.slice(APP_URL.length));
-  expect(cb.status).toBe(307);
-  return { jar, landed: new URL(cb.headers.get("location")!, APP_URL).pathname };
+  expect(cb.status).toBe(303);
+  const confirmUrl = new URL(cb.headers.get("location")!, APP_URL);
+  expect(confirmUrl.pathname).toBe("/auth/confirm");
+  expect(jar.header()).not.toMatch(/sb-.*-auth-token/);
+  // The Continue button POSTs the token.
+  const form = new URLSearchParams({
+    token_hash: confirmUrl.searchParams.get("token_hash")!,
+    type: confirmUrl.searchParams.get("type")!,
+    next: confirmUrl.searchParams.get("next")!,
+  });
+  const done = await call(jar, "/api/auth/confirm", {
+    method: "POST",
+    body: form,
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+  });
+  expect(done.status).toBe(303);
+  return { jar, landed: new URL(done.headers.get("location")!, APP_URL).pathname };
 }
 
 /** What /mfa does in the browser: enroll a TOTP factor and verify it, giving an aal2 session. */

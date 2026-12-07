@@ -120,7 +120,11 @@ export async function POST(request: Request) {
 
   if (invite) {
     // Email only: the invitee signs in with the magic link, nothing else is sent.
-    const mailError = await sendMagicLink(email, { next: "/dashboard", createUser: false });
+    const mailError = await sendMagicLink(email, {
+      next: "/dashboard",
+      createUser: false,
+      invite: { userId, companyName: auth.ctx.company.name, inviterName: auth.ctx.membership.full_name || auth.user.email || "An admin" },
+    });
     return NextResponse.json({ success: true, invited: { id: userId, email, role }, emailSent: !mailError, emailError: mailError });
   }
 

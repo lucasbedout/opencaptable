@@ -102,3 +102,36 @@ export async function changeLoginEmail(userId: string, oldEmail: string, newEmai
     throw new AccountError(`Could not change the profile email: ${error.message}`, 500);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Invite wording in the sign-in email
+// ---------------------------------------------------------------------------
+// Supabase sends every magic link with one template. The template reads {{ .Data.invite_company }}
+// and {{ .Data.invite_from }} (the login's user metadata) to say who invited the person to which
+// company. They are set right before an invite email and removed at the next sign-in, so normal
+// sign-in emails stay plain. Identity data only: the company name and the inviter's name, nothing
+// about grants.
+
+const INVITE_KEYS = ["invite_company", "invite_from"] as const;
+
+export async function setInviteContext(userId: string, invite: { company: string; from: string }): Promise<void> {
+  if (!UUID_RE.test(userId)) throw new AccountError("Invalid user id");
+  const { error } = await createAdminClient().auth.admin.updateUserById(userId, {
+    user_metadata: { invite_company: invite.company.slice(0, 120), invite_from: invite.from.slice(0, 120) },
+  });
+  if (error) throw new AccountError(`Could not prepare the invite email: ${error.message}`, 500);
+}
+
+/** Remove the invite wording after a sign-in. No-op (no call) when there is none. Never throws. */
+export async function clearInviteContext(user: { id: string; user_metadata?: Record<string, unknown> | null }): Promise<void> {
+  const meta = user.user_metadata ?? {};
+  if (!INVITE_KEYS.some((k) => meta[k] != null)) return;
+  try {
+    await createAdminClient().auth.admin.updateUserById(user.id, {
+      // null removes the key from the metadata.
+      user_metadata: Object.fromEntries(INVITE_KEYS.map((k) => [k, null])),
+    });
+  } catch (e) {
+    console.error("[accounts] clear invite context", e);
+  }
+}

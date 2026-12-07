@@ -45,6 +45,12 @@ export interface Allocation {
   /** Expected or declared exercise date. */
   pendingExerciseDate?: Date | null;
   pendingExerciseNote?: string | null;
+  /**
+   * False when nobody recorded how this grant vests: no per-grant terms and no company
+   * default_vesting fact. The grant is still shown, but no vesting is computed or charted for it.
+   * Missing means true (per-grant terms or the company default apply).
+   */
+  scheduleRecorded?: boolean;
 }
 
 export interface EquityData {
@@ -96,6 +102,8 @@ export interface AllocationCalculations {
   cliffDate: Date;
   vestingEndDate: Date;
   nextVestingMilestone: Date | null;
+  /** See Allocation.scheduleRecorded. False: vested counts only exercised shares. */
+  scheduleRecorded: boolean;
 }
 
 export interface EquityCalculations {
@@ -114,6 +122,10 @@ export interface EquityCalculations {
   /** Full months since the earliest vesting start (tenure). */
   monthsEmployed: number;
   isCliffMet: boolean;
+  /** True when at least one grant has a known vesting schedule (chart and cliff are meaningful). */
+  anyScheduleRecorded: boolean;
+  /** True when every grant has a known vesting schedule. */
+  allSchedulesRecorded: boolean;
 
   // Aliases kept for existing components
   currentValue: number;
@@ -142,7 +154,8 @@ export function generateAllocationId(): string {
 
 /** Parse "YYYY-MM-DD" (or a full ISO string) to a UTC-midnight Date. */
 export function parseDateOnly(value: string): Date {
-  return new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  // Tolerate a missing value from old rows: an Invalid Date never throws in the math below.
+  return new Date(`${String(value ?? "").slice(0, 10)}T00:00:00Z`);
 }
 
 export function toDateOnly(d: Date): string {
@@ -184,6 +197,11 @@ export function getStrikePrice(
   grantDate: Date,
   tiers: StrikeTier[]
 ): { price: number; roundName: string } {
+  // No tier recorded yet (fresh company) or no usable date: strike unknown, never a crash.
+  if (!tiers || tiers.length === 0 || isNaN(grantDate.getTime())) {
+    const only = tiers?.length === 1 ? tiers[0] : null;
+    return only ? { price: only.strikePrice, roundName: only.roundName } : { price: 0, roundName: "Not recorded yet" };
+  }
   const iso = toDateOnly(grantDate);
   for (const tier of tiers) {
     if (tier.beforeDate === null || iso < tier.beforeDate) {
@@ -268,19 +286,22 @@ export function calculateAllocation(
   now: Date = todayUTC()
 ): AllocationCalculations {
   const terms = resolveTerms(allocation.vesting, facts.defaultVesting);
+  const scheduleRecorded = allocation.scheduleRecorded !== false;
   const terminationDate = allocation.terminationDate ?? null;
   const effective = terminationDate && terminationDate < now ? terminationDate : now;
   const monthsVested = fullMonthsBetween(allocation.vestingStartDate, effective);
-  const vestingPercentage = calculateVestedPercentage(monthsVested, terms);
-  const vestedRaw = Math.floor((allocation.shares * vestingPercentage) / 100);
+  // Unknown schedule: nothing is assumed vested (only exercised shares, below), nothing forfeited.
+  const scheduledPct = scheduleRecorded ? calculateVestedPercentage(monthsVested, terms) : 0;
+  const vestedRaw = Math.floor((allocation.shares * scheduledPct) / 100);
   // A terminated grant forfeits its unvested shares; lapsed shares are gone too.
   const lapsedShares = allocation.lapsedShares ?? 0;
-  const base = terminationDate && terminationDate < now ? vestedRaw : allocation.shares;
+  const base = scheduleRecorded && terminationDate && terminationDate < now ? vestedRaw : allocation.shares;
   const shares = Math.max(0, Math.min(base, allocation.shares - lapsedShares));
   // Exercised shares are owned outright, so they always count as vested.
   const exercisedShares = Math.min(allocation.exercisedShares ?? 0, shares);
   const vestedShares = Math.max(Math.min(vestedRaw, shares), exercisedShares);
   const unvestedShares = shares - vestedShares;
+  const vestingPercentage = scheduleRecorded ? scheduledPct : shares > 0 ? (vestedShares / shares) * 100 : 0;
 
   const strikePriceValue = allocation.strikePrice;
   const currentValue = shares * facts.sharePrice;
@@ -318,15 +339,13 @@ export function calculateAllocation(
     unvestedShares,
     vestingPercentage,
     monthsVested,
-    isCliffMet: monthsVested >= terms.cliffMonths,
-    cliffDate: addMonthsUTC(allocation.vestingStartDate, terms.cliffMonths),
-    vestingEndDate: addMonthsUTC(allocation.vestingStartDate, terms.totalMonths),
-    nextVestingMilestone: getNextVestingMilestone(
-      allocation.vestingStartDate,
-      monthsVested,
-      terms,
-      terminationDate
-    ),
+    isCliffMet: scheduleRecorded && monthsVested >= terms.cliffMonths,
+    cliffDate: addMonthsUTC(allocation.vestingStartDate, scheduleRecorded ? terms.cliffMonths : 0),
+    vestingEndDate: addMonthsUTC(allocation.vestingStartDate, scheduleRecorded ? terms.totalMonths : 0),
+    nextVestingMilestone: scheduleRecorded
+      ? getNextVestingMilestone(allocation.vestingStartDate, monthsVested, terms, terminationDate)
+      : null,
+    scheduleRecorded,
   };
 }
 
@@ -368,12 +387,15 @@ export function calculateEquity(
     totalVestedValue,
     totalExerciseCost,
     totalNetValue,
-    percentageOwnership: (totalShares / facts.fullyDilutedShares) * 100,
+    // No fully diluted count recorded yet: ownership is unknown, show 0 rather than Infinity.
+    percentageOwnership: facts.fullyDilutedShares > 0 ? (totalShares / facts.fullyDilutedShares) * 100 : 0,
     combinedVestingPercentage,
 
     firstJoinDate: first.vestingStartDate,
     monthsEmployed: fullMonthsBetween(first.vestingStartDate, now),
     isCliffMet: calcs.some((a) => a.isCliffMet),
+    anyScheduleRecorded: calcs.some((a) => a.scheduleRecorded),
+    allSchedulesRecorded: calcs.every((a) => a.scheduleRecorded),
 
     currentValue: totalCurrentValue,
     totalGain: totalNetValue,
@@ -395,6 +417,7 @@ export function projectValueAtValuation(
   targetValuationMillions: number,
   facts: CompanyFacts
 ): number {
+  if (!(facts.valuation > 0)) return 0;
   const multiplier = targetValuationMillions / (facts.valuation / 1_000_000);
   return totalShares * facts.sharePrice * multiplier;
 }
@@ -413,9 +436,11 @@ export interface SchedulePoint {
  * date and terms. Month 0 = earliest vesting start.
  */
 export function calculateCombinedVestingScheduleData(
-  allocations: Allocation[],
+  all: Allocation[],
   facts: CompanyFacts
 ): SchedulePoint[] {
+  // Grants without a recorded schedule have no curve to draw.
+  const allocations = all.filter((a) => a.scheduleRecorded !== false);
   if (allocations.length === 0) return [];
   const start = allocations.reduce(
     (min, a) => (a.vestingStartDate < min ? a.vestingStartDate : min),
