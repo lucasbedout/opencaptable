@@ -64,7 +64,14 @@ A register, separate from the grant tables and added in steps:
      issued shares + outstanding rights at their class ratio + pool rights still available at
      their ratio. Rights whose share count is only fixed at conversion (BSA AIR) are listed apart
      as "undetermined" rather than guessed.
-3. **Import, reports, evidence and recovery**: later steps, described in their own sections.
+3. **Import** (`20261208100200_register_import.sql`, docs/register-import.md): a register export
+   is staged (encrypted copy, one row per spreadsheet row with file/sheet/row), reviewed against a
+   plan computed by `buildPlan()` (the same function for the review screen and for publishing),
+   and published by `register_import_publish()` in one transaction through `register_post`, or
+   not at all. Source ids make a second import of the same history a no-op; the same file is
+   refused while its batch is live; staging expires separately from the kept original. The
+   recognized headers are assumptions until checked against a real export.
+4. **Reports, evidence and recovery**: later steps, described in their own sections.
 
 Kinds come from the explicit alias table in `lib/instruments.ts`, the same one the grant importer
 uses, so a label never becomes a different instrument by substring.

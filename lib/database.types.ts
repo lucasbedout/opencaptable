@@ -1404,6 +1404,219 @@ export type Database = {
         }
         Relationships: []
       }
+      register_import_batches: {
+        Row: {
+          approved_by: string | null
+          as_of: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          label: string | null
+          last_error: string | null
+          last_error_at: string | null
+          publish_result: Json | null
+          published_at: string | null
+          published_by: string | null
+          purged_at: string | null
+          resolutions: Json
+          sheets: Json
+          source: string
+          staging_expires_at: string
+          status: "staged" | "published" | "abandoned"
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          as_of?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          label?: string | null
+          last_error?: string | null
+          last_error_at?: string | null
+          publish_result?: Json | null
+          published_at?: string | null
+          published_by?: string | null
+          purged_at?: string | null
+          resolutions?: Json
+          sheets?: Json
+          source?: string
+          staging_expires_at?: string
+          status?: "staged" | "published" | "abandoned"
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          as_of?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          label?: string | null
+          last_error?: string | null
+          last_error_at?: string | null
+          publish_result?: Json | null
+          published_at?: string | null
+          published_by?: string | null
+          purged_at?: string | null
+          resolutions?: Json
+          sheets?: Json
+          source?: string
+          staging_expires_at?: string
+          status?: "staged" | "published" | "abandoned"
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      register_import_files: {
+        Row: {
+          batch_id: string
+          company_id: string
+          created_at: string
+          document_id: string | null
+          file_index: number
+          file_name: string
+          id: string
+          purged_at: string | null
+          released_at: string | null
+          sha256: string
+          size_bytes: number
+          staging_path: string | null
+        }
+        Insert: {
+          batch_id: string
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          file_index: number
+          file_name: string
+          id?: string
+          purged_at?: string | null
+          released_at?: string | null
+          sha256: string
+          size_bytes: number
+          staging_path?: string | null
+        }
+        Update: {
+          batch_id?: string
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          file_index?: number
+          file_name?: string
+          id?: string
+          purged_at?: string | null
+          released_at?: string | null
+          sha256?: string
+          size_bytes?: number
+          staging_path?: string | null
+        }
+        Relationships: []
+      }
+      register_import_mappings: {
+        Row: {
+          archived_at: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          mapping: Json
+          sheet_name: string | null
+          signature: string
+          source: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          archived_at?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          mapping: Json
+          sheet_name?: string | null
+          signature: string
+          source?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          archived_at?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          mapping?: Json
+          sheet_name?: string | null
+          signature?: string
+          source?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      register_import_rows: {
+        Row: {
+          batch_id: string
+          company_id: string
+          data: Json
+          file_index: number
+          id: string
+          issues: Json
+          purged_at: string | null
+          role: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number: number
+          sheet: string
+          source_id: string
+          source_id_derived: boolean
+        }
+        Insert: {
+          batch_id: string
+          company_id?: string
+          data: Json
+          file_index: number
+          id?: string
+          issues?: Json
+          purged_at?: string | null
+          role: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number: number
+          sheet: string
+          source_id: string
+          source_id_derived?: boolean
+        }
+        Update: {
+          batch_id?: string
+          company_id?: string
+          data?: Json
+          file_index?: number
+          id?: string
+          issues?: Json
+          purged_at?: string | null
+          role?: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number?: number
+          sheet?: string
+          source_id?: string
+          source_id_derived?: boolean
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -1606,3 +1819,7 @@ export type DbSharePool = Database["public"]["Tables"]["share_pools"]["Row"];
 export type DbPoolAuthorization = Database["public"]["Tables"]["pool_authorizations"]["Row"];
 export type DbRegisterOperation = Database["public"]["Tables"]["register_operations"]["Row"];
 export type DbRegisterLine = Database["public"]["Tables"]["register_lines"]["Row"];
+export type DbRegisterImportBatch = Database["public"]["Tables"]["register_import_batches"]["Row"];
+export type DbRegisterImportFile = Database["public"]["Tables"]["register_import_files"]["Row"];
+export type DbRegisterImportMapping = Database["public"]["Tables"]["register_import_mappings"]["Row"];
+export type DbRegisterImportRow = Database["public"]["Tables"]["register_import_rows"]["Row"];

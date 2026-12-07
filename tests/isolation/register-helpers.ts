@@ -6,6 +6,8 @@ import { SERVICE_KEY, SUPABASE_URL, serviceClient } from "./helpers";
 // tenantDb() builds its client from these, as in the app.
 process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE_URL;
 process.env.SUPABASE_SERVICE_ROLE_KEY = SERVICE_KEY;
+// Staged import files are encrypted: a fixed key, for this local test process only.
+process.env.SECRETS_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString("base64");
 
 export const actor = { actor: "admin:register-test@fictional.test", via: "test" };
 
