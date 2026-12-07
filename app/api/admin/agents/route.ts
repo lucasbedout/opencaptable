@@ -7,6 +7,7 @@
 import { NextResponse } from "next/server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { generateToken, hashToken } from "@/lib/agent/auth";
+import { auditTokenEvent } from "@/lib/agent/token-audit";
 
 export const dynamic = "force-dynamic";
 
@@ -43,14 +44,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Scopes: read, write" }, { status: 400 });
     const scopes = [...new Set(["read", ...(requested as string[])])];
     const token = generateToken();
-    const { error } = await db
+    const { data: created, error } = await db
       .from("agent_tokens")
-      .insert({ name, token_hash: hashToken(token), scopes, mode: "approval", created_by: auth.actor });
+      .insert({ name, token_hash: hashToken(token), scopes, mode: "approval", created_by: auth.actor })
+      .select("id")
+      .single();
     if (error)
       return NextResponse.json(
         { error: error.code === "23505" ? "A token with this name already exists." : error.message },
         { status: error.code === "23505" ? 409 : 500 }
       );
+    await auditTokenEvent(db, { kind: "created", tokenId: created.id, name, scopes, mode: "approval" }, auth.actor);
     return NextResponse.json({ token, name, scopes, mode: "approval" });
   }
 
@@ -63,16 +67,20 @@ export async function POST(request: Request) {
       .update({ revoked_at: new Date().toISOString() })
       .eq("id", id)
       .is("revoked_at", null)
-      .select("id");
+      .select("id, name");
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (!data?.length) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    await auditTokenEvent(db, { kind: "revoked", tokenId: id, name: data[0].name }, auth.actor);
     return NextResponse.json({ ok: true });
   }
   if (body.action === "mode") {
     if (body.mode !== "approval" && body.mode !== "live") return NextResponse.json({ error: "mode: approval or live" }, { status: 400 });
-    const { data, error } = await db.from("agent_tokens").update({ mode: body.mode }).eq("id", id).select("id");
+    const { data: prev } = await db.from("agent_tokens").select("mode").eq("id", id).maybeSingle();
+    const { data, error } = await db.from("agent_tokens").update({ mode: body.mode }).eq("id", id).select("id, name");
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (!data?.length) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (prev?.mode !== body.mode)
+      await auditTokenEvent(db, { kind: "mode", tokenId: id, name: data[0].name, from: prev?.mode ?? null, to: body.mode }, auth.actor);
     return NextResponse.json({ ok: true });
   }
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });

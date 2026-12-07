@@ -14,6 +14,7 @@ export const IMPORT_FIELDS = [
   "cliff_months",
   "vesting_months",
   "subscription_price",
+  "vesting_schedule",
 ] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
 export const REQUIRED_FIELDS: ImportField[] = ["email", "full_name", "shares", "grant_date"];
@@ -31,6 +32,7 @@ export const FIELD_LABELS: Record<ImportField, string> = {
   cliff_months: "Cliff (months)",
   vesting_months: "Vesting (months)",
   subscription_price: "Subscription price (BSA)",
+  vesting_schedule: "Vesting schedule (10/20/30/40, linear)",
 };
 
 /** Column index per field, or -1. */
@@ -49,6 +51,7 @@ const SYNONYMS: Record<ImportField, string[]> = {
   cliff_months: ["cliff", "cliff months", "cliff (months)"],
   vesting_months: ["vesting months", "vesting period", "vesting (months)", "duree vesting", "vesting duration"],
   subscription_price: ["subscription price", "prix de souscription", "souscription", "issue price"],
+  vesting_schedule: ["vesting schedule", "schedule", "yearly percentages", "yearly vesting", "vesting %", "vesting pct", "calendrier de vesting", "echeancier", "rythme de vesting"],
 };
 
 export function normHeader(h: unknown): string {
@@ -141,7 +144,39 @@ export interface ImportRow {
   cliff_months: number | null;
   vesting_months: number | null;
   subscription_price: number | null;
+  /** Yearly vesting percentages from the file: null = not given (company default), [] = linear. */
+  yearly_percentages: number[] | null;
   problems: string[];
+}
+
+/** The usual back-loaded schedule over 4 years. */
+export const BACK_LOADED = [10, 20, 30, 40];
+
+/**
+ * A vesting schedule cell: "10/20/30/40", "10,20,30,40", "10%-20%-30%-40%", "linear", "back-loaded".
+ * Returns the yearly percentages (null when the cell is empty, [] for linear) or a problem.
+ */
+export function parseVestingSchedule(v: unknown, vestingMonths: number | null): { value: number[] | null; problem?: string } {
+  if (Array.isArray(v)) {
+    if (v.length === 0) return { value: [] };
+    v = v.join("/");
+  }
+  const raw = String(v ?? "").trim();
+  if (!raw) return { value: null };
+  const s = normHeader(raw);
+  if (/^(linear|lineaire|monthly|mensuel|equal|standard)$/.test(s)) return { value: [] };
+  if (/^back ?loaded$/.test(s)) {
+    if (vestingMonths !== null && vestingMonths !== 48) return { value: null, problem: `"${raw}" means 10/20/30/40 over 48 months, but vesting is ${vestingMonths} months: give the yearly percentages` };
+    return { value: [...BACK_LOADED] };
+  }
+  // Explicit separators first, so a decimal comma ("12,5/37,5/50") stays a decimal.
+  const parts = /[/;|]/.test(raw) ? raw.split(/[/;|]/) : /\d\s*%?\s*-\s*\d/.test(raw) ? raw.split("-") : raw.split(/[,\s]+/);
+  const nums = parts.map((p) => p.replace(/%/g, "").trim()).filter((p) => p !== "").map((p) => parseNumber(p));
+  if (nums.length === 0 || nums.some((n) => n === null || n < 0)) return { value: null, problem: `vesting schedule "${raw}" is unreadable (use 10/20/30/40 or linear)` };
+  const value = nums as number[];
+  const sum = value.reduce((a, b) => a + b, 0);
+  if (Math.abs(sum - 100) > 0.01) return { value: null, problem: `vesting schedule "${raw}" adds up to ${Math.round(sum * 100) / 100}%, not 100%` };
+  return { value };
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -178,6 +213,9 @@ export function normalizeRow(
     return n !== null && Number.isInteger(n) && n >= 0 ? n : null;
   };
   const subRaw = get("subscription_price");
+  const vesting_months = int("vesting_months");
+  const schedule = parseVestingSchedule(get("vesting_schedule"), vesting_months);
+  if (schedule.problem) problems.push(schedule.problem);
   return {
     line,
     email,
@@ -190,8 +228,9 @@ export function normalizeRow(
     grant_reference: String(get("grant_reference") ?? "").trim().slice(0, 200) || null,
     status,
     cliff_months: int("cliff_months"),
-    vesting_months: int("vesting_months"),
+    vesting_months,
     subscription_price: subRaw === undefined || subRaw === null || subRaw === "" ? null : parseNumber(subRaw),
+    yearly_percentages: schedule.value,
     problems,
   };
 }
@@ -213,7 +252,9 @@ export interface ImportTotals {
   holders: number;
   /** From a Total line in the file, when there is one. */
   declaredTotal: number | null;
-  /** declaredTotal (or the expected total the admin typed) matches the sum of valid rows. */
+  /** The total checked against: the expected total the admin typed, else declaredTotal. */
+  target: number | null;
+  /** target matches the sum of valid rows. */
   matches: boolean | null;
 }
 
@@ -230,6 +271,23 @@ export function computeTotals(rows: ImportRow[], declaredTotal: number | null, e
     byType,
     holders: new Set(ok.map((r) => r.email)).size,
     declaredTotal,
+    target,
     matches: target === null ? null : target === shares,
   };
+}
+
+/** "Create 8 drafts (1 row with problems left out)". */
+export function createLabel(totals: Pick<ImportTotals, "valid" | "rows"> | undefined): string {
+  const valid = totals?.valid ?? 0;
+  const left = (totals?.rows ?? 0) - valid;
+  return `Create ${valid} draft${valid === 1 ? "" : "s"}${left > 0 ? ` (${left} row${left === 1 ? "" : "s"} with problems left out)` : ""}`;
+}
+
+/** "8 of 9 rows created ..., 1 failed: <reason>": never fewer drafts than rows without saying so. */
+export function draftOutcome(d: { drafted: unknown[]; skipped: { line: number; problems: string[] }[] }): string {
+  const total = d.drafted.length + d.skipped.length;
+  const created = `${d.drafted.length} of ${total} row${total === 1 ? "" : "s"} created as drafts in the approval inbox, linked to your file`;
+  if (d.skipped.length === 0) return `${created}.`;
+  const first = d.skipped[0];
+  return `${created}. ${d.skipped.length} failed: line ${first.line}: ${first.problems.join("; ")}${d.skipped.length > 1 ? " (all listed below)" : ""}.`;
 }

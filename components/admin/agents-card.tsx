@@ -5,6 +5,7 @@ import { Bot, Copy, Loader2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { slugifyTokenName, TOKEN_NAME_HINT, TOKEN_NAME_MAX, tokenNameError } from "@/lib/token-name";
 
 interface AgentRow {
   id: string;
@@ -24,6 +25,8 @@ export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boole
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [touched, setTouched] = useState(false);
+  const nameError = tokenNameError(name);
 
   const load = useCallback(() => {
     fetch("/api/admin/agents")
@@ -52,10 +55,13 @@ export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boole
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    const d = await post({ action: "create", name: name.trim(), scopes: write ? ["read", "write"] : ["read"] });
+    setTouched(true);
+    if (nameError) return;
+    const d = await post({ action: "create", name, scopes: write ? ["read", "write"] : ["read"] });
     if (d?.token) {
       setCreated({ name: d.name, token: d.token });
       setName("");
+      setTouched(false);
     }
   };
 
@@ -158,19 +164,31 @@ export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boole
           </table>
         )}
         {isOwner && (
-          <form onSubmit={create} className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/50">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="agent name, e.g. legal-agent"
-              className="w-56"
-              aria-label="Agent name"
-            />
-            <label className="flex items-center gap-1.5 text-sm">
+          <form onSubmit={create} className="flex flex-wrap items-start gap-2 pt-2 border-t border-border/50">
+            <div className="w-64">
+              <Input
+                value={name}
+                // Typed text becomes a valid name as you go ("Legal Agent" -> "legal-agent").
+                onChange={(e) => setName(slugifyTokenName(e.target.value))}
+                onBlur={() => {
+                  setName((v) => v.replace(/-+$/, ""));
+                  if (name) setTouched(true);
+                }}
+                maxLength={TOKEN_NAME_MAX}
+                placeholder="agent name, e.g. legal-agent"
+                aria-label="Agent name"
+                aria-invalid={touched && !!nameError}
+                aria-describedby="agent-name-help"
+              />
+              <p id="agent-name-help" className={`mt-1 text-xs ${touched && name && nameError ? "text-destructive" : "text-muted-foreground"}`}>
+                {touched && name && nameError ? nameError : TOKEN_NAME_HINT}
+              </p>
+            </div>
+            <label className="flex items-center gap-1.5 text-sm h-8">
               <input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} />
               can propose changes
             </label>
-            <Button type="submit" size="sm" disabled={busy || !name.trim()}>
+            <Button type="submit" size="sm" disabled={busy || !!nameError}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Create token"}
             </Button>
           </form>

@@ -1,5 +1,5 @@
 // Members of the active company (owner / admin only, MFA when the company requires it).
-//   GET                                   -> members with role
+//   GET                                   -> members with role and departure (leaver status + date)
 //   PATCH  { memberId, role }             -> admin | holder (never the owner, never yourself)
 //   POST   { fullName, email, shares, vestingStartDate, grantReference? } -> add a holder + first grant
 //   POST   { action: "invite", email, fullName?, role }                   -> invite by email (admin | holder)
@@ -14,19 +14,29 @@ import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
+import { holderDeparture } from "@/lib/allocations";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
-  const { data, error } = await auth.ctx.db
-    .from("company_members")
-    .select("user_id, email, full_name, role, created_at")
-    .order("created_at", { ascending: false });
+  const [{ data, error }, { data: grants }] = await Promise.all([
+    auth.ctx.db.from("company_members").select("user_id, email, full_name, role, created_at").order("created_at", { ascending: false }),
+    auth.ctx.db.from("allocations").select("user_id, termination_date, cancelled_at").is("cancelled_at", null),
+  ]);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const byUser = new Map<string, { termination_date: string | null; cancelled_at: string | null }[]>();
+  for (const g of grants ?? []) byUser.set(g.user_id, [...(byUser.get(g.user_id) ?? []), g]);
   return NextResponse.json({
-    members: (data ?? []).map((m) => ({ id: m.user_id, email: m.email, full_name: m.full_name, role: m.role, created_at: m.created_at })),
+    members: (data ?? []).map((m) => ({
+      id: m.user_id,
+      email: m.email,
+      full_name: m.full_name,
+      role: m.role,
+      created_at: m.created_at,
+      departure: holderDeparture(byUser.get(m.user_id) ?? []),
+    })),
   });
 }
 
@@ -120,7 +130,11 @@ export async function POST(request: Request) {
 
   if (invite) {
     // Email only: the invitee signs in with the magic link, nothing else is sent.
-    const mailError = await sendMagicLink(email, { next: "/dashboard", createUser: false });
+    const mailError = await sendMagicLink(email, {
+      next: "/dashboard",
+      createUser: false,
+      invite: { userId, companyName: auth.ctx.company.name, inviterName: auth.ctx.membership.full_name || auth.user.email || "An admin" },
+    });
     return NextResponse.json({ success: true, invited: { id: userId, email, role }, emailSent: !mailError, emailError: mailError });
   }
 

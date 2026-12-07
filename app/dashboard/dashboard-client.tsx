@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { HelpCircle, Link as LinkIcon } from "lucide-react";
+import { HelpCircle, Link as LinkIcon, Info } from "lucide-react";
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
 import type { Viewer } from "@/components/auth/user-menu";
@@ -12,7 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useCompanyFacts } from "@/components/company-facts-provider";
 import { esopPercentage, growthMultiple } from "@/lib/company-facts";
-import { apiToAllocation, type ApiAllocation } from "@/lib/allocations";
+import { emptyStateFor, formatCompactMoney, toDashboardAllocations } from "@/lib/dashboard";
 import { HeroSummary } from "@/components/hero-summary";
 import { EquityBreakdown } from "@/components/equity-breakdown";
 import { AllocationsList } from "@/components/allocations-list";
@@ -33,18 +33,58 @@ interface DashboardClientProps {
   urlGranted?: string;
   urlType?: string;
   documents?: HolderDocument[];
+  /** Owners/admins only: active grants in the whole company (server-side, tenant-scoped). */
+  companyGrantCount?: number | null;
+  /** The company recorded a default_vesting fact (grants without own terms use it). */
+  defaultVestingRecorded?: boolean;
 }
 
-export function DashboardClient({ user, profile, urlShares, urlGranted, urlType, documents = [] }: DashboardClientProps) {
+/** Give up on /api/allocations after this long and show an error with a retry, never an endless spinner. */
+const LOAD_TIMEOUT_MS = 15_000;
+
+async function fetchAllocations(): Promise<unknown[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/allocations", { signal: controller.signal, cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not load your grants (${response.status}).`);
+    const result = await response.json();
+    return Array.isArray(result?.allocations) ? result.allocations : [];
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw new Error("Loading your grants took too long.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function DashboardClient({
+  user,
+  profile,
+  urlShares,
+  urlGranted,
+  urlType,
+  documents = [],
+  companyGrantCount = null,
+  defaultVestingRecorded = false,
+}: DashboardClientProps) {
   const brand = useBrand();
   const router = useRouter();
   const [data, setData] = useState<EquityData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isFromUrl, setIsFromUrl] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const facts = useCompanyFacts();
+  const retry = useCallback(() => {
+    setLoadError(null);
+    setIsLoading(true);
+    setAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadData() {
       // URL params mode (shared view)
       if (urlShares && urlGranted) {
@@ -63,6 +103,7 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
               strikePrice: getStrikePrice(grantDate, facts.strikeTiers).price,
               subscriptionPrice: 0,
               status: "promised",
+              scheduleRecorded: defaultVestingRecorded,
             }],
           });
           setIsFromUrl(true);
@@ -74,24 +115,21 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
       // Authenticated user - fetch from API
       if (user) {
         try {
-          const response = await fetch("/api/allocations");
-          if (response.ok) {
-            const result = await response.json();
-            if (result.allocations && result.allocations.length > 0) {
-              setData({
-                allocations: (result.allocations as ApiAllocation[]).map(apiToAllocation),
-              });
-              setIsLoading(false);
-              return;
-            }
+          const allocations = toDashboardAllocations(await fetchAllocations(), { defaultVestingRecorded });
+          if (cancelled) return;
+          if (allocations.length > 0) {
+            setData({ allocations });
+            setNeedsOnboarding(false);
+          } else {
+            // No grant of their own: empty state (admins see the company's grants count there).
+            setNeedsOnboarding(true);
           }
         } catch (error) {
+          // A failed load is an error with a retry, not "no grants".
           console.error("Failed to fetch allocations:", error);
+          if (!cancelled) setLoadError(error instanceof Error ? error.message : "Could not load your grants.");
         }
-
-        // No data - show onboarding form
-        setNeedsOnboarding(true);
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
         return;
       }
 
@@ -100,7 +138,10 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
     }
 
     loadData();
-  }, [user, urlShares, urlGranted, urlType, router, facts]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, urlShares, urlGranted, urlType, router, facts, defaultVestingRecorded, attempt]);
 
   // Memoize the (non-trivial) equity aggregation so it only recomputes when the
   // allocation data changes, not on every render.
@@ -111,10 +152,11 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
 
   const handleDataUpdate = async () => {
     if (user && !isFromUrl) {
-      const response = await fetch("/api/allocations");
-      if (response.ok) {
-        const result = await response.json();
-        setData({ allocations: (result.allocations as ApiAllocation[]).map(apiToAllocation) });
+      try {
+        const allocations = toDashboardAllocations(await fetchAllocations(), { defaultVestingRecorded });
+        if (allocations.length > 0) setData({ allocations });
+      } catch (error) {
+        console.error("Failed to refresh allocations:", error);
       }
     }
   };
@@ -126,6 +168,32 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
       </div>
     );
   }
+
+  if (loadError) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-sm">
+          <CardHeader className="text-center">
+            <CardTitle>We could not load your equity</CardTitle>
+            <CardDescription>{loadError} Your data is safe. Try again in a moment.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <Button onClick={retry}>Try again</Button>
+            <a href="/logout" className="text-center text-sm text-muted-foreground hover:underline">
+              Sign out
+            </a>
+          </CardContent>
+        </Card>
+      </main>
+    );
+  }
+
+  const emptyState = emptyStateFor({
+    adminRole: !!(profile?.adminRole || profile?.role === "admin" || profile?.mfaPending),
+    mfaPending: !!profile?.mfaPending,
+    mfaEnrolled: !!profile?.mfaEnrolled,
+    companyGrantCount,
+  });
 
   // Show onboarding form if user has no allocations
   if (needsOnboarding) {
@@ -160,14 +228,12 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
             >
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
                 <p className="text-xl font-semibold text-primary">
-                  {facts.valuation > 0
-                    ? new Intl.NumberFormat(brand.locale, { style: "currency", currency: brand.currency, notation: "compact", maximumFractionDigits: 0 }).format(facts.valuation)
-                    : "-"}
+                  {formatCompactMoney(facts.valuation, brand.locale, brand.currency)}
                 </p>
                 <p className="text-xs text-muted-foreground">Last Round Valuation</p>
               </div>
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
-                <p className="text-xl font-semibold text-primary">{facts.fullyDilutedShares > 0 ? `${esopPercentage(facts).toFixed(1)}%` : "-"}</p>
+                <p className="text-xl font-semibold text-primary">{facts.fullyDilutedShares > 0 && facts.esopPoolShares > 0 ? `${esopPercentage(facts).toFixed(1)}%` : "-"}</p>
                 <p className="text-xs text-muted-foreground">ESOP Pool</p>
               </div>
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
@@ -182,44 +248,66 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
               transition={{ delay: 0.2 }}
             >
               <Card>
-                {profile?.role === "admin" || profile?.mfaPending ? (
+                {emptyState.kind === "holder-empty" ? (
                   <>
                     <CardHeader className="text-center pb-2">
-                      <CardTitle>Your cap table is empty</CardTitle>
+                      <CardTitle>No grants recorded yet</CardTitle>
                       <CardDescription>
-                        {profile?.mfaPending
-                          ? "You own this company. Set up your authenticator first, then import your cap table or add people by hand."
-                          : "Import a spreadsheet or grant letters, or add people by hand in the admin."}
+                        Grants are added by the {brand.companyShortName} team from your signed documents. If you have signed one,
+                        reach out to the founders and it will show up here.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent />
+                  </>
+                ) : emptyState.kind === "setup-mfa" || emptyState.kind === "verify-mfa" ? (
+                  <>
+                    <CardHeader className="text-center pb-2">
+                      <CardTitle>{emptyState.kind === "verify-mfa" ? "Verify it's you" : "Secure your admin access"}</CardTitle>
+                      <CardDescription>
+                        {emptyState.kind === "verify-mfa"
+                          ? "Enter the code from your authenticator app to manage the cap table."
+                          : "You run this company. Set up an authenticator app first, then import your cap table or add people by hand."}
+                        {companyGrantCount ? ` The company has ${companyGrantCount} grant${companyGrantCount === 1 ? "" : "s"}.` : ""}
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-2 sm:flex-row sm:justify-center">
-                      {profile?.mfaPending ? (
-                        <Link href="/mfa?next=/onboarding">
-                          <Button className="w-full">Set up authenticator</Button>
-                        </Link>
-                      ) : (
-                        <>
-                          <Link href="/onboarding/import">
-                            <Button className="w-full">Import cap table</Button>
-                          </Link>
-                          <Link href="/admin">
-                            <Button variant="outline" className="w-full">Open admin</Button>
-                          </Link>
-                        </>
-                      )}
+                      <Link href={`/mfa?next=${encodeURIComponent(companyGrantCount ? "/admin" : "/onboarding")}`}>
+                        <Button className="w-full">
+                          {emptyState.kind === "verify-mfa" ? "Verify with your authenticator" : "Set up authenticator"}
+                        </Button>
+                      </Link>
+                    </CardContent>
+                  </>
+                ) : emptyState.kind === "admin-no-personal-grant" ? (
+                  <>
+                    <CardHeader className="text-center pb-2">
+                      <CardTitle>You have no personal grant</CardTitle>
+                      <CardDescription>
+                        Open the admin to manage the {emptyState.companyGrants} grant{emptyState.companyGrants === 1 ? "" : "s"} of{" "}
+                        {brand.companyShortName}.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                      <Link href="/admin">
+                        <Button className="w-full">Open admin</Button>
+                      </Link>
                     </CardContent>
                   </>
                 ) : (
-                <>
-                <CardHeader className="text-center pb-2">
-                  <CardTitle>No grants recorded yet</CardTitle>
-                  <CardDescription>
-                    Grants are added by the {brand.companyShortName} team from your signed documents. If you have signed one,
-                    reach out to the founders and it will show up here.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent />
-                </>
+                  <>
+                    <CardHeader className="text-center pb-2">
+                      <CardTitle>Your cap table is empty</CardTitle>
+                      <CardDescription>Import a spreadsheet or grant letters, or add people by hand in the admin.</CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                      <Link href="/onboarding/import">
+                        <Button className="w-full">Import cap table</Button>
+                      </Link>
+                      <Link href="/admin">
+                        <Button variant="outline" className="w-full">Open admin</Button>
+                      </Link>
+                    </CardContent>
+                  </>
                 )}
               </Card>
             </motion.div>
@@ -296,13 +384,28 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
             <CompanyTimeline totalShares={calculations.totalShares} />
           </div>
 
+          {!calculations.allSchedulesRecorded && (
+            <div className="flex items-start gap-2.5 rounded-lg bg-primary/5 p-3 border border-primary/10 text-xs">
+              <Info className="h-4 w-4 text-primary flex-shrink-0 mt-0.5" />
+              <p className="text-muted-foreground">
+                <span className="font-medium text-foreground">Vesting schedule not recorded. </span>
+                {calculations.anyScheduleRecorded
+                  ? "Some of your grants have no vesting schedule on file, so they are shown without vesting."
+                  : "Your grant is shown, but its vesting schedule is not on file yet, so no vesting is computed."}{" "}
+                Ask the {brand.companyShortName} team to add it.
+              </p>
+            </div>
+          )}
+
           {!isFromUrl && (
             <AllocationsList allocations={calculations.allocations} onUpdate={handleDataUpdate} />
           )}
 
           {!isFromUrl && <YourDocuments documents={documents} />}
 
-          <VestingProgress allocations={data.allocations} monthsEmployed={calculations.monthsEmployed} />
+          {calculations.anyScheduleRecorded && (
+            <VestingProgress allocations={data.allocations} monthsEmployed={calculations.monthsEmployed} />
+          )}
 
           <FutureProjector
             totalShares={calculations.totalShares}

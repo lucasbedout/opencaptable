@@ -9,15 +9,20 @@ import { Label } from "@/components/ui/label";
 
 type Stage = { kind: "loading" } | { kind: "enroll"; factorId: string; qr: string; secret: string } | { kind: "verify"; factorId: string };
 
-/** Enroll an authenticator app (TOTP) or verify it, then continue to `next` with an aal2 session. */
-export function MfaClient({ next }: { next: string }) {
+/**
+ * Enroll an authenticator app (TOTP) or verify it, then continue to `next` with an aal2 session.
+ * `verifiedFactorId` comes from the server: when set, the verify form shows at once, with no
+ * browser-side auth call before the person types the code.
+ */
+export function MfaClient({ next, verifiedFactorId = null }: { next: string; verifiedFactorId?: string | null }) {
   const router = useRouter();
-  const [stage, setStage] = useState<Stage>({ kind: "loading" });
+  const [stage, setStage] = useState<Stage>(verifiedFactorId ? { kind: "verify", factorId: verifiedFactorId } : { kind: "loading" });
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (verifiedFactorId) return;
     const supabase = createClient();
     let done = false;
     // If the auth client ever stalls again, say so instead of spinning forever.
@@ -47,7 +52,7 @@ export function MfaClient({ next }: { next: string }) {
         clearTimeout(stall);
       });
     return () => clearTimeout(stall);
-  }, []);
+  }, [verifiedFactorId]);
 
   const verify = async (e: React.FormEvent) => {
     e.preventDefault();

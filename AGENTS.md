@@ -41,7 +41,9 @@ review what agents propose. The **database** holds real cap-table data; this rep
 6. **Agents propose, admins dispose.** Agent tokens are in approval mode by default: their writes
    wait in `pending_changes`. Do not add a path that applies an agent write without an admin,
    except a token an admin explicitly set to `live`. See [ADR-0004](docs/adr/0004-approval-inbox-and-documents.md).
-7. **Documents are never deleted** and a holder only ever sees documents linked to them.
+7. **Documents are never deleted** and a holder only ever sees documents linked to them. An owner
+   can archive one: it is hidden from holders and from the default admin list, the row and the file
+   stay, and the owner can restore it (`documents.archived_at`, audited).
 8. **Nobody sees another company's data** ([ADR-0006](docs/adr/0006-multi-company-tenancy.md)).
    Every table holding company data has `company_id` and membership-based RLS. Server code
    reaches company data only through `tenantDb(companyId)` / `ctx.db` (never the raw

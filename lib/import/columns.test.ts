@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTotals, guessMapping, isTotalRow, normalizeRow, parseDate, parseEquityType, parseNumber, type ImportField } from "./columns";
+import { computeTotals, createLabel, draftOutcome, guessMapping, isTotalRow, normalizeRow, parseDate, parseEquityType, parseNumber, parseVestingSchedule, type ImportField } from "./columns";
 
 describe("guessMapping", () => {
   it("maps English and French headers", () => {
@@ -65,5 +65,54 @@ describe("rows and totals", () => {
   it("spots a Total line", () => {
     expect(isTotalRow(["Total", "", 1200])).toBe(true);
     expect(isTotalRow(["Alice", "alice@acme.test", 1200])).toBe(false);
+  });
+});
+
+describe("parseVestingSchedule", () => {
+  it("reads the usual ways to write a yearly table", () => {
+    for (const v of ["10/20/30/40", "10,20,30,40", "10%-20%-30%-40%", "10 - 20 - 30 - 40", "10; 20; 30; 40", "10 20 30 40", [10, 20, 30, 40]])
+      expect(parseVestingSchedule(v, 48)).toEqual({ value: [10, 20, 30, 40] });
+    expect(parseVestingSchedule("12,5/37,5/50", 36)).toEqual({ value: [12.5, 37.5, 50] });
+  });
+  it("names: back-loaded and linear", () => {
+    expect(parseVestingSchedule("Back-loaded", null)).toEqual({ value: [10, 20, 30, 40] });
+    expect(parseVestingSchedule("backloaded", 48)).toEqual({ value: [10, 20, 30, 40] });
+    expect(parseVestingSchedule("linear", 24)).toEqual({ value: [] });
+    expect(parseVestingSchedule([], 24)).toEqual({ value: [] });
+    expect(parseVestingSchedule("back-loaded", 36).problem).toMatch(/48 months/);
+  });
+  it("empty means the company default; nonsense and bad sums are problems", () => {
+    expect(parseVestingSchedule("", 48)).toEqual({ value: null });
+    expect(parseVestingSchedule(null, 48)).toEqual({ value: null });
+    expect(parseVestingSchedule("soon", 48).problem).toMatch(/unreadable/);
+    expect(parseVestingSchedule("10/20/30", 36).problem).toMatch(/adds up to 60%/);
+  });
+  it("is guessed from its header and carried on the row", () => {
+    const m = guessMapping(["Name", "Email", "Shares", "Grant date", "Vesting schedule"]);
+    expect(m.vesting_schedule).toBe(4);
+    const r = normalizeRow(2, (f) => ({ email: "a@b.co", full_name: "A", shares: 3000, equity_type: "BSPCE", grant_date: "2025-01-01", vesting_schedule: "10/20/30/40" } as Record<string, unknown>)[f as string], { equityType: null });
+    expect(r.yearly_percentages).toEqual([10, 20, 30, 40]);
+    expect(r.problems).toEqual([]);
+  });
+});
+
+describe("preview and result copy (QA #3, #18)", () => {
+  it("the create button says how many rows are left out", () => {
+    expect(createLabel({ valid: 9, rows: 9 })).toBe("Create 9 drafts");
+    expect(createLabel({ valid: 8, rows: 9 })).toBe("Create 8 drafts (1 row with problems left out)");
+    expect(createLabel({ valid: 1, rows: 3 })).toBe("Create 1 draft (2 rows with problems left out)");
+    expect(createLabel(undefined)).toBe("Create 0 drafts");
+  });
+  it("the result says N of M created and why the rest failed", () => {
+    expect(draftOutcome({ drafted: [1, 2], skipped: [] })).toBe("2 of 2 rows created as drafts in the approval inbox, linked to your file.");
+    expect(draftOutcome({ drafted: Array(8).fill(0), skipped: [{ line: 9, problems: ["vesting terms: bad"] }] })).toBe(
+      "8 of 9 rows created as drafts in the approval inbox, linked to your file. 1 failed: line 9: vesting terms: bad."
+    );
+  });
+  it("totals report the figure they were checked against", () => {
+    const rows = [normalizeRow(2, (f) => ({ email: "a@b.co", full_name: "A", shares: 10, equity_type: "SO", grant_date: "2025-01-01" } as Record<string, unknown>)[f as string], { equityType: null })];
+    expect(computeTotals(rows, 12)).toMatchObject({ target: 12, matches: false });
+    expect(computeTotals(rows, 12, 10)).toMatchObject({ target: 10, matches: true });
+    expect(computeTotals(rows, null)).toMatchObject({ target: null, matches: null });
   });
 });

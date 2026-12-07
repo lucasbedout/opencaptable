@@ -10,6 +10,7 @@ import { useCompanyFacts } from "@/components/company-facts-provider";
 import { scenarioShares } from "@/lib/company-facts";
 import { formatCurrency, formatNumber } from "@/lib/calculations";
 import { useBrand } from "@/components/company-brand";
+import { pickScenario } from "@/lib/dashboard";
 
 interface FutureProjectorProps {
   totalShares: number;
@@ -34,9 +35,30 @@ export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorPr
   const brand = useBrand();
   const [valuationIndex, setValuationIndex] = useState(0);
   const facts = useCompanyFacts();
-  const scenarios = facts.projectionScenarios.map((s) => ({ ...s, ...scenarioShares(facts, s) }));
-  const currentScenario = scenarios[Math.min(valuationIndex, scenarios.length - 1)];
+  // A fresh company has no projection_scenarios (and no fully diluted count): nothing to project.
+  const scenarios =
+    facts.fullyDilutedShares > 0 ? (facts.projectionScenarios ?? []).map((s) => ({ ...s, ...scenarioShares(facts, s) })) : [];
+  const picked = pickScenario(scenarios, valuationIndex);
   const [imageErrors, setImageErrors] = useState<Set<number>>(new Set());
+
+  if (!picked) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <div className="rounded-lg bg-action p-1.5">
+              <Sparkles className="h-3.5 w-3.5 text-primary-foreground" />
+            </div>
+            Future Projector
+          </CardTitle>
+          <CardDescription>
+            No exit scenarios recorded for {brand.companyShortName} yet. They show up here once the team adds them.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+  const currentScenario = picked;
 
   // Calculate value using the simulated share price (accounting for dilution)
   const projectedValue = totalShares * currentScenario.sharePrice;
@@ -211,7 +233,7 @@ export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorPr
                 <div className="rounded-lg bg-white-10 p-2 text-center ring-1 ring-inset ring-white-10">
                   <p className="text-[10px] text-white-80">Multiplier</p>
                   <p className="text-sm font-semibold">
-                    {(currentScenario.sharePrice / facts.sharePrice).toFixed(1)}x
+                    {facts.sharePrice > 0 ? `${(currentScenario.sharePrice / facts.sharePrice).toFixed(1)}x` : "-"}
                   </p>
                 </div>
               </div>

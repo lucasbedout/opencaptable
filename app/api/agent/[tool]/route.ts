@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { authenticateAgent } from "@/lib/agent/auth";
 import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
+import { checkAgentRateLimit, rateLimitMessage } from "@/lib/agent/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -17,9 +18,25 @@ const STATUS: Record<ToolError["code"], number> = {
   internal: 500,
 };
 
-export async function GET(request: Request, { params }: { params: Promise<{ tool: string }> }) {
+/** Authenticate and count the request. Returns the agent, or the 401 / 429 response. */
+async function gate(request: Request) {
   const agent = await authenticateAgent(request, "api");
-  if (!agent) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const limit = await checkAgentRateLimit(request, "api", agent);
+  if (!limit.ok)
+    return {
+      response: NextResponse.json(
+        { error: "rate_limited", message: rateLimitMessage(limit), retry_after_seconds: limit.retryAfter },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfter) } }
+      ),
+    };
+  if (!agent) return { response: NextResponse.json({ error: "unauthorized" }, { status: 401 }) };
+  return { agent };
+}
+
+export async function GET(request: Request, { params }: { params: Promise<{ tool: string }> }) {
+  const g = await gate(request);
+  if ("response" in g) return g.response;
+  const { agent } = g;
   const { tool } = await params;
   if (tool !== "tools") return NextResponse.json({ error: "use POST to run a tool" }, { status: 405 });
   return NextResponse.json({
@@ -33,8 +50,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ tool
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ tool: string }> }) {
-  const agent = await authenticateAgent(request, "api");
-  if (!agent) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const g = await gate(request);
+  if ("response" in g) return g.response;
+  const { agent } = g;
   const { tool } = await params;
 
   let args: unknown = {};

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Settings, ChevronLeft, HelpCircle, Users, Shield, ShieldCheck, Loader2, TrendingUp, Plus, Trash2, UserPlus, Inbox } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -16,6 +17,8 @@ interface MemberRow {
   avatar_url?: string | null;
   role: "owner" | "admin" | "holder";
   created_at?: string;
+  /** Set when every active grant of the person carries a departure date. */
+  departure?: { terminationDate: string; status: "left" | "leaving" } | null;
 }
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -30,6 +33,8 @@ import { CompanyPanel } from "@/components/admin/company-panel";
 import { useBrand } from "@/components/company-brand";
 import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
+import { formatDateOnly, todayLocalDateOnly } from "@/lib/date-only";
+import type { PoolUsage } from "@/lib/company-facts-pool";
 
 interface AdminClientProps {
   user: User;
@@ -55,6 +60,12 @@ interface AdminAllocation {
   pendingExerciseDate: string | null;
   pendingExerciseNote: string | null;
   pendingExerciseAmount: number;
+  terminationDate: string | null;
+  vestedShares: number;
+  exercisedShares: number;
+  lapsedShares: number;
+  forfeitedShares: number;
+  remainingShares: number;
   user: {
     id: string;
     email: string;
@@ -64,6 +75,7 @@ interface AdminAllocation {
 
 export function AdminClient({ user, profile, facts, isOwner = false }: AdminClientProps) {
   const brand = useBrand();
+  const router = useRouter();
   const [tab, setTab] = useState<AdminTab>("people");
   const [pendingCount, setPendingCount] = useState(0);
   const [mounted, setMounted] = useState(false);
@@ -72,6 +84,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   const [updatingMember, setUpdatingMember] = useState<string | null>(null);
   const [allocations, setAllocations] = useState<AdminAllocation[]>([]);
   const [allocationsLoading, setAllocationsLoading] = useState(true);
+  const [pool, setPool] = useState<PoolUsage | null>(null);
 
   // Add allocation form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -98,7 +111,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
     fullName: "",
     email: "",
     shares: "",
-    vestingStartDate: new Date().toISOString().split("T")[0],
+    vestingStartDate: todayLocalDateOnly(),
   });
   const [deletingMemberId, setDeletingMemberId] = useState<string | null>(null);
   const [togglingStatusId, setTogglingStatusId] = useState<string | null>(null);
@@ -123,6 +136,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
       if (response.ok) {
         const data = await response.json();
         setAllocations(data.allocations || []);
+        setPool(data.pool ?? null);
       }
     } catch (error) {
       console.error("Failed to fetch allocations:", error);
@@ -161,7 +175,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           fullName: "",
           email: "",
           shares: "",
-          vestingStartDate: new Date().toISOString().split("T")[0],
+          vestingStartDate: todayLocalDateOnly(),
         });
         setShowAddMemberForm(false);
         fetchMembers();
@@ -402,10 +416,21 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           </TabsList>
         </Tabs>
 
-        {tab === "changes" && <ChangesPanel onCountChange={setPendingCount} onApplied={() => { fetchMembers(); fetchAllocations(); }} />}
-        {tab === "documents" && <DocumentsPanel members={members} allocations={allocations} />}
+        {tab === "changes" && (
+          <ChangesPanel
+            onCountChange={setPendingCount}
+            onApplied={() => {
+              // Applied drafts can change grants, people and company facts: reload all of them.
+              // Company facts come from the server component, so refresh it too.
+              fetchMembers();
+              fetchAllocations();
+              router.refresh();
+            }}
+          />
+        )}
+        {tab === "documents" && <DocumentsPanel members={members} allocations={allocations} isOwner={isOwner} />}
         {tab === "activity" && <ActivityPanel />}
-        {tab === "company" && <CompanyPanel facts={facts} isOwner={isOwner} />}
+        {tab === "company" && <CompanyPanel facts={facts} isOwner={isOwner} pool={pool} />}
 
         {tab === "people" && (
         <div className="space-y-6">
@@ -627,6 +652,15 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                             )}
                             {member.id === user.id && (
                               <span className="text-xs text-muted-foreground">(You)</span>
+                            )}
+                            {member.departure && (
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs ${
+                                  member.departure.status === "left" ? "bg-muted text-muted-foreground" : "bg-warning/10 text-warning"
+                                }`}
+                              >
+                                {member.departure.status === "left" ? "Left" : "Leaving"} on {formatDateOnly(member.departure.terminationDate, brand.locale)}
+                              </span>
                             )}
                           </div>
                           <p className="text-xs text-muted-foreground">{member.email}</p>
@@ -899,8 +933,20 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                         <th className="py-2 px-3 text-left text-xs font-medium text-muted-foreground">
                           Grant Reference
                         </th>
+                        <th className="py-2 px-3 text-left text-xs font-medium text-muted-foreground">
+                          Type
+                        </th>
                         <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">
                           Shares
+                        </th>
+                        <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground" title="Vested today. Vesting stops at a departure date.">
+                          Vested today
+                        </th>
+                        <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">
+                          Exercised
+                        </th>
+                        <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground" title="Still held and not exercised (lapsed and forfeited shares excluded)">
+                          Remaining
                         </th>
                         <th className="py-2 px-3 text-left text-xs font-medium text-muted-foreground">
                           Grant Date
@@ -927,6 +973,11 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                               <p className="text-xs text-muted-foreground">
                                 {allocation.user?.email || "No email"}
                               </p>
+                              {allocation.terminationDate && (
+                                <p className="text-xs text-warning">
+                                  Departure {formatDateOnly(allocation.terminationDate, brand.locale)}
+                                </p>
+                              )}
                             </div>
                           </td>
                           <td className="py-2 px-3">
@@ -934,18 +985,37 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                               {allocation.grantReference || "-"}
                             </span>
                           </td>
+                          <td className="py-2 px-3">
+                            <span className="text-sm">{allocation.equityType}</span>
+                          </td>
                           <td className="py-2 px-3 text-right">
                             <span className="text-sm font-medium">
                               {formatNumber(allocation.shares)}
                             </span>
                           </td>
+                          <td className="py-2 px-3 text-right">
+                            <span className="text-sm">{formatNumber(allocation.vestedShares)}</span>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <span className="text-sm">{formatNumber(allocation.exercisedShares)}</span>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <span className="text-sm">{formatNumber(allocation.remainingShares)}</span>
+                            {(allocation.forfeitedShares > 0 || allocation.lapsedShares > 0) && (
+                              <p className="text-xs text-muted-foreground">
+                                {[
+                                  allocation.forfeitedShares > 0 ? `${formatNumber(allocation.forfeitedShares)} forfeited` : null,
+                                  allocation.lapsedShares > 0 ? `${formatNumber(allocation.lapsedShares)} lapsed` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(", ")}
+                              </p>
+                            )}
+                          </td>
                           <td className="py-2 px-3">
                             <span className="text-sm">
-                              {new Date(allocation.grantDate).toLocaleDateString("en-US", {
-                                year: "numeric",
-                                month: "short",
-                                day: "numeric",
-                              })}
+                              {/* A calendar date: parsed and printed in UTC, never shifted a day by the viewer's time zone. */}
+                              {formatDateOnly(allocation.grantDate, brand.locale)}
                             </span>
                           </td>
                           <td className="py-2 px-3 text-right">
@@ -1008,11 +1078,20 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                     </tbody>
                     <tfoot>
                       <tr className="border-t border-border">
-                        <td colSpan={2} className="py-2 px-3 text-sm font-medium">
+                        <td colSpan={3} className="py-2 px-3 text-sm font-medium">
                           Total ({allocations.length} grants)
                         </td>
                         <td className="py-2 px-3 text-right text-sm font-bold">
                           {formatNumber(allocations.reduce((sum, a) => sum + a.shares, 0))}
+                        </td>
+                        <td className="py-2 px-3 text-right text-sm font-medium">
+                          {formatNumber(allocations.reduce((sum, a) => sum + a.vestedShares, 0))}
+                        </td>
+                        <td className="py-2 px-3 text-right text-sm font-medium">
+                          {formatNumber(allocations.reduce((sum, a) => sum + a.exercisedShares, 0))}
+                        </td>
+                        <td className="py-2 px-3 text-right text-sm font-medium">
+                          {formatNumber(allocations.reduce((sum, a) => sum + a.remainingShares, 0))}
                         </td>
                         <td colSpan={4}></td>
                       </tr>

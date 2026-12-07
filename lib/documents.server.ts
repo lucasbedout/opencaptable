@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { TenantDb } from "@/lib/tenant-db";
 import type { DbDocument, DocumentFolder } from "@/lib/database.types";
 import { DOCUMENT_FOLDERS } from "@/lib/documents";
+import { fileExtension, sanitizeFilename } from "@/lib/filenames";
+import { friendlyDbError, friendlyStorageError } from "@/lib/storage-errors";
 
 // Equity documents (statuts, AG minutes, BSPCE plans, grant letters, ...).
 //
@@ -36,26 +38,28 @@ export class DocumentError extends Error {
   }
 }
 
+const STATUS_BY_KIND = { invalid_input: 400, not_found: 404, conflict: 409, unavailable: 503, internal: 500 } as const;
+
+/** Log the raw storage error server-side; give the caller a message a person can act on. */
+function storageFailure(where: string, err: unknown): DocumentError {
+  console.error(`[documents] storage ${where} failed:`, err && typeof err === "object" && "message" in err ? (err as { message: unknown }).message : err);
+  const f = friendlyStorageError(err);
+  return new DocumentError(f.message, STATUS_BY_KIND[f.kind]);
+}
+
+function dbFailure(where: string, err: unknown): DocumentError {
+  console.error(`[documents] ${where} failed:`, err && typeof err === "object" && "message" in err ? (err as { message: unknown }).message : err);
+  const f = friendlyDbError(err);
+  return new DocumentError(f.message, STATUS_BY_KIND[f.kind]);
+}
+
 export function isFolder(v: unknown): v is DocumentFolder {
   return typeof v === "string" && (DOCUMENT_FOLDERS as readonly string[]).includes(v);
 }
 
-/** Safe file name for the storage path: keeps letters, digits, dot, dash, underscore. */
-export function safeFileName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? "file";
-  const cleaned = base
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/_+/g, "_")
-    .replace(/^[._]+/, "")
-    .slice(-120);
-  return cleaned || "file";
-}
-
 /** MIME type from the extension, confirmed by the file's first bytes. Rejects anything else. */
 export function detectMimeType(fileName: string, bytes: Uint8Array): string {
-  const ext = fileName.toLowerCase().split(".").pop() ?? "";
+  const ext = fileExtension(sanitizeFilename(fileName));
   const mime = MIME_BY_EXT[ext];
   if (!mime) throw new DocumentError(`Unsupported file type .${ext}. Use PDF, PNG, JPEG, DOCX, XLSX or CSV.`);
   if (mime === "text/csv") {
@@ -83,8 +87,14 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function newStoragePath(db: TenantDb, folder: DocumentFolder, fileName: string): string {
-  return db.storage.path(`${folder}/${randomUUID()}/${safeFileName(fileName)}`);
+/**
+ * A new object path under this company: "<company_id>/<folder>/<uuid>.<ext>". Built from ids only:
+ * the user's file name never reaches the path (it is stored on the row, sanitized). The extension
+ * comes from the sanitized name and is letters/digits only.
+ */
+export function newStoragePath(db: TenantDb, folder: DocumentFolder, fileName: string, id: string = randomUUID()): string {
+  const ext = fileExtension(sanitizeFilename(fileName)) || "bin";
+  return db.storage.path(`${folder}/${id}.${ext}`);
 }
 
 export interface StoreDocumentInput {
@@ -106,7 +116,7 @@ export async function storeDocument(db: TenantDb, input: StoreDocumentInput): Pr
   const mime = detectMimeType(input.fileName, input.bytes);
   const path = newStoragePath(db, input.folder, input.fileName);
   const { error: upErr } = await db.storage.upload(DOCUMENT_BUCKET, path, input.bytes, { contentType: mime, upsert: false });
-  if (upErr) throw new DocumentError(`Upload failed: ${upErr.message}`, 500);
+  if (upErr) throw storageFailure("upload", upErr);
 
   return registerDocument(db, {
     storagePath: path,
@@ -124,6 +134,24 @@ export async function storeDocument(db: TenantDb, input: StoreDocumentInput): Pr
 }
 
 /**
+ * Put bytes in the bucket WITHOUT registering them (no documents row): an agent upload waiting for
+ * an admin's approval. Applying the draft calls finalizeUpload on the same path with the same id.
+ * Until then nobody can reach the object: there is no row to sign a URL for.
+ */
+export async function stageDocumentBytes(
+  db: TenantDb,
+  input: { bytes: Uint8Array; fileName: string; folder: DocumentFolder; id: string }
+): Promise<{ storagePath: string; sha256: string; mime: string; size: number }> {
+  if (input.bytes.byteLength === 0) throw new DocumentError("The file is empty.");
+  if (input.bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("The file is larger than 25 MB.");
+  const mime = detectMimeType(input.fileName, input.bytes);
+  const storagePath = newStoragePath(db, input.folder, input.fileName, input.id);
+  const { error } = await db.storage.upload(DOCUMENT_BUCKET, storagePath, input.bytes, { contentType: mime, upsert: false });
+  if (error) throw storageFailure("upload", error);
+  return { storagePath, sha256: sha256Hex(input.bytes), mime, size: input.bytes.byteLength };
+}
+
+/**
  * Register a file already in the bucket (admin browser uploads go straight to Storage with a
  * signed upload URL). Re-reads the object to hash it and check its type: the client is not trusted.
  */
@@ -136,23 +164,34 @@ export async function finalizeUpload(db: TenantDb, input: {
   createdBy: string;
   via: string;
   replacesId?: string | null;
+  /** Use this id for the new row (an approved agent upload whose id was handed out as a draft). */
+  id?: string;
+  /** Refuse the file unless its bytes hash to this (the hash checked when it was staged). */
+  expectedSha256?: string;
 }): Promise<DbDocument> {
   // The path must be one this company was handed: "<company_id>/<folder>/<uuid>/<name>".
   if (!input.storagePath.startsWith(`${db.companyId}/${input.folder}/`) || input.storagePath.includes(".."))
     throw new DocumentError("Storage path does not match this company and folder.");
   const { data: blob, error } = await db.storage.download(DOCUMENT_BUCKET, input.storagePath);
-  if (error || !blob) throw new DocumentError("The uploaded file was not found. Upload it again.", 404);
+  if (error || !blob) {
+    if (error) console.error("[documents] storage download failed:", error.message);
+    throw new DocumentError("The uploaded file was not found. Upload it again.", 404);
+  }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("Invalid file size.");
   const mime = detectMimeType(input.fileName, bytes);
+  const sha256 = sha256Hex(bytes);
+  if (input.expectedSha256 && input.expectedSha256 !== sha256)
+    throw new DocumentError("The stored file does not match the one that was proposed. Upload it again.", 409);
   return registerDocument(db, {
+    id: input.id,
     storagePath: input.storagePath,
     fileName: input.fileName,
     title: input.title,
     folder: input.folder,
     mime,
     size: bytes.byteLength,
-    sha256: sha256Hex(bytes),
+    sha256,
     note: input.note,
     createdBy: input.createdBy,
     via: input.via,
@@ -161,6 +200,7 @@ export async function finalizeUpload(db: TenantDb, input: {
 }
 
 async function registerDocument(db: TenantDb, d: {
+  id?: string;
   storagePath: string;
   fileName: string;
   title?: string;
@@ -176,17 +216,19 @@ async function registerDocument(db: TenantDb, d: {
   const supabase = db;
   if (d.replacesId) {
     const { data: old, error } = await supabase.from("documents").select("id, superseded_at").eq("id", d.replacesId).maybeSingle();
-    if (error) throw new DocumentError(error.message, 500);
+    if (error) throw dbFailure("read the document to replace", error);
     if (!old) throw new DocumentError("The document to replace does not exist.", 404);
     if (old.superseded_at) throw new DocumentError("That document was already replaced. Replace its latest version.", 409);
   }
-  const title = (d.title?.trim() || d.fileName).slice(0, 300);
+  const fileName = sanitizeFilename(d.fileName);
+  const title = (d.title?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || fileName).slice(0, 300);
   const { data, error } = await supabase
     .from("documents")
     .insert({
+      ...(d.id ? { id: d.id } : {}),
       folder: d.folder,
       title,
-      file_name: d.fileName.slice(0, 300),
+      file_name: fileName,
       storage_path: d.storagePath,
       mime_type: d.mime,
       size_bytes: d.size,
@@ -198,7 +240,7 @@ async function registerDocument(db: TenantDb, d: {
     })
     .select()
     .single();
-  if (error) throw new DocumentError(error.message, 500);
+  if (error) throw dbFailure("register the document", error);
 
   if (d.replacesId) {
     await supabase
@@ -229,8 +271,11 @@ export async function signedDocumentUrl(
   doc: { company_id: string; storage_path: string; file_name: string },
   seconds = SIGNED_URL_SECONDS
 ): Promise<string> {
-  const { data, error } = await db.storage.signedUrlForRow(DOCUMENT_BUCKET, doc, seconds, doc.file_name);
-  if (error || !data) throw new DocumentError("Could not create a download link.", 500);
+  const { data, error } = await db.storage.signedUrlForRow(DOCUMENT_BUCKET, doc, seconds, sanitizeFilename(doc.file_name));
+  if (error || !data) {
+    if (error) console.error("[documents] signed URL failed:", error.message);
+    throw new DocumentError("Could not create a download link. Try again.", 500);
+  }
   return data.signedUrl;
 }
 
@@ -238,6 +283,6 @@ export async function signedDocumentUrl(
 export async function createUploadUrl(db: TenantDb, folder: DocumentFolder, fileName: string) {
   const path = newStoragePath(db, folder, fileName);
   const { data, error } = await db.storage.createSignedUploadUrl(DOCUMENT_BUCKET, path);
-  if (error || !data) throw new DocumentError(`Could not prepare the upload: ${error?.message ?? "unknown error"}`, 500);
+  if (error || !data) throw storageFailure("prepare upload", error ?? { message: "no data" });
   return { path, token: data.token, signedUrl: data.signedUrl };
 }

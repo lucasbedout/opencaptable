@@ -2,7 +2,7 @@ import type { DocumentFolder } from "@/lib/database.types";
 
 // Client-safe document constants (no figures, no names).
 
-export const DOCUMENT_FOLDERS = ["bylaws", "meetings", "plans", "grant_letters", "register", "fundraising", "other"] as const satisfies readonly DocumentFolder[];
+export const DOCUMENT_FOLDERS = ["bylaws", "meetings", "plans", "grant_letters", "register", "fundraising", "import_source", "other"] as const satisfies readonly DocumentFolder[];
 
 export const FOLDER_LABELS: Record<DocumentFolder, string> = {
   bylaws: "Statuts",
@@ -11,6 +11,7 @@ export const FOLDER_LABELS: Record<DocumentFolder, string> = {
   grant_letters: "Lettres d'attribution",
   register: "Registre",
   fundraising: "Levées",
+  import_source: "Import files",
   other: "Other",
 };
 
@@ -21,6 +22,7 @@ export const FOLDER_HINTS: Record<DocumentFolder, string> = {
   grant_letters: "One holder's grant or subscription letter",
   register: "Share register and register of securities movements",
   fundraising: "Term sheets, subscription forms, shareholder agreements",
+  import_source: "Files uploaded to import the cap table. Admins only, never shown to holders",
   other: "Anything else",
 };
 

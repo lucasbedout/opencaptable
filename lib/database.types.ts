@@ -2,7 +2,7 @@
 // then narrowed: text columns with a CHECK constraint get their literal union. Regenerate after a
 // schema change and re-apply the narrowing (see docs/runbook.md "Regenerate types").
 
-export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other";
+export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other" | "import_source";
 export type MemberRole = "owner" | "admin" | "holder";
 export type LlmProvider = "anthropic" | "openai" | "gateway";
 
@@ -516,6 +516,8 @@ export type Database = {
       }
       documents: {
         Row: {
+          archived_at: string | null
+          archived_by: string | null
           changed_via: string | null
           company_id: string
           created_at: string
@@ -534,6 +536,8 @@ export type Database = {
           title: string
         }
         Insert: {
+          archived_at?: string | null
+          archived_by?: string | null
           changed_via?: string | null
           company_id?: string
           created_at?: string
@@ -552,6 +556,8 @@ export type Database = {
           title: string
         }
         Update: {
+          archived_at?: string | null
+          archived_by?: string | null
           changed_via?: string | null
           company_id?: string
           created_at?: string

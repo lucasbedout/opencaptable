@@ -1,6 +1,7 @@
 // Grants of the active company (owner / admin only). Every query goes through ctx.db, pinned to
 // the company: an id from another company matches nothing and returns 404.
-//   GET                         -> active grants with holder name/email
+//   GET                         -> active grants with holder name/email and position today (vested,
+//                                  exercised, remaining), plus pool usage computed from the grants
 //   POST  { userId, grantDate, shares, equityType, strikePrice?, status?, grantReference? }
 //   PATCH { id, status }
 //   DELETE ?id=                 -> cancel (never hard-deleted)
@@ -10,6 +11,8 @@ import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
+import { grantPosition } from "@/lib/allocations";
+import { poolUsage } from "@/lib/company-facts-pool";
 
 export const dynamic = "force-dynamic";
 
@@ -17,15 +20,18 @@ export async function GET() {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
   const db = auth.ctx.db;
-  const [{ data, error }, { data: members }] = await Promise.all([
+  const [{ data, error }, { data: members }, facts] = await Promise.all([
     db.from("allocations").select("*").is("cancelled_at", null).order("grant_date", { ascending: false }),
     db.from("company_members").select("user_id, email, full_name"),
+    getCompanyFacts(auth.ctx.companyId),
   ]);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   const people = new Map((members ?? []).map((m) => [m.user_id, m]));
+  const rows = data as DbAllocation[];
 
-  const allocations = (data as DbAllocation[]).map((allocation) => {
+  const allocations = rows.map((allocation) => {
     const person = people.get(allocation.user_id);
+    const position = grantPosition(allocation, facts);
     return {
       id: allocation.id,
       userId: allocation.user_id,
@@ -40,6 +46,12 @@ export async function GET() {
       pendingExerciseNote: allocation.pending_exercise_note ?? null,
       pendingExerciseAmount: pendingExerciseAmount(allocation.pending_exercise_shares ?? 0, Number(allocation.strike_price)),
       vestingStartDate: allocation.vesting_start_date ?? allocation.grant_date,
+      terminationDate: allocation.termination_date ?? null,
+      vestedShares: position.vested,
+      exercisedShares: position.exercised,
+      lapsedShares: position.lapsed,
+      forfeitedShares: position.forfeited,
+      remainingShares: position.remaining,
       sourceDocument: allocation.source_document,
       verifiedAt: allocation.verified_at,
       updatedBy: allocation.updated_by,
@@ -48,7 +60,7 @@ export async function GET() {
       user: person ? { id: person.user_id, email: person.email, fullName: person.full_name } : null,
     };
   });
-  return NextResponse.json({ allocations });
+  return NextResponse.json({ allocations, pool: poolUsage(rows, facts) });
 }
 
 export async function POST(request: Request) {
