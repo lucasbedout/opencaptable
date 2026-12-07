@@ -55,10 +55,10 @@ vi.mock("@/lib/agent/approvals", () => ({
   },
 }));
 
-import { checkRows, draftRows, sheetRows, storeImportFile } from "./import.server";
+import { checkRows, draftRows, parseStagingHandle, readStagedFile, sheetRows, stageImportFile, storeImportFile } from "./import.server";
 import { normalizeRow } from "./columns";
 
-function fakeDb(): TenantDb {
+function fakeDb(companyId = "00000000-0000-4000-8000-0000000000c1"): TenantDb {
   const table = (name: string) => {
     const filters: [string, unknown][] = [];
     const key = name === "company_members" ? "members" : name;
@@ -78,9 +78,15 @@ function fakeDb(): TenantDb {
     return api;
   };
   return {
-    companyId: "00000000-0000-4000-8000-0000000000c1",
+    companyId,
     from: table,
     storage: {
+      path: (rest: string) => `${companyId}/${rest}`,
+      upload: async (_bucket: string, path: string, body: Uint8Array) => {
+        if (!path.startsWith(`${companyId}/`)) throw new Error("outside the company");
+        state.files.set(path, body);
+        return { data: { path }, error: null };
+      },
       download: async (_bucket: string, path: string) => {
         const b = state.files.get(path);
         return b ? { data: new Blob([new Uint8Array(b)]), error: null } : { data: null, error: { message: "nope" } };
@@ -119,14 +125,12 @@ describe("storeImportFile (QA #17)", () => {
 describe("row limit (QA #5)", () => {
   it("refuses a file over 500 rows with the count, instead of truncating it", async () => {
     const lines = [HEADER, ...Array.from({ length: 812 }, (_, i) => `P${i},p${i}@acme.test,10,BSPCE,2025-01-01,1,48,12,`)];
-    const doc = await storeImportFile(imp(), "big.csv", csv(lines));
-    await expect(sheetRows(fakeDb(), doc.id, {})).rejects.toThrow("This file has 812 rows, the limit is 500 per import: split the file.");
+    await expect(sheetRows(fakeDb(), { fileName: "big.csv", bytes: csv(lines) }, {})).rejects.toThrow("This file has 812 rows, the limit is 500 per import: split the file.");
   });
 
   it("accepts exactly 500 rows", async () => {
     const lines = [HEADER, ...Array.from({ length: 500 }, (_, i) => `P${i},p${i}@acme.test,10,BSPCE,2025-01-01,1,48,12,`)];
-    const doc = await storeImportFile(imp(), "ok.csv", csv(lines));
-    const r = await sheetRows(fakeDb(), doc.id, {});
+    const r = await sheetRows(fakeDb(), { fileName: "ok.csv", bytes: csv(lines) }, {});
     expect(r.rows).toHaveLength(500);
     expect(r.totals.valid).toBe(500);
   });
@@ -146,8 +150,8 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
   it("every row that would fail is a problem in the preview, and the draft step creates exactly the valid rows", async () => {
     state.members = [{ user_id: "u-chloe", email: "chloe@acme.test" }];
     state.allocations = [{ id: "g1", user_id: "u-chloe", equity_type: "SO", shares: 200, grant_date: "2024-01-01", cancelled_at: null }];
+    const r = await sheetRows(fakeDb(), { fileName: "captable.csv", bytes: csv(FILE) }, {});
     const doc = await storeImportFile(imp(), "captable.csv", csv(FILE));
-    const r = await sheetRows(fakeDb(), doc.id, {});
     const byLine = Object.fromEntries(r.rows.map((x) => [x.line, x.problems.join("; ")]));
     expect(byLine[2]).toBe("");
     expect(byLine[3]).toBe(""); // 24-month BSA
@@ -170,5 +174,42 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
     const r = await checkRows(fakeDb(), rows, null, null);
     expect(r.rows[0].problems).toEqual([]);
     expect(r.strikeNote).toBeNull();
+  });
+});
+
+describe("staging: the preview stores no document (QA #17, round 2)", () => {
+  const bytes = csv([HEADER, "Alice,alice@acme.test,100,BSPCE,2025-01-01,1,48,12,"]);
+
+  it("keeps the upload under <company>/staging/<sha256>.<ext> without a documents row", async () => {
+    const db = fakeDb();
+    const handle = await stageImportFile(db, "Cap Table.CSV", bytes);
+    expect(handle).toMatch(/^[0-9a-f]{64}\.csv$/);
+    expect([...state.files.keys()]).toEqual([`${db.companyId}/staging/${handle}`]);
+    expect(state.documents).toHaveLength(0);
+    expect(state.stored).toBe(0);
+    expect(await readStagedFile(db, handle)).toEqual(bytes);
+    // Same bytes, same handle.
+    expect(await stageImportFile(db, "other-name.csv", bytes)).toBe(handle);
+  });
+
+  it("resolves a handle within the caller's company only: another company gets a 404", async () => {
+    const handle = await stageImportFile(fakeDb(), "captable.csv", bytes);
+    const other = fakeDb("00000000-0000-4000-8000-0000000000c2");
+    await expect(readStagedFile(other, handle)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("refuses handles that are not <sha256>.<ext>", async () => {
+    for (const bad of ["../x.csv", "abc.csv", `${"a".repeat(64)}.exe`, `${"a".repeat(64)}.csv/..`, 42, null])
+      expect(parseStagingHandle(bad)).toBeNull();
+    await expect(readStagedFile(fakeDb(), "../../etc.csv")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("drafting registers the staged file once (sha256 dedupe) and the drafts cite the name just uploaded", async () => {
+    const first = await storeImportFile(imp(), "january.csv", bytes);
+    const again = await storeImportFile(imp(), "renamed.csv", bytes);
+    expect(again.id).toBe(first.id);
+    const r = await sheetRows(fakeDb(), { fileName: "renamed.csv", bytes }, {});
+    await draftRows(imp(), { id: again.id, file_name: "renamed.csv" }, r.rows, r.totals);
+    expect(state.proposed[0]).toMatchObject({ document_id: first.id, reason: "Imported from renamed.csv, line 2" });
   });
 });

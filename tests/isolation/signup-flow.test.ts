@@ -117,6 +117,8 @@ interface CompanyRun {
   owners?: Jar;
   holder?: Jar;
   batchId?: string;
+  /** Staging handle from the upload (the file is not a document until drafts are created). */
+  staging?: string;
   documentId?: string;
   companyId?: string;
 }
@@ -174,11 +176,17 @@ for (const c of [acme, globex]) {
       expect(up.status).toBe(200);
       const u = await up.json();
       expect(u.kind).toBe("sheet");
-      c.documentId = u.documentId;
-      const preview = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", documentId: u.documentId, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
+      expect(u.fileName).toBe(c.file.split("/").pop());
+      expect(u.documentId).toBeUndefined();
+      c.staging = u.staging;
+      const docsCount = async () => ((await (await call(c.owners!, "/api/admin/documents")).json()).documents ?? []).length;
+      // Upload and preview store no document: only drafting does.
+      expect(await docsCount()).toBe(0);
+      const preview = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
       expect(preview.totals.valid).toBe(c.otherHolders.length + 1);
       expect(preview.totals.matches).toBe(true);
-      const drafts = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", documentId: u.documentId, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
+      expect(await docsCount()).toBe(0);
+      const drafts = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
       expect(drafts.drafted).toHaveLength(c.otherHolders.length + 1);
       expect(drafts.skipped).toHaveLength(0);
       c.batchId = drafts.batchId;
@@ -186,7 +194,11 @@ for (const c of [acme, globex]) {
       const grants = await (await call(c.owners!, "/api/admin/allocations")).json();
       expect(grants.allocations).toHaveLength(0);
       const inbox = await (await call(c.owners!, "/api/admin/changes?status=pending")).json();
-      expect(inbox.changes.filter((x: { batch_id: string }) => x.batch_id === c.batchId)).toHaveLength(c.otherHolders.length + 1);
+      const batch = inbox.changes.filter((x: { batch_id: string }) => x.batch_id === c.batchId);
+      expect(batch).toHaveLength(c.otherHolders.length + 1);
+      c.documentId = batch[0].document_id;
+      expect(c.documentId).toBeTruthy();
+      expect(await docsCount()).toBe(1);
     });
 
     it("applies the drafts", async () => {
@@ -226,10 +238,13 @@ describe("Zero cross-visibility between the two new companies", () => {
     }
   });
   it("an owner cannot preview, draft from or apply the other company's import", async () => {
-    const preview = await call(acme.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", documentId: globex.documentId }) });
+    // The staging handle resolves under the caller's company only.
+    const preview = await call(acme.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", staging: globex.staging, fileName: "x.xlsx" }) });
     expect(preview.status).toBe(404);
-    const draft = await call(acme.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", documentId: globex.documentId }) });
+    const draft = await call(acme.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", staging: globex.staging, fileName: "x.xlsx" }) });
     expect(draft.status).toBe(404);
+    const byDoc = await call(acme.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", documentId: globex.documentId }) });
+    expect(byDoc.status).toBe(404);
     const apply = await (await call(acme.owners!, "/api/admin/changes", { method: "POST", body: JSON.stringify({ action: "apply_batch", batchId: globex.batchId }) })).json();
     expect(apply.total).toBe(0);
     expect((await call(acme.owners!, `/api/documents/${globex.documentId}`)).status).toBe(404);

@@ -7,6 +7,7 @@
 // strike tiers as a small table.
 import type { StrikeTier } from "./company-facts";
 import type { TerminationImpact } from "./allocations";
+import { humanizeIds, unknownItem, uuidsInText } from "./id-labels";
 
 export interface ChangeRefs {
   /** user id -> name (company_members of this company) */
@@ -17,9 +18,37 @@ export interface ChangeRefs {
   documents: Record<string, string>;
   /** company fact id -> "share_price, effective Mar 1, 2026" */
   facts: Record<string, string>;
+  /** Any other id found in stored text (summaries, reasons, notes): drafts, import batches... */
+  names?: Record<string, string>;
 }
 
-export const EMPTY_REFS: ChangeRefs = { people: {}, grants: {}, documents: {}, facts: {} };
+export const EMPTY_REFS: ChangeRefs = { people: {}, grants: {}, documents: {}, facts: {}, names: {} };
+
+/**
+ * A change as the inbox shows it: summary, reason, source, decision note and preview warnings with
+ * every id replaced by its name (stored text written by agents or older code can hold raw ids).
+ */
+export function humanizeChange<
+  T extends { summary: string; reason?: string | null; decision_note?: string | null; source_document?: string | null; preview?: unknown },
+>(c: T, refs: ChangeRefs): T {
+  const p = isObj(c.preview) ? c.preview : null;
+  return {
+    ...c,
+    summary: humanizeText(c.summary, refs),
+    ...(c.reason ? { reason: humanizeText(c.reason, refs) } : {}),
+    ...(c.decision_note ? { decision_note: humanizeText(c.decision_note, refs) } : {}),
+    ...(c.source_document ? { source_document: humanizeText(c.source_document, refs) } : {}),
+    ...(p && Array.isArray(p.warnings)
+      ? { preview: { ...p, warnings: p.warnings.map((w) => (typeof w === "string" ? humanizeText(w, refs) : w)) } }
+      : {}),
+  };
+}
+
+/** Free text from a draft (summary, reason, note, warning) with every id replaced by its name. */
+export function humanizeText(text: string | null | undefined, refs: ChangeRefs): string {
+  if (!text) return "";
+  return humanizeIds(text, refs.people, refs.grants, refs.documents, refs.facts, refs.names ?? {});
+}
 
 export interface ValueFormat {
   money: (n: number) => string;
@@ -65,6 +94,8 @@ const IGNORED = new Set([
   "created_at",
   "created_by",
   "company_id",
+  // The row's own id: the summary already names it.
+  "id",
 ]);
 
 const PEOPLE_KEYS = new Set(["user_id", "profile_id", "holder_id"]);
@@ -140,11 +171,13 @@ export function formatValue(key: string, value: unknown, refs: ChangeRefs, fmt: 
   if (value === null || value === undefined || value === "") return "none";
   if (typeof value === "string") {
     if (PEOPLE_KEYS.has(key)) return refs.people[value] ?? `unknown person ${shortId(value)}`;
-    if (GRANT_KEYS.has(key)) return refs.grants[value] ?? `grant ${shortId(value)}`;
-    if (key === "document_id") return refs.documents[value] ?? `document ${shortId(value)}`;
-    if (key === "company_fact_id") return refs.facts[value] ?? `company fact ${shortId(value)}`;
+    if (GRANT_KEYS.has(key)) return refs.grants[value] ?? `unknown grant ${shortId(value)}`;
+    if (key === "document_id") return refs.documents[value] ?? `unknown document ${shortId(value)}`;
+    if (key === "company_fact_id") return refs.facts[value] ?? `unknown company fact ${shortId(value)}`;
     if ((key.endsWith("_date") || key.endsWith("_at") || key === "beforeDate") && /^\d{4}-\d{2}-\d{2}/.test(value)) return fmt.date(value);
-    if (UUID_RE.test(value)) return refs.people[value] ?? refs.grants[value] ?? refs.documents[value] ?? refs.facts[value] ?? shortId(value);
+    if (UUID_RE.test(value))
+      return refs.people[value] ?? refs.grants[value] ?? refs.documents[value] ?? refs.facts[value] ?? refs.names?.[value] ?? unknownItem(value);
+    if (uuidsInText(value).length) return humanizeText(value, refs);
     if (SHARE_KEYS.has(key) || MONEY_KEYS.has(key)) {
       const n = Number(value);
       if (Number.isFinite(n)) return formatValue(key, n, refs, fmt);
@@ -239,7 +272,7 @@ function terminationRows(input: ChangeInput, refs: ChangeRefs, fmt: ValueFormat)
     rows.push(row("Departure date", befores.length === 1 ? date(befores[0] || null) : "differs by grant", date(afterDate)));
     rows.push(row("Leaver type", "not recorded", "not recorded"));
     for (const i of input.impact) {
-      const g = refs.grants[i.grantId] ?? `grant ${shortId(i.grantId)}`;
+      const g = refs.grants[i.grantId] ?? `unknown grant ${shortId(i.grantId)}`;
       rows.push(
         row(
           `${g}: unvested forfeited`,
@@ -260,7 +293,7 @@ function terminationRows(input: ChangeInput, refs: ChangeRefs, fmt: ValueFormat)
   rows.push(row("Leaver type", "not recorded", "not recorded"));
   for (const b of before) {
     const id = String(b.id ?? "");
-    rows.push(row(`${refs.grants[id] ?? `grant ${shortId(id)}`}: departure date`, date((b.termination_date as string) ?? null), date(afterDate)));
+    rows.push(row(`${refs.grants[id] ?? `unknown grant ${shortId(id)}`}: departure date`, date((b.termination_date as string) ?? null), date(afterDate)));
   }
   if (!before.length) rows.push(row("Departure date", null, date(afterDate)));
   return rows;
@@ -330,11 +363,12 @@ export function formatChange(input: ChangeInput, refs: ChangeRefs, fmt: ValueFor
 /** Ids a list of changes mentions, by kind, for the admin API to resolve within the company. */
 export function collectRefIds(
   changes: { tool: string; args?: unknown; preview?: unknown; target_entity?: string | null; target_id?: string | null; document_id?: string | null }[]
-): { people: string[]; grants: string[]; documents: string[]; facts: string[] } {
+): { people: string[]; grants: string[]; documents: string[]; facts: string[]; other: string[] } {
   const people = new Set<string>();
   const grants = new Set<string>();
   const documents = new Set<string>();
   const facts = new Set<string>();
+  const other = new Set<string>();
   const add = (set: Set<string>, v: unknown) => {
     if (typeof v === "string" && UUID_RE.test(v)) set.add(v);
   };
@@ -348,10 +382,13 @@ export function collectRefIds(
       else if (k === "document_id") add(documents, x);
       else if (k === "company_fact_id") add(facts, x);
       else if (typeof x === "object") walk(x, depth + 1);
+      else if (typeof x === "string") for (const id of uuidsInText(x)) other.add(id);
     }
   };
-  for (const c of changes) {
+  for (const c of changes as (typeof changes[number] & { summary?: string | null; reason?: string | null; decision_note?: string | null; source_document?: string | null })[]) {
     const p = isObj(c.preview) ? c.preview : {};
+    const warnings = Array.isArray(p.warnings) ? p.warnings.filter((w): w is string => typeof w === "string") : [];
+    for (const id of uuidsInText(c.summary, c.reason, c.decision_note, c.source_document, ...warnings)) other.add(id);
     walk(p.before);
     walk(p.after);
     walk(c.args);
@@ -361,5 +398,6 @@ export function collectRefIds(
       for (const side of [p.before, p.after]) if (Array.isArray(side)) side.forEach((r) => isObj(r) && add(grants, r.id));
     }
   }
-  return { people: [...people], grants: [...grants], documents: [...documents], facts: [...facts] };
+  const known = new Set([...people, ...grants, ...documents, ...facts]);
+  return { people: [...people], grants: [...grants], documents: [...documents], facts: [...facts], other: [...other].filter((id) => !known.has(id)) };
 }

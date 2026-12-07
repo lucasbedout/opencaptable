@@ -214,7 +214,7 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
               </div>
               <div className="mt-3 pt-3 border-t border-warning/20">
                 <p className="text-xs text-muted-foreground">
-                  Stay until {formatDateUTC(firstGrant.cliffDate)} to unlock your first {formatPercentage(cliffPct, 0)} of this grant.
+                  Stay until {formatDateUTC(firstGrant.cliffDate, "long", brand.locale)} to unlock your first {formatPercentage(cliffPct, 0)} of this grant.
                 </p>
               </div>
             </motion.div>
@@ -234,7 +234,7 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
               <InfoRow
                 icon={Calendar}
                 label={multiGrant ? "First Vesting Start" : "Vesting Start"}
-                value={formatDateUTC(data.joinDate)}
+                value={formatDateUTC(data.joinDate, "long", brand.locale)}
               />
               <InfoRow
                 icon={Tag}

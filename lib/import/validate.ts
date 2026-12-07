@@ -6,6 +6,7 @@ import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defau
 import type { ImportRow } from "./columns";
 
 export const STRIKE_REQUIRED = "Strike price required: the file has none and no strike tiers are set for this company";
+export const STRIKE_ZERO = "Strike price required: the strike must be greater than 0";
 
 /**
  * The import_grant arguments for one row, with the same vesting validation import_grant runs
@@ -23,6 +24,8 @@ export function grantArgsForRow(
     if (strikeTiersConfigured(facts)) strike = getStrikePrice(parseDateOnly(row.grant_date), facts.strikeTiers).price;
     else problems.push(STRIKE_REQUIRED);
   }
+  // import_grant refuses a strike of 0 (every equity type has an exercise price).
+  if (strike !== null && strike <= 0) problems.push(STRIKE_ZERO);
   const args: Record<string, unknown> = {
     email: row.email,
     full_name: row.full_name,

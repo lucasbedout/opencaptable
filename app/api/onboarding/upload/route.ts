@@ -1,11 +1,13 @@
-// POST multipart/form-data { file } -> store the file in the active company's documents, then:
+// POST multipart/form-data { file } -> keep the file in the company's staging area (not a document yet), then:
 //   .xlsx / .csv -> sheets with headers, a sample and the auto-guessed column mapping (no AI)
 //   .pdf         -> text extracted locally, grants read by an LLM, normalized rows + totals
-// Owner / admin with MFA. Rate-limited per company. Nothing is drafted yet.
+// Owner / admin with MFA. Rate-limited per company. Nothing is drafted and no document is created:
+// the file becomes a document (import_source) only when the admin creates the drafts
+// (/api/onboarding/import action "draft", with the returned staging handle).
 import { NextResponse } from "next/server";
 import { limitOr429, requireAdmin } from "@/lib/admin-guard";
 import { DocumentError } from "@/lib/documents.server";
-import { ImportError, fileKind, pdfRows, previewSheets, storeImportFile } from "@/lib/import/import.server";
+import { ImportError, fileKind, pdfRows, previewSheets, stageImportFile } from "@/lib/import/import.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -31,12 +33,15 @@ export async function POST(request: Request) {
   const kind = fileKind(file.name);
   if (!kind) return NextResponse.json({ error: "Upload an .xlsx, .csv or .pdf file." }, { status: 400 });
 
-  const imp = { db: auth.ctx.db, actor: auth.actor, via: "onboarding" };
+  const db = auth.ctx.db;
   try {
-    const doc = await storeImportFile(imp, file.name.slice(0, 200), new Uint8Array(await file.arrayBuffer()));
-    if (kind === "sheet") return NextResponse.json({ documentId: doc.id, kind, fileName: doc.file_name, sheets: await previewSheets(imp.db, doc.id) });
-    const r = await pdfRows(imp.db, doc.id);
-    return NextResponse.json({ documentId: doc.id, kind, fileName: doc.file_name, rows: r.rows, totals: r.totals, pages: r.pages, model: r.model, source: r.source, notes: r.notes });
+    // Always the name of the file just uploaded, even when identical bytes were uploaded before
+    // under another name.
+    const src = { fileName: file.name.slice(0, 200), bytes: new Uint8Array(await file.arrayBuffer()) };
+    const staging = await stageImportFile(db, src.fileName, src.bytes);
+    if (kind === "sheet") return NextResponse.json({ staging, kind, fileName: src.fileName, sheets: await previewSheets(src) });
+    const r = await pdfRows(db, src);
+    return NextResponse.json({ staging, kind, fileName: src.fileName, rows: r.rows, totals: r.totals, strikeNote: r.strikeNote, pages: r.pages, model: r.model, source: r.source, notes: r.notes });
   } catch (e) {
     if (e instanceof ImportError || e instanceof DocumentError) return NextResponse.json({ error: e.message }, { status: e.status });
     console.error("[onboarding upload]", e);

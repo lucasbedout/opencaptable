@@ -13,6 +13,9 @@ import { getCompanyFacts } from "@/lib/company-facts.server";
 import { terminationImpact, type TerminationImpact } from "@/lib/allocations";
 import { collectRefIds, FACT_LABELS, type ChangeRefs } from "@/lib/change-format";
 import { formatDateOnly } from "@/lib/date-only";
+import { grantName } from "@/lib/id-labels";
+import { resolveIdNames } from "@/lib/id-labels.server";
+import { brandLocale } from "@/lib/brand.server";
 import type { DbAllocation, DbPendingChange } from "@/lib/database.types";
 import type { TenantDb } from "@/lib/tenant-db";
 
@@ -38,20 +41,20 @@ async function listHistory(db: TenantDb, companyId: string, limit: number): Prom
   return (data ?? []) as unknown as DbPendingChange[];
 }
 
-const n = (v: number) => v.toLocaleString("en-US");
-
 /** Names for the ids the changes mention, read through the company-scoped client only. */
-async function resolve(db: TenantDb, companyId: string, changes: DbPendingChange[]) {
+async function resolve(db: TenantDb, companyId: string, changes: DbPendingChange[], locale: string) {
   const ids = collectRefIds(changes);
   const valid = (list: string[]) => list.filter((id) => UUID_RE.test(id)).slice(0, 500);
   const grantIds = valid(ids.grants);
   const docIds = valid(ids.documents);
   const factIds = valid(ids.facts);
-  const [members, grants, docs, facts] = await Promise.all([
+  const [members, grants, docs, facts, names] = await Promise.all([
     db.from("company_members").select("user_id, email, full_name"),
     grantIds.length ? db.from("allocations").select("*").in("id", grantIds) : Promise.resolve({ data: [] }),
     docIds.length ? db.from("documents").select("id, title").in("id", docIds) : Promise.resolve({ data: [] }),
     factIds.length ? db.from("company_facts").select("id, key, effective_date").in("id", factIds) : Promise.resolve({ data: [] }),
+    // Ids mentioned in free text (summaries, reasons, failure notes): never shown bare.
+    resolveIdNames(db, ids.other, locale),
   ]);
   const people: Record<string, string> = Object.fromEntries(
     ((members.data ?? []) as { user_id: string; email: string; full_name: string | null }[]).map((m) => [m.user_id, m.full_name || m.email])
@@ -62,16 +65,17 @@ async function resolve(db: TenantDb, companyId: string, changes: DbPendingChange
     grants: Object.fromEntries(
       grantRows.map((g) => [
         g.id,
-        `${people[g.user_id] ?? "Unknown holder"}: ${n(g.shares)} ${g.equity_type}${g.grant_reference ? ` (${g.grant_reference})` : ""}`,
+        grantName({ holder: people[g.user_id] ?? null, equity_type: g.equity_type, shares: g.shares, grant_reference: g.grant_reference }),
       ])
     ),
     documents: Object.fromEntries(((docs.data ?? []) as { id: string; title: string }[]).map((d) => [d.id, d.title])),
     facts: Object.fromEntries(
       ((facts.data ?? []) as { id: string; key: string; effective_date: string }[]).map((f) => [
         f.id,
-        `${FACT_LABELS[f.key] ?? f.key}, effective ${formatDateOnly(f.effective_date)}`,
+        `${FACT_LABELS[f.key] ?? f.key}, effective ${formatDateOnly(f.effective_date, locale)}`,
       ])
     ),
+    names,
   };
 
   // What each departure does to each grant, from the state the agent saw (the preview's "before").
@@ -103,7 +107,7 @@ export async function GET(request: Request) {
   try {
     const changes =
       status === "history" ? await listHistory(auth.ctx.db, auth.ctx.companyId, 200) : await listChanges(auth.ctx.companyId, "pending", 200);
-    const { refs, impacts } = await resolve(auth.ctx.db, auth.ctx.companyId, changes);
+    const { refs, impacts } = await resolve(auth.ctx.db, auth.ctx.companyId, changes, brandLocale());
     return NextResponse.json({ changes, refs, impacts });
   } catch (e) {
     console.error("[admin changes] list failed", e);

@@ -5,6 +5,7 @@ import { Layers } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { AllocationCalculations, formatCurrency, formatNumber, formatPercentage, formatDateUTC } from "@/lib/calculations";
 import { formatAmount } from "@/lib/pending-exercise";
+import { useBrand } from "@/components/company-brand";
 
 interface AllocationsListProps {
   allocations: AllocationCalculations[];
@@ -13,6 +14,7 @@ interface AllocationsListProps {
 }
 
 export function AllocationsList({ allocations }: AllocationsListProps) {
+  const { locale } = useBrand();
   // Sort allocations by grant date
   const sortedAllocations = [...allocations].sort(
     (a, b) => a.vestingStartDate.getTime() - b.vestingStartDate.getTime()
@@ -107,9 +109,9 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
                       </div>
 
                       <p className="text-xs text-muted-foreground mb-2">
-                        Vesting from {formatDateUTC(allocation.vestingStartDate)} • Strike: €{allocation.strikePriceValue.toFixed(2)}
-                        {allocation.terminationDate && <> • Vesting stopped {formatDateUTC(allocation.terminationDate)}</>}
-                        {allocation.pendingExerciseDate && <> • Exercise expected {formatDateUTC(allocation.pendingExerciseDate)}</>}
+                        Vesting from {formatDateUTC(allocation.vestingStartDate, "long", locale)} • Strike: €{allocation.strikePriceValue.toFixed(2)}
+                        {allocation.terminationDate && <> • Vesting stopped {formatDateUTC(allocation.terminationDate, "long", locale)}</>}
+                        {allocation.pendingExerciseDate && <> • Exercise expected {formatDateUTC(allocation.pendingExerciseDate, "long", locale)}</>}
                       </p>
                       {allocation.pendingExerciseShares > 0 && allocation.pendingExerciseNote && (
                         <p className="text-xs text-muted-foreground mb-2">{allocation.pendingExerciseNote}</p>

@@ -3,8 +3,14 @@
 // Also returns the decisions on drafted changes that never touch an equity table (rejections and
 // failed applies) for the same time window, so the tab shows who rejected what, when and why.
 //   GET ?before=<audit id>&beforeAt=<created_at of that entry>   -> the next older page
+// Every entry is returned, system changes (writes made outside the app, actor "unattributed:*")
+// included: the tab hides them unless the admin ticks "Show system changes". `names` resolves the
+// ids found in reasons, summaries and notes (this company only), so no bare id reaches the screen.
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin-guard";
+import { brandLocale } from "@/lib/brand.server";
+import { uuidsInText } from "@/lib/id-labels";
+import { resolveIdNames } from "@/lib/id-labels.server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +49,13 @@ export async function GET(request: Request) {
     dq,
   ]);
   if (decisionsError) console.error("[admin activity] decisions", decisionsError.message);
+  const textIds = uuidsInText(
+    ...(rows ?? []).flatMap((r) => [r.reason, r.source_document]),
+    ...((decisions ?? []) as { summary: string; decision_note: string | null }[]).flatMap((d) => [d.summary, d.decision_note])
+  );
+  const names = await resolveIdNames(db, textIds, brandLocale());
   return NextResponse.json({
+    names,
     entries: rows ?? [],
     decisions: decisions ?? [],
     people: Object.fromEntries((members ?? []).map((p) => [p.user_id, p.full_name || p.email])),

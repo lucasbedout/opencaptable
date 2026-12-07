@@ -11,6 +11,8 @@ import type { DbDocument, DbDocumentLink, DocumentFolder } from "@/lib/database.
 type MemberOption = { id: string; email: string; full_name: string | null };
 import { DOCUMENT_FOLDERS, FOLDER_HINTS, FOLDER_LABELS, formatBytes } from "@/lib/documents";
 import { actorLabel, viaLabel } from "@/lib/activity";
+import { useBrand } from "@/components/company-brand";
+import { formatTimestamp } from "@/lib/date-only";
 
 interface GrantOption {
   id: string;
@@ -33,6 +35,7 @@ export function DocumentsPanel({
   /** Only the owner archives and restores documents. */
   isOwner?: boolean;
 }) {
+  const { locale } = useBrand();
   const [docs, setDocs] = useState<DbDocument[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [archivedCount, setArchivedCount] = useState(0);
@@ -306,13 +309,13 @@ export function DocumentsPanel({
                         </a>
                         {d.archived_at && (
                           <span className="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                            Archived {new Date(d.archived_at).toLocaleDateString()}
+                            Archived {formatTimestamp(d.archived_at, locale)}
                             {d.archived_by ? ` by ${actorLabel(d.archived_by)}` : ""}. Hidden from holders.
                           </span>
                         )}
                         <p className="text-xs text-muted-foreground">
                           {FOLDER_LABELS[d.folder]} · {d.file_name} · {formatBytes(d.size_bytes)} · uploaded by {actorLabel(d.created_by)}{" "}
-                          {viaLabel(d.changed_via) ?? ""} · {new Date(d.created_at).toLocaleDateString()}
+                          {viaLabel(d.changed_via) ?? ""} · {formatTimestamp(d.created_at, locale)}
                           {d.replaces_id ? " · new version" : ""}
                         </p>
                         <div className="flex flex-wrap gap-1.5 mt-1.5">

@@ -651,6 +651,30 @@ export type Database = {
           },
         ]
       }
+      mfa_recovery_codes: {
+        Row: {
+          code_hash: string
+          created_at: string
+          id: number
+          used_at: string | null
+          user_id: string
+        }
+        Insert: {
+          code_hash: string
+          created_at?: string
+          id?: never
+          used_at?: string | null
+          user_id: string
+        }
+        Update: {
+          code_hash?: string
+          created_at?: string
+          id?: never
+          used_at?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       pending_changes: {
         Row: {
           args: Json
@@ -807,6 +831,51 @@ export type Database = {
         }
         Relationships: []
       }
+      app_errors: {
+        Row: {
+          id: string
+          created_at: string
+          source: string
+          fingerprint: string
+          message: string
+          path: string | null
+          digest: string | null
+          route_type: string | null
+          stack: string | null
+          user_agent: string | null
+          release: string | null
+          alerted: boolean
+        }
+        Insert: {
+          id?: string
+          created_at?: string
+          source: string
+          fingerprint: string
+          message: string
+          path?: string | null
+          digest?: string | null
+          route_type?: string | null
+          stack?: string | null
+          user_agent?: string | null
+          release?: string | null
+          alerted?: boolean
+        }
+        Update: {
+          id?: string
+          created_at?: string
+          source?: string
+          fingerprint?: string
+          message?: string
+          path?: string | null
+          digest?: string | null
+          route_type?: string | null
+          stack?: string | null
+          user_agent?: string | null
+          release?: string | null
+          alerted?: boolean
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -816,6 +885,14 @@ export type Database = {
       can_read_profile: { Args: { profile: string }; Returns: boolean }
       is_company_admin: { Args: { company: string }; Returns: boolean }
       is_member: { Args: { company: string }; Returns: boolean }
+      mfa_replace_recovery_codes: {
+        Args: { p_hashes: string[]; p_user: string }
+        Returns: number
+      }
+      mfa_revoke_sessions: {
+        Args: { p_keep?: string; p_user: string }
+        Returns: number
+      }
       rate_limit_hit: {
         Args: { p_bucket: string; p_max: number; p_window_seconds: number }
         Returns: boolean

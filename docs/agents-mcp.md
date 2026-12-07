@@ -210,7 +210,8 @@ Three read tools answer background questions from the public knowledge base on
 ```
 
 - `lib/calculations.ts` takes facts as an argument; no figure lives in code.
-- Missing facts fall back to neutral zeros (`lib/default-facts.ts`) and `get_cap_table` warns.
+- Missing facts count as 0 in calculations (`lib/default-facts.ts`). `get_cap_table` warns with the missing keys by name ("Not recorded yet: valuation, ..."); record each with `set_company_fact`.
+- `strike_price` must be greater than 0 in `create_grant`, `import_grant` and `update_grant`: every equity type has an exercise price. A 0 is refused as "Strike price required".
 - Agent routes skip the cookie session refresh and CSRF check in `lib/supabase/middleware.ts`
   (they carry no cookies).
 

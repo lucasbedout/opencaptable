@@ -8,6 +8,7 @@ import { AgentsCard } from "@/components/admin/agents-card";
 import { LlmKeyCard } from "@/components/admin/llm-key-card";
 import { formatDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
+import { missingFactsNotice } from "@/lib/missing-facts";
 
 export function CompanyPanel({
   facts,
@@ -43,7 +44,7 @@ export function CompanyPanel({
     {
       key: "funding_rounds",
       label: "Funding rounds",
-      value: facts.fundingRounds.map((r) => `${r.name} (${formatRoundDate(r.date, "short")})`).join(" · ") || "None recorded",
+      value: facts.fundingRounds.map((r) => `${r.name} (${formatRoundDate(r.date, "short", locale)})`).join(" · ") || "None recorded",
     },
   ];
 
@@ -55,8 +56,12 @@ export function CompanyPanel({
           <CardDescription>
             Read from the database. Agents change them with set_company_fact and a source document; in approval mode the change
             waits in Drafted changes until you apply it.
-            {facts.source === "code-fallback" && " Some facts are not recorded yet and show neutral defaults."}
           </CardDescription>
+          {missingFactsNotice(facts) && (
+            <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-sm text-amber-700 dark:text-amber-300">
+              {missingFactsNotice(facts)}
+            </p>
+          )}
         </CardHeader>
         <CardContent>
           <table className="w-full text-sm">
@@ -66,7 +71,7 @@ export function CompanyPanel({
                 return (
                   <tr key={r.key} className="border-t border-border/50 align-top first:border-0">
                     <td className="py-2 pr-4 text-muted-foreground whitespace-nowrap">{r.label}</td>
-                    <td className="py-2 pr-4 font-medium">{r.value}</td>
+                    <td className="py-2 pr-4 font-medium">{p ? r.value : <span className="text-muted-foreground">Not recorded</span>}</td>
                     <td className="py-2 text-xs text-muted-foreground">
                       {p ? (
                         <>
@@ -74,7 +79,7 @@ export function CompanyPanel({
                           {p.sourceDocument ? ` · ${p.sourceDocument}` : " · no source document"}
                         </>
                       ) : (
-                        "not recorded"
+                        ""
                       )}
                     </td>
                   </tr>

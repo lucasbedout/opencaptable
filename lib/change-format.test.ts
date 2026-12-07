@@ -143,6 +143,6 @@ describe("collectRefIds", () => {
       { tool: "update_grant", target_entity: "allocations", target_id: G, preview: {} },
       { tool: "x", preview: { after: { user_id: "not-a-uuid" } } },
     ]);
-    expect(ids).toEqual({ people: [U], grants: [G], documents: [D], facts: [F] });
+    expect(ids).toEqual({ people: [U], grants: [G], documents: [D], facts: [F], other: [] });
   });
 });

@@ -1,7 +1,7 @@
 // Members of the active company (owner / admin only, MFA when the company requires it).
 //   GET                                   -> members with role and departure (leaver status + date)
 //   PATCH  { memberId, role }             -> admin | holder (never the owner, never yourself)
-//   POST   { fullName, email, shares, vestingStartDate, grantReference? } -> add a holder + first grant
+//   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference? } -> add a holder + first grant
 //   POST   { action: "invite", email, fullName?, role }                   -> invite by email (admin | holder)
 //   DELETE ?id=<user id>                  -> remove the membership (only without equity history)
 // Every query goes through ctx.db (company-scoped). A login may belong to other companies: it is
@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { allowedEmailDomains, domainsLabel, hasAllowedDomain } from "@/lib/auth-config";
 import { AccountError, ensureLogin, normalizeEmail } from "@/lib/accounts.server";
-import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
+import { resolveManualStrike } from "@/lib/vesting-defaults";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
@@ -109,6 +109,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "fullName, email, shares, and vestingStartDate are required" }, { status: 400 });
     if (!Number.isInteger(shares) || shares <= 0) return NextResponse.json({ error: "Shares must be a positive number" }, { status: 400 });
   }
+  // First grant's strike: checked before the login is created so a refusal leaves nothing behind.
+  let strikePrice = 0;
+  if (!invite) {
+    const facts = await getCompanyFacts(auth.ctx.companyId);
+    const strike = resolveManualStrike(body.strikePrice, String(body.vestingStartDate), facts);
+    if ("error" in strike) return NextResponse.json({ error: strike.error }, { status: 400 });
+    strikePrice = strike.strike;
+  }
 
   let userId: string;
   try {
@@ -138,8 +146,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true, invited: { id: userId, email, role }, emailSent: !mailError, emailError: mailError });
   }
 
-  // First grant. Strike is derived from the grant date (strike tiers) — never hardcoded.
-  const facts = await getCompanyFacts(auth.ctx.companyId);
+  // First grant. Strike: the admin's value or the strike tier of the date, never hardcoded, never 0.
   const vestingStartDate = String(body.vestingStartDate);
   const grantRef = typeof body.grantReference === "string" && body.grantReference.trim() ? body.grantReference.trim() : null;
   const { error: allocError } = await db.from("allocations").insert({
@@ -148,7 +155,7 @@ export async function POST(request: Request) {
     vesting_start_date: vestingStartDate,
     shares,
     equity_type: "BSA",
-    strike_price: getStrikePrice(parseDateOnly(vestingStartDate), facts.strikeTiers).price,
+    strike_price: strikePrice,
     status: "signed",
     grant_reference: grantRef,
     updated_by: auth.actor,

@@ -1,14 +1,30 @@
 // Cap-table import, after the upload (owner / admin with MFA, active company only):
-//   POST { action: "preview", documentId, sheet?, mapping, defaultType?, expectedTotal? } -> rows + totals
-//   POST { action: "draft",   documentId, sheet?, mapping, defaultType?, expectedTotal?, confirmMismatch? } -> drafts (spreadsheet)
-//   POST { action: "draft",   documentId, rows, expectedTotal?, confirmMismatch? }                       -> drafts (reviewed PDF rows)
+//   POST { action: "preview", staging, fileName, sheet?, mapping, defaultType?, expectedTotal? } -> rows + totals
+//   POST { action: "draft",   staging, fileName, sheet?, mapping, defaultType?, expectedTotal?, confirmMismatch? } -> drafts (spreadsheet)
+//   POST { action: "draft",   staging, fileName, rows, expectedTotal?, confirmMismatch? }                       -> drafts (reviewed PDF rows)
+// `staging` is the handle /api/onboarding/upload returned. It is resolved under the caller's company
+// only: another company's handle is a 404. The file becomes a document (import_source, same bytes =
+// same document) only at "draft", right before the drafts are created; the preview stores nothing.
 // Drafts are pending_changes (tool import_grant) in one batch; nothing is applied here.
 // The preview runs every check the draft step runs. A totals mismatch blocks drafting unless the admin
 // ticked "Create anyway" (confirmMismatch: true).
 import { NextResponse } from "next/server";
+import { DocumentError } from "@/lib/documents.server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { IMPORT_FIELDS, type ImportField, type ImportTotals } from "@/lib/import/columns";
-import { ImportError, checkRows, draftRows, rowsFromInput, sheetRows } from "@/lib/import/import.server";
+import {
+  ImportError,
+  checkRows,
+  draftRows,
+  fileKind,
+  parseStagingHandle,
+  readStagedFile,
+  readStoredFile,
+  rowsFromInput,
+  sheetRows,
+  storeImportFile,
+  type ImportSource,
+} from "@/lib/import/import.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -32,23 +48,40 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
   }
-  const documentId = typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
-  if (!documentId) return NextResponse.json({ error: "documentId is required" }, { status: 400 });
+  const staging = parseStagingHandle(body.staging);
+  // Older clients still send the id of an import file that is already a document.
+  const documentId = !staging && typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
+  if (!staging && !documentId) return NextResponse.json({ error: "staging is required" }, { status: 400 });
   const db = auth.ctx.db;
+  const ext = staging ? staging.split(".")[1] : null;
+  const givenName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 200) : "";
+  // The name shown and stored is the one the admin uploaded; it must keep the staged file's type.
+  const stagedName = (ext && givenName && fileKind(givenName) && givenName.toLowerCase().endsWith(`.${ext}`) ? givenName : `import.${ext}`);
+  const source = async (): Promise<ImportSource> => {
+    if (staging) return { fileName: stagedName, bytes: await readStagedFile(db, staging) };
+    const { doc, bytes } = await readStoredFile(db, documentId!);
+    return { fileName: doc.file_name, bytes };
+  };
   const defaultType = body.defaultType === "BSPCE" || body.defaultType === "BSA" || body.defaultType === "SO" ? body.defaultType : null;
   const expectedTotal = typeof body.expectedTotal === "number" && Number.isInteger(body.expectedTotal) ? body.expectedTotal : null;
 
   try {
     if (body.action === "preview") {
-      const r = await sheetRows(db, documentId, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
+      const r = await sheetRows(db, await source(), { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
       return NextResponse.json({ rows: r.rows, totals: r.totals, mapping: r.mapping, strikeNote: r.strikeNote });
     }
     if (body.action === "draft") {
       const limited = await limitOr429(`import-draft:${auth.ctx.companyId}`, 30, 3600);
       if (limited) return limited;
       const imp = { db, actor: auth.actor, via: "onboarding" };
-      const { data: doc } = await db.from("documents").select("id, file_name").eq("id", documentId).maybeSingle();
-      if (!doc) return NextResponse.json({ error: "File not found" }, { status: 404 });
+      const src = await source();
+      // Registered as a document only now, right before the drafts that cite it (and only when at
+      // least one row can be drafted). The drafts cite the name just uploaded.
+      const registerDoc = async (rows: { problems: string[] }[]) => {
+        if (!rows.some((r) => r.problems.length === 0)) return { id: "", file_name: src.fileName };
+        const doc = await storeImportFile(imp, src.fileName, src.bytes);
+        return { id: doc.id, file_name: src.fileName };
+      };
       const confirmMismatch = body.confirmMismatch === true;
       const blocked = (t: ImportTotals) =>
         t.matches === false && !confirmMismatch
@@ -59,14 +92,15 @@ export async function POST(request: Request) {
           : null;
       if (Array.isArray(body.rows)) {
         const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal);
-        return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, doc, r.rows, r.totals));
+        return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals));
       }
-      const r = await sheetRows(db, documentId, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
-      return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, doc, r.rows, r.totals));
+      const r = await sheetRows(db, src, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
+      return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals));
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (e) {
     if (e instanceof ImportError) return NextResponse.json({ error: e.message }, { status: e.status });
+    if (e instanceof DocumentError) return NextResponse.json({ error: e.message }, { status: e.status });
     console.error("[onboarding import]", e);
     return NextResponse.json({ error: "Import failed" }, { status: 500 });
   }

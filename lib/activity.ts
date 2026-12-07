@@ -1,4 +1,5 @@
 // Plain-English sentences for equity_audit_log rows (admin Activity tab). Pure: no I/O.
+import { formatDateOnly } from "./date-only";
 
 export interface AuditEntry {
   id: number;
@@ -21,9 +22,19 @@ const obj = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v
 const n = (v: unknown) => (typeof v === "number" ? v : Number(v));
 const fmt = (v: unknown) => (Number.isFinite(n(v)) ? n(v).toLocaleString("en-US") : String(v));
 
+export const SYSTEM_CHANGE_LABEL = "System change (maintenance)";
+
+/**
+ * A write made outside the app (a migration, a maintenance script): the audit trigger saw no app
+ * actor. Kept in the audit log and the API, hidden from Activity unless the admin asks for them.
+ */
+export function isSystemChange(actor: string | null | undefined): boolean {
+  return typeof actor === "string" && actor.startsWith("unattributed:");
+}
+
 /** "agent:grok-bot" -> "grok-bot", "admin:a@b.co" -> "a@b.co". */
 export function actorLabel(actor: string): string {
-  if (actor.startsWith("unattributed:")) return "An unattributed database change";
+  if (isSystemChange(actor)) return SYSTEM_CHANGE_LABEL;
   const i = actor.indexOf(":");
   return i >= 0 ? actor.slice(i + 1) : actor;
 }
@@ -61,7 +72,8 @@ function changedKeys(before: Row, after: Row): string[] {
 }
 
 /** One sentence, without the actor: "granted 200 BSPCE to Alice Martin". */
-export function describeChange(e: AuditEntry, people: Record<string, string>): string {
+export function describeChange(e: AuditEntry, people: Record<string, string>, locale?: string | null): string {
+  const day = (v: unknown) => formatDateOnly(String(v ?? ""), locale);
   const before = obj(e.before);
   const after = obj(e.after);
   const row = Object.keys(after).length ? after : before;
@@ -76,7 +88,7 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
       if (!before.cancelled_at && after.cancelled_at) return `cancelled ${who}'s grant of ${grant}`;
       if (before.termination_date !== after.termination_date)
         return after.termination_date
-          ? `set ${who}'s departure date to ${after.termination_date}`
+          ? `set ${who}'s departure date to ${day(after.termination_date)}`
           : `cleared ${who}'s departure date`;
       if (before.exercised_shares !== after.exercised_shares || before.lapsed_shares !== after.lapsed_shares) {
         const cleared = n(before.pending_exercise_shares) > 0 && !(n(after.pending_exercise_shares) > 0);
@@ -111,7 +123,7 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
       return `updated ${name}`;
     }
     case "company_facts":
-      return `set the company fact ${String(row.key)}, effective ${String(row.effective_date)}`;
+      return `set the company fact ${String(row.key)}, effective ${day(row.effective_date)}`;
     case "documents":
       if (e.action === "INSERT") return row.replaces_id ? `uploaded a new version of "${String(row.title)}"` : `uploaded "${String(row.title)}"`;
       if (!before.superseded_at && after.superseded_at) return `replaced "${String(row.title)}" with a newer version`;
@@ -131,6 +143,10 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
       if (before.mode !== after.mode) return `set the agent token ${name} to ${String(after.mode)} mode`;
       return `updated the agent token ${name}`;
     }
+    case "mfa_factors":
+      return after.method === "recovery_code"
+        ? "reset their authenticator with a recovery code"
+        : `reset the authenticator of ${person(e.entity_id)}`;
     default:
       return `${e.action.toLowerCase()} on ${e.entity}`;
   }
@@ -156,6 +172,11 @@ export type ActivityItem =
   | { kind: "audit"; at: string; key: string; entry: AuditEntry }
   | { kind: "decision"; at: string; key: string; decision: ChangeDecision };
 
+/** How many entries are system changes (for the "Show system changes" toggle). */
+export function systemChangeCount(entries: AuditEntry[]): number {
+  return entries.filter((e) => isSystemChange(e.actor)).length;
+}
+
 /** One sentence, without the actor: "rejected legal-bot's draft: Grant 200 BSPCE to Alice". */
 export function describeDecision(d: ChangeDecision): string {
   const who = actorLabel(d.proposed_by);
@@ -165,10 +186,15 @@ export function describeDecision(d: ChangeDecision): string {
   return `${d.status} ${who}'s draft: ${d.summary}`;
 }
 
-/** Audit entries and decisions in one list, newest first. */
-export function mergeActivity(entries: AuditEntry[], decisions: ChangeDecision[]): ActivityItem[] {
+/**
+ * Audit entries and decisions in one list, newest first. System changes (writes made outside the
+ * app) are left out unless `showSystem` is set.
+ */
+export function mergeActivity(entries: AuditEntry[], decisions: ChangeDecision[], opts: { showSystem?: boolean } = {}): ActivityItem[] {
   const items: ActivityItem[] = [
-    ...entries.map((entry) => ({ kind: "audit" as const, at: entry.created_at, key: `a:${entry.id}`, entry })),
+    ...entries
+      .filter((entry) => opts.showSystem || !isSystemChange(entry.actor))
+      .map((entry) => ({ kind: "audit" as const, at: entry.created_at, key: `a:${entry.id}`, entry })),
     ...decisions
       .filter((d) => d.decided_at)
       .map((decision) => ({ kind: "decision" as const, at: decision.decided_at!, key: `d:${decision.id}`, decision })),

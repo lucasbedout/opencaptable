@@ -1,4 +1,5 @@
 import type { CompanyFacts, VestingTerms } from "@/lib/company-facts";
+import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 
 // Defaults derived from a grant's own terms. Pure, client-safe (no figures), unit-tested.
 
@@ -37,4 +38,41 @@ export function yearlyPercentagesFor(
 /** True when the company recorded its strike tiers (not the neutral code fallback). */
 export function strikeTiersConfigured(facts: Pick<CompanyFacts, "strikeTiers" | "provenance">): boolean {
   return Boolean(facts.provenance?.strike_tiers) && facts.strikeTiers.length > 0;
+}
+
+export const STRIKE_PRICE_REQUIRED = "Strike price required";
+
+/**
+ * The strike of the company's tier for a grant date, or null when the company has not recorded
+ * strike tiers (or the tier price is not positive). Used to prefill the admin form and as the
+ * server-side default when the strike is left empty.
+ */
+export function tierStrikeFor(
+  grantDate: string | null | undefined,
+  facts: Pick<CompanyFacts, "strikeTiers" | "provenance">
+): number | null {
+  if (!grantDate || !/^\d{4}-\d{2}-\d{2}$/.test(grantDate) || !strikeTiersConfigured(facts)) return null;
+  const price = Number(getStrikePrice(parseDateOnly(grantDate), facts.strikeTiers).price);
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+/**
+ * The strike to store for a grant added by hand. Every equity type (BSPCE, BSA, SO) has an exercise
+ * price, so 0 is never valid. Empty or missing: the tier for the grant date when tiers are recorded,
+ * else an error. Pure.
+ */
+export function resolveManualStrike(
+  input: unknown,
+  grantDate: string,
+  facts: Pick<CompanyFacts, "strikeTiers" | "provenance">
+): { strike: number } | { error: string } {
+  const empty = input === undefined || input === null || (typeof input === "string" && input.trim() === "");
+  if (empty) {
+    const tier = tierStrikeFor(grantDate, facts);
+    return tier === null ? { error: STRIKE_PRICE_REQUIRED } : { strike: tier };
+  }
+  const n = typeof input === "number" ? input : typeof input === "string" ? Number(input.trim()) : NaN;
+  if (!Number.isFinite(n)) return { error: "Strike price must be a number" };
+  if (n <= 0) return { error: STRIKE_PRICE_REQUIRED };
+  return { strike: n };
 }

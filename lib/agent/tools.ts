@@ -32,7 +32,9 @@ import {
   type PendingExerciseState,
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
-import { yearlyPercentagesFor } from "@/lib/vesting-defaults";
+import { STRIKE_PRICE_REQUIRED, yearlyPercentagesFor } from "@/lib/vesting-defaults";
+import { missingFactsWarning } from "@/lib/missing-facts";
+import { grantName } from "@/lib/id-labels";
 import type { DbAllocation, DbAllocationUpdate, DbDocument, DbMember, Json } from "@/lib/database.types";
 import {
   DocumentError,
@@ -152,6 +154,13 @@ function numArg(args: Args, key: string, opts: { required?: boolean; integer?: b
   if (typeof v !== "number" || !Number.isFinite(v)) throw new ToolError(`${key} must be a number`);
   if (opts.integer && !Number.isInteger(v)) throw new ToolError(`${key} must be an integer`);
   if (opts.min !== undefined && v < opts.min) throw new ToolError(`${key} must be >= ${opts.min}`);
+  return v;
+}
+
+/** strike_price: required and > 0. Every equity type has an exercise price; 0 is a missing strike. */
+function strikeArg(args: Args): number {
+  const v = numArg(args, "strike_price", { required: true, min: 0 })!;
+  if (v <= 0) throw new ToolError(`${STRIKE_PRICE_REQUIRED}: strike_price must be greater than 0 (the exercise price in the document)`);
   return v;
 }
 
@@ -388,7 +397,7 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
   const grant_date = dateArg(args, "grant_date", true);
   const vesting_start_date = dateArg(args, "vesting_start_date") ?? grant_date;
   const signature_date = dateArg(args, "signature_date") ?? null;
-  const strike_price = numArg(args, "strike_price", { required: true, min: 0 })!;
+  const strike_price = strikeArg(args);
   const subscription_price = numArg(args, "subscription_price", { min: 0 });
   if (equity_type === "BSA" && subscription_price === undefined)
     throw new ToolError("subscription_price is required for a BSA (the price paid per warrant). Use 0 if none.");
@@ -522,7 +531,7 @@ const GRANT_FIELDS = {
   grant_date: { ...DATE, description: "Board / grant date (decides the strike tier)." },
   vesting_start_date: { ...DATE, description: "Date vesting counts from. Defaults to grant_date." },
   signature_date: { ...DATE, description: "Date the holder signed." },
-  strike_price: { type: "number", minimum: 0, description: "Exercise price per share in EUR, as written in the document." },
+  strike_price: { type: "number", exclusiveMinimum: 0, description: "Exercise price per share in EUR, as written in the document. Must be greater than 0." },
   subscription_price: {
     type: "number",
     minimum: 0,
@@ -600,8 +609,8 @@ const TOOL_DEFS: ToolDef[] = [
       );
 
       const warnings: string[] = [];
-      if (facts.source === "code-fallback")
-        warnings.push("Some company facts are missing from the database and use neutral defaults (zero). Record them with set_company_fact.");
+      const missingWarning = missingFactsWarning(facts);
+      if (missingWarning) warnings.push(missingWarning);
       for (const [key, p] of Object.entries(facts.provenance)) {
         if (!p.sourceDocument) warnings.push(`Company fact '${key}' has no source document (legacy import).`);
       }
@@ -1126,7 +1135,7 @@ const TOOL_DEFS: ToolDef[] = [
       if (has(c, "grant_date")) patch.grant_date = dateArg(c, "grant_date", true);
       if (has(c, "vesting_start_date")) patch.vesting_start_date = dateArg(c, "vesting_start_date", true);
       if (has(c, "signature_date")) patch.signature_date = c.signature_date === null ? null : dateArg(c, "signature_date", true);
-      if (has(c, "strike_price")) patch.strike_price = numArg(c, "strike_price", { required: true, min: 0 });
+      if (has(c, "strike_price")) patch.strike_price = strikeArg(c);
       if (has(c, "subscription_price")) patch.subscription_price = numArg(c, "subscription_price", { required: true, min: 0 });
       if (has(c, "status")) {
         const s = str(c, "status", true);
@@ -1693,7 +1702,8 @@ const TOOL_DEFS: ToolDef[] = [
         const g = await getGrant(uuidArg(args, "grant_id"));
         const { data: owner } = await db().from("company_members").select("email, full_name").eq("user_id", g.user_id).maybeSingle();
         target = { allocation_id: g.id };
-        label = `grant ${g.id} (${g.shares.toLocaleString("en-US")} ${g.equity_type}, ${owner?.full_name ?? owner?.email ?? "unknown holder"})`;
+        // Names only: this summary is shown to admins in Drafted changes and Activity.
+        label = `grant ${grantName({ holder: owner?.full_name ?? owner?.email ?? null, equity_type: g.equity_type, shares: g.shares, grant_reference: g.grant_reference })}`;
       } else if (has(args, "holder_email")) {
         const h = await requireHolder(emailArg(args, "holder_email"));
         target = { profile_id: h.id };
@@ -1765,14 +1775,18 @@ const TOOL_DEFS: ToolDef[] = [
       const imp = await import("@/lib/import/import.server");
       const importer = { db: db(), actor: ctx.agent.actor, via: ctx.agent.via };
       try {
-        const doc = await imp.storeImportFile(importer, fileName, bytes);
+        const src = { fileName, bytes };
+        if (!imp.fileKind(fileName)) throw new imp.ImportError("Upload an .xlsx, .csv or .pdf file.");
         if (imp.fileKind(fileName) === "pdf") {
-          const r = await imp.pdfRows(importer.db, doc.id);
-          const result = await imp.draftRows(importer, doc, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares });
+          const r = await imp.pdfRows(importer.db, src);
+          const doc = await imp.storeImportFile(importer, fileName, bytes);
+          const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares });
           return { document_id: doc.id, kind: "pdf", model: r.model, notes: r.notes, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
         }
-        const r = await imp.sheetRows(importer.db, doc.id, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected });
-        const result = await imp.draftRows(importer, doc, r.rows, r.totals);
+        const r = await imp.sheetRows(importer.db, src, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected });
+        // The file becomes a document once it parsed; the drafts cite it.
+        const doc = await imp.storeImportFile(importer, fileName, bytes);
+        const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, r.totals);
         return { document_id: doc.id, kind: "spreadsheet", sheet: r.sheet, mapping: r.mapping, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
       } catch (e) {
         if (e instanceof DocumentError) throw documentFail(e);
