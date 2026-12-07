@@ -136,8 +136,9 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
 
   const facts = useCompanyFacts();
 
-  // Cliff countdown: based on the earliest grant, with its own terms.
-  const firstGrant = [...calculations.allocations].sort(
+  // Cliff countdown: based on the earliest grant with a recorded schedule, with its own terms.
+  const recorded = calculations.allocations.filter((a) => a.scheduleRecorded);
+  const firstGrant = [...(recorded.length ? recorded : calculations.allocations)].sort(
     (a, b) => a.vestingStartDate.getTime() - b.vestingStartDate.getTime()
   )[0];
   const monthsToCliff = Math.max(0, firstGrant.terms.cliffMonths - firstGrant.monthsVested);
@@ -188,7 +189,7 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
           )}
 
           {/* Cliff Countdown - Only show if cliff not yet passed */}
-          {!calculations.isCliffMet && (
+          {!calculations.isCliffMet && firstGrant.scheduleRecorded && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -323,7 +324,12 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="flex items-center gap-2">
-                {calculations.isCliffMet ? (
+                {!calculations.anyScheduleRecorded ? (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="text-xs text-muted-foreground">Schedule not recorded</span>
+                  </>
+                ) : calculations.isCliffMet ? (
                   <>
                     <CheckCircle className="h-3.5 w-3.5 text-success" />
                     <span className="text-xs text-muted-foreground">

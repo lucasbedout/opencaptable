@@ -125,8 +125,12 @@ Use a NEW Supabase project for hosted mode, never the self-host one of a company
 3. Auth → Multi-Factor: TOTP enabled (enroll and verify).
 4. Auth → URL Configuration: Site URL `https://app.opencaptable.dev`; Redirect URLs
    `https://app.opencaptable.dev/api/auth/callback**` (plus preview URLs if used).
-5. Auth → Email Templates: Magic Link and Confirm signup body with the link
-   `{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email` (copy `supabase/templates/magic-link.html`).
+5. Auth → Email Templates: Magic Link and Confirm signup body = `supabase/templates/magic-link.html`
+   (link `{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email`). The template names the
+   company and the inviter for invites (`{{ .Data.invite_company }}`, `{{ .Data.invite_from }}`, set
+   by the invite and cleared at the next sign-in). The link opens `/auth/confirm`; only its
+   Continue button (POST) uses the token, so email scanners do not burn it. No redirect URL change:
+   links still go through `/api/auth/callback`.
 6. Auth → SMTP: a real sender (Supabase's default mailer is rate-limited to a few emails an hour).
 7. Vercel env (Production): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL=https://app.opencaptable.dev`,

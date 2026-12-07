@@ -1,4 +1,12 @@
+{{ if .Data.invite_company }}
+<h2>{{ if .Data.invite_from }}{{ .Data.invite_from }} invited you{{ else }}You are invited{{ end }} to {{ .Data.invite_company }}</h2>
+<p>{{ .Data.invite_company }} uses Open Cap Table to show each person their own equity: shares, vesting and the documents behind them.</p>
+<p><a href="{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email">Open your invitation</a></p>
+<p>The link opens a page with a Continue button. It works once and expires in one hour.</p>
+<p>If you did not expect this invitation, ignore this email: nothing happens without the link.</p>
+{{ else }}
 <h2>Sign in to Open Cap Table</h2>
-<p>Click the link below to sign in. It works once and expires in one hour.</p>
+<p>Click the link below, then press Continue. It works once and expires in one hour.</p>
 <p><a href="{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type=email">Sign in</a></p>
 <p>If you did not ask for this email, ignore it: nothing happens without the link.</p>
+{{ end }}
