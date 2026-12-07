@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateVestingTerms } from "./company-facts";
 import { defaultCompanyFacts } from "./default-facts";
-import { defaultYearlyPercentages, strikeTiersConfigured, yearlyPercentagesFor } from "./vesting-defaults";
+import { STRIKE_PRICE_REQUIRED, defaultYearlyPercentages, resolveManualStrike, strikeTiersConfigured, tierStrikeFor, yearlyPercentagesFor } from "./vesting-defaults";
 
 describe("defaultYearlyPercentages", () => {
   it("splits whole years equally and sums to exactly 100", () => {
@@ -62,5 +62,39 @@ describe("strikeTiersConfigured", () => {
         provenance: { ...f.provenance, strike_tiers: { effectiveDate: "2026-01-01", sourceDocument: "board minutes", createdBy: "admin:x" } },
       })
     ).toBe(true);
+  });
+});
+
+describe("manual strike (QA round 2, #19 / #43)", () => {
+  const tiers = {
+    ...defaultCompanyFacts(),
+    strikeTiers: [
+      { beforeDate: "2025-06-01", strikePrice: 0.5, roundName: "Seed" },
+      { beforeDate: null, strikePrice: 1.2, roundName: "Series A" },
+    ],
+    provenance: { strike_tiers: { effectiveDate: "2025-01-01", sourceDocument: "board", createdBy: "admin:x" } },
+  };
+  const none = defaultCompanyFacts();
+
+  it("tierStrikeFor follows the grant date, null without recorded tiers", () => {
+    expect(tierStrikeFor("2025-01-15", tiers)).toBe(0.5);
+    expect(tierStrikeFor("2025-06-01", tiers)).toBe(1.2);
+    expect(tierStrikeFor("", tiers)).toBeNull();
+    expect(tierStrikeFor("2025-01-15", none)).toBeNull();
+  });
+
+  it("empty strike: the tier with tiers, refused without", () => {
+    expect(resolveManualStrike(undefined, "2025-01-15", tiers)).toEqual({ strike: 0.5 });
+    expect(resolveManualStrike("", "2026-01-15", tiers)).toEqual({ strike: 1.2 });
+    expect(resolveManualStrike(null, "2025-01-15", none)).toEqual({ error: STRIKE_PRICE_REQUIRED });
+  });
+
+  it("0 is always refused, a positive value always wins", () => {
+    expect(resolveManualStrike(0, "2025-01-15", tiers)).toEqual({ error: STRIKE_PRICE_REQUIRED });
+    expect(resolveManualStrike("0", "2025-01-15", none)).toEqual({ error: STRIKE_PRICE_REQUIRED });
+    expect(resolveManualStrike(-1, "2025-01-15", tiers)).toEqual({ error: STRIKE_PRICE_REQUIRED });
+    expect(resolveManualStrike("abc", "2025-01-15", tiers)).toEqual({ error: "Strike price must be a number" });
+    expect(resolveManualStrike(2.5, "2025-01-15", tiers)).toEqual({ strike: 2.5 });
+    expect(resolveManualStrike("0.75", "2025-01-15", none)).toEqual({ strike: 0.75 });
   });
 });

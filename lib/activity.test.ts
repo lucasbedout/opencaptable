@@ -24,7 +24,7 @@ describe("activity sentences", () => {
   it("labels actors and channels", () => {
     expect(actorLabel("agent:legal-bot")).toBe("legal-bot");
     expect(actorLabel("admin:alice@acme.test")).toBe("alice@acme.test");
-    expect(actorLabel("unattributed:postgres")).toBe("An unattributed database change");
+    expect(actorLabel("unattributed:postgres")).toBe("System change (maintenance)");
     expect(viaLabel("mcp:Claude Code")).toBe("via MCP (Claude Code)");
     expect(viaLabel("admin-ui")).toBe("from the admin page");
     expect(viaLabel(null)).toBeNull();
@@ -41,7 +41,7 @@ describe("activity sentences", () => {
       "cancelled Alice Martin's grant of 1,200 BSPCE"
     );
     expect(describeChange(entry({ action: "UPDATE", before: base, after: { ...base, termination_date: "2026-12-31" } }), people)).toBe(
-      "set Alice Martin's departure date to 2026-12-31"
+      "set Alice Martin's departure date to Dec 31, 2026"
     );
     expect(describeChange(entry({ action: "UPDATE", before: base, after: { ...base, exercised_shares: 300, lapsed_shares: 100 } }), people)).toBe(
       "recorded 300 exercised and 100 lapsed on Alice Martin's grant of 1,200 BSPCE"
@@ -86,7 +86,7 @@ describe("activity sentences", () => {
       "linked a document to Alice Martin"
     );
     expect(describeChange(entry({ entity: "company_facts", after: { key: "share_price", effective_date: "2026-01-01" } }), people)).toBe(
-      "set the company fact share_price, effective 2026-01-01"
+      "set the company fact share_price, effective Jan 1, 2026"
     );
   });
 

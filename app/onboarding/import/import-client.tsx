@@ -25,9 +25,10 @@ interface SheetPreview {
   rowCount: number;
   guess: ColumnMapping;
 }
+// `staging` is a handle to the uploaded bytes (not a document yet); `fileName` is the name just uploaded.
 type Upload =
-  | { kind: "sheet"; documentId: string; fileName: string; sheets: SheetPreview[] }
-  | { kind: "pdf"; documentId: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null };
+  | { kind: "sheet"; staging: string; fileName: string; sheets: SheetPreview[] }
+  | { kind: "pdf"; staging: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null };
 interface DraftResult {
   batchId: string;
   drafted: { line: number; change_id: string; summary: string }[];
@@ -253,13 +254,14 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
 
   const body = useCallback(
     () => ({
-      documentId: upload.documentId,
+      staging: upload.staging,
+      fileName: upload.fileName,
       sheet: sheetName,
       mapping,
       defaultType: defaultType || null,
       expectedTotal: expected.trim() ? Number(expected.replace(/\s/g, "")) : null,
     }),
-    [upload.documentId, sheetName, mapping, defaultType, expected]
+    [upload.staging, upload.fileName, sheetName, mapping, defaultType, expected]
   );
 
   useEffect(() => {
@@ -403,7 +405,7 @@ function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind
   const draft = async () => {
     setBusy(true);
     try {
-      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", documentId: upload.documentId, rows }));
+      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", staging: upload.staging, fileName: upload.fileName, rows }));
     } catch (e) {
       onError(e instanceof Error ? e.message : "Failed");
     } finally {

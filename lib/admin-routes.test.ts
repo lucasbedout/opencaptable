@@ -184,7 +184,7 @@ describe("drafted changes", () => {
     // The grant as it is now (already terminated); the impact uses the preview's "before" state.
     box.results.allocations = { data: [grantRow({ id: G, user_id: U, termination_date: "2025-07-01" })], error: null };
     const body = await (await changesRoute.GET(new Request("http://x/api/admin/changes?status=history"))).json();
-    expect(body.refs.grants[G]).toBe("Alice Martin: 4,800 BSPCE");
+    expect(body.refs.grants[G]).toBe("Alice Martin · BSPCE · 4,800 shares");
     expect(body.impacts[CHANGE][0]).toMatchObject({ terminationBefore: null, terminationAfter: "2025-07-01", forfeited: 3000, forfeitedBefore: 0 });
   });
 

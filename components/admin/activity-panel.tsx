@@ -4,19 +4,27 @@ import { useCallback, useEffect, useState } from "react";
 import { Bot, FileText, Loader2, User, XCircle } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useBrand } from "@/components/company-brand";
 import {
   actorKind,
   actorLabel,
   describeChange,
   describeDecision,
   mergeActivity,
+  systemChangeCount,
   viaLabel,
   type AuditEntry,
   type ChangeDecision,
 } from "@/lib/activity";
+import { formatDateTime } from "@/lib/date-only";
+import { humanizeIds } from "@/lib/id-labels";
 
 export function ActivityPanel() {
+  const { locale } = useBrand();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
+  // Writes made outside the app (migrations, maintenance): hidden unless asked for.
+  const [showSystem, setShowSystem] = useState(false);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [decisions, setDecisions] = useState<ChangeDecision[]>([]);
   const [people, setPeople] = useState<Record<string, string>>({});
   const [docs, setDocs] = useState<Record<string, string>>({});
@@ -38,6 +46,7 @@ export function ActivityPanel() {
       });
       setPeople((prev) => ({ ...prev, ...d.people }));
       setDocs((prev) => ({ ...prev, ...d.documents }));
+      setNames((prev) => ({ ...prev, ...(d.names ?? {}) }));
       setMore(d.entries.length === 100);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load");
@@ -50,6 +59,10 @@ export function ActivityPanel() {
     load();
   }, [load]);
 
+  // Never a bare id on screen: reasons, summaries and notes get names (or "unknown item #...").
+  const text = (t: string | null | undefined) => (t ? humanizeIds(t, people, docs, names) : "");
+  const systemCount = systemChangeCount(entries);
+
   return (
     <Card>
       <CardHeader>
@@ -61,8 +74,14 @@ export function ActivityPanel() {
       </CardHeader>
       <CardContent>
         {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
+        {(systemCount > 0 || showSystem) && (
+          <label className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" checked={showSystem} onChange={(e) => setShowSystem(e.target.checked)} />
+            Show system changes{systemCount > 0 ? ` (${systemCount} hidden in this list)` : ""}: database maintenance done outside the app
+          </label>
+        )}
         <ul className="divide-y divide-border">
-          {mergeActivity(entries, decisions).map((item) => {
+          {mergeActivity(entries, decisions, { showSystem }).map((item) => {
             if (item.kind === "decision") {
               const d = item.decision;
               return (
@@ -72,11 +91,11 @@ export function ActivityPanel() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-foreground">
-                      <span className="font-medium">{d.decided_by ? actorLabel(d.decided_by) : "An admin"}</span> {describeDecision(d)}
+                      <span className="font-medium">{d.decided_by ? actorLabel(d.decided_by) : "An admin"}</span> {text(describeDecision(d))}
                     </p>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      {new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
-                      {d.decision_note && <span> · {d.status === "rejected" ? "Reason" : "Note"}: {d.decision_note}</span>}
+                      {formatDateTime(item.at, locale)}
+                      {d.decision_note && <span> · {d.status === "rejected" ? "Reason" : "Note"}: {text(d.decision_note)}</span>}
                     </p>
                   </div>
                 </li>
@@ -92,7 +111,7 @@ export function ActivityPanel() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-foreground">
-                    <span className="font-medium">{actorLabel(e.actor)}</span> {describeChange(e, people)}
+                    <span className="font-medium">{actorLabel(e.actor)}</span> {text(describeChange(e, people, locale))}
                     {via && (
                       <span
                         className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${
@@ -109,8 +128,8 @@ export function ActivityPanel() {
                     )}
                   </p>
                   <p className="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2">
-                    <span>{new Date(e.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
-                    {e.reason && <span>· {e.reason}</span>}
+                    <span>{formatDateTime(e.created_at, locale)}</span>
+                    {e.reason && <span>· {text(e.reason)}</span>}
                     {e.document_id ? (
                       <a
                         className="inline-flex items-center gap-1 underline"
@@ -125,7 +144,7 @@ export function ActivityPanel() {
                       e.source_document && (
                         <span className="inline-flex items-center gap-1">
                           <FileText className="h-3 w-3" />
-                          {e.source_document}
+                          {text(e.source_document)}
                         </span>
                       )
                     )}

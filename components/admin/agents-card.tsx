@@ -6,6 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { slugifyTokenName, TOKEN_NAME_HINT, TOKEN_NAME_MAX, tokenNameError } from "@/lib/token-name";
+import { useBrand } from "@/components/company-brand";
+import { formatDateTime } from "@/lib/date-only";
 
 interface AgentRow {
   id: string;
@@ -19,6 +21,7 @@ interface AgentRow {
 
 /** Agent tokens of this company. Owners create, switch mode and revoke; admins see the list. */
 export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boolean }) {
+  const { locale } = useBrand();
   const [agents, setAgents] = useState<AgentRow[]>([]);
   const [name, setName] = useState("");
   const [write, setWrite] = useState(true);
@@ -126,7 +129,7 @@ export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boole
                     </span>
                   </td>
                   <td className="py-2 text-muted-foreground">{a.client_name ?? "-"}</td>
-                  <td className="py-2 text-muted-foreground">{a.last_used_at ? new Date(a.last_used_at).toLocaleString() : "never"}</td>
+                  <td className="py-2 text-muted-foreground">{a.last_used_at ? formatDateTime(a.last_used_at, locale) : "never"}</td>
                   {isOwner && (
                     <td className="py-2 text-right space-x-2 whitespace-nowrap">
                       {!a.revoked_at && (

@@ -3,7 +3,7 @@ import { resolveTerms, vestedSharesAt, parseDateOnly } from "@/lib/calculations"
 import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
 import { defaultCompanyFacts } from "@/lib/default-facts";
 import { guessMapping, normalizeRow, type ImportField, type ImportRow } from "./columns";
-import { STRIKE_REQUIRED, duplicateProblems, grantArgsForRow } from "./validate";
+import { STRIKE_REQUIRED, STRIKE_ZERO, duplicateProblems, grantArgsForRow } from "./validate";
 
 const DOC = { id: "11111111-1111-4111-8111-111111111111", file_name: "captable.csv" };
 const HEADERS = ["Name", "Email", "Shares", "Type", "Grant date", "Strike", "Vesting (months)", "Cliff", "Vesting schedule"];
@@ -154,5 +154,13 @@ describe("duplicateProblems (QA #18)", () => {
   it("flags a row matching an active grant of the company", () => {
     const d = duplicateProblems([r5], [{ email: "Bob@acme.test", equity_type: "SO", shares: 500, grant_date: "2024-01-01" }]);
     expect(d.get(6)).toMatch(/already has an active grant of 500 SO/);
+  });
+});
+
+describe("strike 0 (QA round 2, #19 / #43)", () => {
+  it("a strike of 0 in the file is a problem: import_grant would refuse it", () => {
+    const r = row(2, ["Alice", "alice@acme.test", 1000, "BSPCE", "2025-01-01", 0, "", "", ""]);
+    const { problems } = grantArgsForRow(r, defaultCompanyFacts(), { id: "d", file_name: "f.csv" });
+    expect(problems).toContain(STRIKE_ZERO);
   });
 });

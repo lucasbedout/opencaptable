@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { TenantDb } from "@/lib/tenant-db";
-import { DOCUMENT_BUCKET, sha256Hex, storeDocument } from "@/lib/documents.server";
+import { DOCUMENT_BUCKET, detectMimeType, sha256Hex, storeDocument } from "@/lib/documents.server";
 import type { DbDocument } from "@/lib/database.types";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import { strikeTiersConfigured } from "@/lib/vesting-defaults";
@@ -72,7 +72,59 @@ export async function storeImportFile(imp: Importer, fileName: string, bytes: Ui
 
 export const IMPORT_FOLDER = "import_source" as const;
 
-async function readStoredFile(db: TenantDb, documentId: string): Promise<{ doc: DbDocument; bytes: Uint8Array }> {
+/** The file being imported: the name the admin just uploaded and its bytes. */
+export interface ImportSource {
+  fileName: string;
+  bytes: Uint8Array;
+}
+
+// Staging. The admin upload is kept in Storage under "<company_id>/staging/<sha256>.<ext>" while the
+// admin previews it. It is NOT a document: no documents row, so no holder or admin list ever shows
+// it and no signed URL can be made for it. It becomes a document only when drafts are created.
+// The handle is "<sha256>.<ext>" and is always resolved under the caller's company prefix, so a
+// handle from another company finds nothing (404). Staged objects are never deleted.
+
+const STAGING_RE = /^([0-9a-f]{64})\.(xlsx|csv|pdf)$/;
+
+/** A valid staging handle, or null. */
+export function parseStagingHandle(v: unknown): string | null {
+  return typeof v === "string" && STAGING_RE.test(v) ? v : null;
+}
+
+/** "<sha256>.<ext>" for these bytes. Same bytes, same handle. */
+export function stagingHandle(fileName: string, bytes: Uint8Array): string {
+  const kind = fileKind(fileName);
+  if (!kind) throw new ImportError("Upload an .xlsx, .csv or .pdf file.");
+  return `${sha256Hex(bytes)}.${fileName.toLowerCase().split(".").pop()}`;
+}
+
+/** Keep the upload in this company's staging area (no documents row). Returns the handle. */
+export async function stageImportFile(db: TenantDb, fileName: string, bytes: Uint8Array): Promise<string> {
+  const handle = stagingHandle(fileName, bytes);
+  const { error } = await db.storage.upload(DOCUMENT_BUCKET, db.storage.path(`staging/${handle}`), bytes, {
+    contentType: detectMimeType(fileName, bytes),
+    upsert: true,
+  });
+  if (error) {
+    console.error("[import] staging upload failed:", error.message);
+    throw new ImportError("Could not keep the file for the preview. Try again.", 502);
+  }
+  return handle;
+}
+
+/** The staged bytes for a handle, in THIS company only. Missing (or another company's) -> 404. */
+export async function readStagedFile(db: TenantDb, handle: string): Promise<Uint8Array> {
+  const valid = parseStagingHandle(handle);
+  if (!valid) throw new ImportError("File not found.", 404);
+  const { data: blob, error } = await db.storage.download(DOCUMENT_BUCKET, db.storage.path(`staging/${valid}`));
+  if (error || !blob) throw new ImportError("File not found.", 404);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (`${sha256Hex(bytes)}.${valid.split(".")[1]}` !== valid) throw new ImportError("File not found.", 404);
+  return bytes;
+}
+
+/** Bytes of an import file already registered as a document (agent imports, older sessions). */
+export async function readStoredFile(db: TenantDb, documentId: string): Promise<{ doc: DbDocument; bytes: Uint8Array }> {
   const { data: doc } = await db.from("documents").select("*").eq("id", documentId).maybeSingle();
   if (!doc) throw new ImportError("File not found.", 404);
   const { data: blob, error } = await db.storage.download(DOCUMENT_BUCKET, doc.storage_path);
@@ -90,9 +142,8 @@ export interface SheetPreview {
 
 const show = (v: unknown) => (v instanceof Date ? v.toISOString().slice(0, 10) : v === null || v === undefined ? "" : String(v)).slice(0, 120);
 
-export async function previewSheets(db: TenantDb, documentId: string): Promise<SheetPreview[]> {
-  const { doc, bytes } = await readStoredFile(db, documentId);
-  const sheets = await parseSpreadsheet(doc.file_name, bytes);
+export async function previewSheets(src: ImportSource): Promise<SheetPreview[]> {
+  const sheets = await parseSpreadsheet(src.fileName, src.bytes);
   if (sheets.length === 0) throw new ImportError("No table found in this file.");
   return sheets.map((s) => ({
     name: s.name,
@@ -122,11 +173,10 @@ export function mappingFromInput(sheet: ParsedSheet, input: Partial<Record<Impor
 
 export async function sheetRows(
   db: TenantDb,
-  documentId: string,
+  src: ImportSource,
   opts: { sheet?: string | null; mapping?: Partial<Record<ImportField, string | number>> | null; defaultType?: "BSPCE" | "BSA" | "SO" | null; expectedTotal?: number | null }
 ) {
-  const { doc, bytes } = await readStoredFile(db, documentId);
-  const sheets = await parseSpreadsheet(doc.file_name, bytes);
+  const sheets = await parseSpreadsheet(src.fileName, src.bytes);
   const sheet = (opts.sheet ? sheets.find((s) => s.name === opts.sheet) : sheets[0]) ?? null;
   if (!sheet) throw new ImportError(opts.sheet ? `Sheet "${opts.sheet}" not found.` : "No table found in this file.");
   const mapping = mappingFromInput(sheet, opts.mapping);
@@ -134,7 +184,7 @@ export async function sheetRows(
   if (parsed.rowCount > MAX_IMPORT_ROWS)
     throw new ImportError(`This file has ${parsed.rowCount} rows, the limit is ${MAX_IMPORT_ROWS} per import: split the file.`);
   const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null);
-  return { doc, sheet: sheet.name, mapping, ...checked };
+  return { sheet: sheet.name, mapping, ...checked };
 }
 
 /** Active grants of this company with their holder's email (tenant-scoped, paged past the 1000-row cap). */
@@ -195,9 +245,8 @@ export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: 
 }
 
 /** PDF -> local text -> LLM -> normalized rows. Free usage is reserved before the model is called. */
-export async function pdfRows(db: TenantDb, documentId: string) {
-  const { doc, bytes } = await readStoredFile(db, documentId);
-  const { text, pages } = await pdfText(bytes);
+export async function pdfRows(db: TenantDb, src: ImportSource) {
+  const { text, pages } = await pdfText(src.bytes);
   if (pages > FREE_LIMITS.maxPagesPerDocument) throw new ImportError(`This PDF has ${pages} pages; the limit is ${FREE_LIMITS.maxPagesPerDocument} per document.`);
   if (text.replace(/\s/g, "").length < 40) throw new ImportError("No text found in this PDF (a scan?). Upload a text PDF or use a spreadsheet.");
   const resolved = await resolveModel(db).catch(() => {
@@ -236,7 +285,7 @@ export async function pdfRows(db: TenantDb, documentId: string) {
     }, { equityType: null })
   );
   const checked = await checkRows(db, rows, null, null);
-  return { doc, pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
+  return { pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
 }
 
 /** Rows typed or corrected by an admin in the review screen: re-validated here, never trusted. */
