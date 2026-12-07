@@ -251,6 +251,8 @@ export interface CapTable {
   classes: ClassTotal[];
   pools: PoolStatus[];
   issued_shares: number;
+  /** Share capital: issued shares x their nominal value on the date (classes without one are left out). */
+  share_capital: number;
   /** issued + outstanding rights at their ratio + rights still available in pools at their ratio. */
   fully_diluted: number;
   /** Rights whose share count is only known at conversion (e.g. BSA AIR): not in fully_diluted. */
@@ -292,6 +294,9 @@ export function capTable(data: LedgerData, cut: Cut): CapTable {
     });
   const pools = poolStatus(data, cut);
   const issued_shares = classes.filter((c) => c.category === "share").reduce((s, c) => s + c.quantity, 0);
+  // Rounded to 1e-6 (numeric(20,6) in the database): no binary-float residue in a report.
+  const share_capital =
+    Math.round(classes.filter((c) => c.category === "share" && c.nominal_value !== null).reduce((s, c) => s + c.quantity * c.nominal_value!, 0) * 1e6) / 1e6;
   const undetermined: CapTable["undetermined"] = [];
   let dilutive = 0;
   for (const c of classes.filter((x) => x.category === "right" && x.quantity !== 0)) {
@@ -313,6 +318,7 @@ export function capTable(data: LedgerData, cut: Cut): CapTable {
     classes,
     pools,
     issued_shares,
+    share_capital,
     fully_diluted: issued_shares + dilutive,
     undetermined,
   };

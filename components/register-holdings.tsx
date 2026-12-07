@@ -2,7 +2,8 @@
 
 // The holder's own lines in the shareholder register (when the company keeps one and an account is
 // linked to this login). Read through /api/register/me with the holder's own session: RLS returns
-// their own account and lines only. Renders nothing when there is no linked account.
+// their own account and lines only, and a statement to download
+// (/api/register/me/statement, same rule). Renders nothing when there is no linked account.
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -62,6 +63,16 @@ export function RegisterHoldings() {
             </ul>
           </details>
         )}
+        <p className="text-muted-foreground">
+          Statement on {me.date}:{" "}
+          {me.accounts.map((a) => (
+            <span key={a.id} className="mr-3">
+              {me.accounts.length > 1 ? `account ${a.account_number} ` : ""}
+              <a className="text-primary underline" href={`/api/register/me/statement?format=pdf&date=${me.date}&account=${a.id}`}>PDF</a>{" "}
+              <a className="text-primary underline" href={`/api/register/me/statement?format=xlsx&date=${me.date}&account=${a.id}`}>Excel</a>
+            </span>
+          ))}
+        </p>
       </CardContent>
     </Card>
   );

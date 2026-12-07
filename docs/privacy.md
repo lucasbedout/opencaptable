@@ -17,6 +17,9 @@ unless they administer that company. Nothing confidential is reachable without a
 | Other shareholder accounts (names, addresses, birth dates of holders and entities) | no | yes | no | no | no |
 | Own register movements (operations they are party to, their own side only) | yes | yes | no | no | no |
 | Other holders' register movements | no | yes | no | no | no |
+| Own account statement (register, Excel/PDF) | yes, own account only, without descriptions or source references | any account | no | no | no |
+| Register reports (cap table, registre des mouvements with holders' identities) | no | yes | no | no | no |
+| Register evidence links (signers, signature references) and valuations | no | yes | no | no | no |
 | Register import staging (encrypted file copies, staged rows with holders' details) | no | yes | no | no | no |
 | Security classes and pools (register) | yes | yes | no | no | no |
 | Drafted changes (approval inbox, imports) | no | yes | read their status | no | no |

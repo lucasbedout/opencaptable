@@ -40,6 +40,9 @@ Importing the same history again from a new export adds nothing: accounts, class
 authorizations and operations are matched by source id (`equify:holder:<id>`,
 `equify:op:<id>`, and so on). Rows without an id get one derived from their content.
 
+After publishing (and after any restore), **Verify document hashes** under Evidence re-hashes the
+kept originals and every other document the register relies on.
+
 No AI is used anywhere in this path, and no cell is logged.
 
 ## Layout: assumed, not verified

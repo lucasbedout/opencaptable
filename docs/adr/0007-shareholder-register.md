@@ -71,7 +71,32 @@ A register, separate from the grant tables and added in steps:
    not at all. Source ids make a second import of the same history a no-op; the same file is
    refused while its batch is live; staging expires separately from the kept original. The
    recognized headers are assumptions until checked against a real export.
-4. **Reports, evidence and recovery**: later steps, described in their own sections.
+4. **Reports and evidence** (`20261208100300_register_evidence.sql`, `lib/register/reports.ts`):
+   - Three reports, each in Excel and PDF, built from the same `capTable()` figures as the
+     screens: the dated cap table, an account statement, and the chronological *registre des
+     mouvements de titres*. The register has one row per line, with:
+     - operation number, effective and posting dates, and nature;
+     - the holder's identity (birth and domicile, or legal form, registration and seat);
+     - direction and quantity;
+     - class and characteristics, and the nominal value on that date;
+     - parity and rounding, unit price, correction links, the documents with their SHA-256, and
+       the approver.
+   - These are the entries articles R228-8 and R228-9 of the Code de commerce list for the
+     register. Whether the export is enough for a given company is for its counsel to confirm.
+   - `register_evidence` links a stored document to an operation, account, class, pool
+     authorization or valuation. Each link has a role (signed original, signature evidence,
+     minutes, supporting), the signature date, signers, method and reference.
+   - On link, the server hashes the stored bytes again; they must equal the document's recorded
+     SHA-256, which the link keeps.
+   - A trigger refuses a record or document of another company, and any change to a link except
+     its removal.
+   - `verifyEvidence()` re-hashes every document the register relies on: evidence, operation
+     documents, kept import originals. Run it after an import or a restore.
+   - `register_valuations` holds dated prices per class. It is append-only: a correction replaces
+     a row, once.
+   - Holders download their own statement through their own session (RLS). It leaves out
+     descriptions and source references, which can name a counterparty.
+5. **Privacy and recovery**: a later step, described in its own section.
 
 Kinds come from the explicit alias table in `lib/instruments.ts`, the same one the grant importer
 uses, so a label never becomes a different instrument by substring.

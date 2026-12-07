@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { INSTRUMENT_KINDS, INSTRUMENT_LABELS, type InstrumentKind } from "@/lib/instruments";
 import type { CapTable } from "@/lib/register/ledger";
 import { RegisterImport } from "./register-import";
+import { RegisterReports } from "./register-reports";
 
 type Account = { id: string; account_number: number; display_name: string; kind: "individual" | "legal_entity"; email: string | null; user_id: string | null; archived_at: string | null };
 type SecClass = { id: string; code: string; name: string; kind: InstrumentKind; category: "share" | "right"; underlying_class_id: string | null; exercise_ratio_numerator: number | null; exercise_ratio_denominator: number | null; created_on: string; retired_on: string | null };
@@ -187,6 +188,8 @@ export function RegisterPanel() {
           </table>
         </CardContent>
       </Card>
+
+      <RegisterReports accounts={accounts} classes={classes} ops={ops} />
 
       <SetupCards accounts={accounts} classes={classes} pools={pools} act={act} />
 
