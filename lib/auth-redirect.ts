@@ -84,3 +84,20 @@ export function onboardingStepLabel(step: keyof typeof ONBOARDING_STEPS): string
   const titles = { company: "your company", authenticator: "authenticator", import: "import" } as const;
   return `Step ${ONBOARDING_STEPS[step]} of ${ONBOARDING_TOTAL}: ${titles[step]}`;
 }
+
+/** Pages an owner / admin reaches without the authenticator step-up (no loop, no blocked exit). */
+function stepUpExempt(path: string): boolean {
+  const p = path.split(/[?#]/)[0];
+  return p === "/mfa" || p.startsWith("/mfa/") || p === "/logout" || p === "/onboarding" || p.startsWith("/onboarding/") || p === "/login" || p.startsWith("/auth/") || p.startsWith("/api/");
+}
+
+/**
+ * Where to send a page request first, or null. An owner / admin of a company that requires MFA
+ * (`mfaRequired`: admin role, aal1 session) who already ENROLLED an authenticator verifies the code
+ * before any page. Not enrolled yet: no redirect (the dashboard shows "Set up authenticator" and
+ * /admin forces it). Holders never have mfaRequired.
+ */
+export function mfaStepUpRedirect(path: string, s: { mfaRequired: boolean; enrolled: boolean }): string | null {
+  if (!s.mfaRequired || !s.enrolled || stepUpExempt(path)) return null;
+  return `/mfa?next=${encodeURIComponent(safeNext(path))}`;
+}

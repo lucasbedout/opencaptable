@@ -5,7 +5,7 @@
 // and the legacy fallback used while the migration has not been applied.
 // The server loader lives in lib/company-facts.server.ts. The legacy fallback values live in
 // lib/legacy-facts.server.ts (server-only) so no company figure ships in public JavaScript.
-
+import { formatYearMonth } from "./date-only";
 
 export interface VestingTerms {
   cliffMonths: number;
@@ -99,15 +99,10 @@ export const isPartialDate = (v: unknown): v is string =>
   // Full dates must exist on the calendar (Date.parse accepts 2025-02-30).
   (v.length < 10 || (isIsoDate(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v));
 
-const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /** Show a round date only as precisely as it is known: "August 2023", "2023", "Date unknown". */
-export function formatRoundDate(date: string | null, style: "long" | "short" = "long"): string {
-  if (!date) return style === "short" ? "n/a" : "Date unknown";
-  const [y, m] = date.split("-");
-  if (!m) return y;
-  const month = MONTH_NAMES[Number(m) - 1];
-  return `${style === "short" ? month.slice(0, 3) : month} ${y}`;
+export function formatRoundDate(date: string | null, style: "long" | "short" = "long", locale?: string | null): string {
+  return formatYearMonth(date, locale, style);
 }
 
 export function validateVestingTerms(v: unknown): string | null {

@@ -9,8 +9,8 @@ import { ConfirmDialog } from "@/components/admin/confirm-dialog";
 import type { DbPendingChange } from "@/lib/database.types";
 import type { TerminationImpact } from "@/lib/allocations";
 import { actorLabel, viaLabel } from "@/lib/activity";
-import { EMPTY_REFS, formatChange, type ChangeRefs, type FormattedChange, type ValueFormat } from "@/lib/change-format";
-import { formatDateOnly } from "@/lib/date-only";
+import { EMPTY_REFS, formatChange, humanizeChange, humanizeText, type ChangeRefs, type FormattedChange, type ValueFormat } from "@/lib/change-format";
+import { formatDateOnly, formatDateTime } from "@/lib/date-only";
 
 interface Preview {
   summary?: string;
@@ -29,9 +29,6 @@ const STATUS_STYLE: Record<string, string> = {
   failed: "bg-destructive/10 text-destructive",
 };
 
-function when(iso: string | null) {
-  return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
-}
 
 function Diff({ formatted, fmt }: { formatted: FormattedChange; fmt: ValueFormat }) {
   if (!formatted.rows.length && !formatted.tiers) return null;
@@ -117,6 +114,7 @@ export function ChangesPanel({ onCountChange, onApplied }: { onCountChange: (n: 
     }),
     [brand.locale, brand.currency]
   );
+  const when = (iso: string | null) => (iso ? formatDateTime(iso, brand.locale) : "");
   const [view, setView] = useState<"pending" | "history">("pending");
   const [changes, setChanges] = useState<Change[]>([]);
   const [refs, setRefs] = useState<ChangeRefs>(EMPTY_REFS);
@@ -142,9 +140,11 @@ export function ChangesPanel({ onCountChange, onApplied }: { onCountChange: (n: 
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "Failed to load");
       if (mine !== requestId.current) return;
-      const list = (d.changes ?? []) as Change[];
+      const nextRefs: ChangeRefs = { ...EMPTY_REFS, ...(d.refs ?? {}) };
+      // Never a bare id on screen: summaries, reasons and notes get names.
+      const list = ((d.changes ?? []) as Change[]).map((c) => humanizeChange(c, nextRefs));
       setChanges(list);
-      setRefs({ ...EMPTY_REFS, ...(d.refs ?? {}) });
+      setRefs(nextRefs);
       setImpacts(d.impacts ?? {});
       setSelected((prev) => new Set([...prev].filter((id) => list.some((c) => c.id === id && c.status === "pending"))));
       if (view === "pending") onCountChange(list.length);
@@ -186,15 +186,15 @@ export function ChangesPanel({ onCountChange, onApplied }: { onCountChange: (n: 
     const out: BulkResult[] = [];
     let anyApplied = false;
     for (const [i, id] of ids.entries()) {
-      const summary = byId.get(id)?.summary ?? id;
+      const summary = byId.get(id)?.summary ?? "This change";
       setProgress(ids.length > 1 ? `Applying ${i + 1} of ${ids.length}...` : "Applying...");
       try {
         const d = await post({ id, action: "apply" });
         const ok = d.change?.status === "applied";
         anyApplied ||= ok;
-        out.push({ id, summary, ok, message: ok ? null : d.change?.decision_note ?? "The change failed" });
+        out.push({ id, summary, ok, message: ok ? null : humanizeText(d.change?.decision_note ?? "The change failed", refs) });
       } catch (e) {
-        out.push({ id, summary, ok: false, message: e instanceof Error ? e.message : "Failed" });
+        out.push({ id, summary, ok: false, message: humanizeText(e instanceof Error ? e.message : "Failed", refs) });
       }
     }
     setProgress(null);

@@ -3,11 +3,12 @@
 //   GET                         -> active grants with holder name/email and position today (vested,
 //                                  exercised, remaining), plus pool usage computed from the grants
 //   POST  { userId, grantDate, shares, equityType, strikePrice?, status?, grantReference? }
+//                               strikePrice: > 0; empty = the strike tier of grantDate, 400 without tiers
 //   PATCH { id, status }
 //   DELETE ?id=                 -> cancel (never hard-deleted)
 import { NextResponse } from "next/server";
 import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
-import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
+import { resolveManualStrike } from "@/lib/vesting-defaults";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
@@ -88,6 +89,9 @@ export async function POST(request: Request) {
   if (!member) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
   const facts = await getCompanyFacts(auth.ctx.companyId);
+  // Strike: the admin's value, else the company's tier for the grant date. Never 0.
+  const strike = resolveManualStrike(strikePrice, grantDate, facts);
+  if ("error" in strike) return NextResponse.json({ error: strike.error }, { status: 400 });
   const { data, error } = await db
     .from("allocations")
     .insert({
@@ -95,11 +99,7 @@ export async function POST(request: Request) {
       grant_date: grantDate,
       shares: sharesNum,
       equity_type: equityType,
-      // Strike is derived from the grant date unless the admin explicitly overrides it.
-      strike_price:
-        typeof strikePrice === "number" && Number.isFinite(strikePrice)
-          ? strikePrice
-          : getStrikePrice(parseDateOnly(grantDate), facts.strikeTiers).price,
+      strike_price: strike.strike,
       vesting_start_date: grantDate,
       status: (status as "signed" | "promised" | undefined) ?? "signed",
       grant_reference: typeof grantReference === "string" ? grantReference : null,

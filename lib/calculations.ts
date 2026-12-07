@@ -476,17 +476,24 @@ export function calculateCombinedVestingScheduleData(
 // Formatting
 // ---------------------------------------------------------------------------
 
-const MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-
-/** Format a calendar date in UTC so it never shifts a day for viewers west of UTC. */
-export function formatDateUTC(d: Date, style: "long" | "monthYear" | "shortMonthYear" = "long"): string {
-  const month = MONTHS[d.getUTCMonth()];
-  if (style === "monthYear") return `${month} ${d.getUTCFullYear()}`;
-  if (style === "shortMonthYear") return `${month.slice(0, 3)} ${d.getUTCFullYear()}`;
-  return `${month} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+/**
+ * Format a calendar date in UTC so it never shifts a day for viewers west of UTC. Pass the app
+ * locale (useBrand().locale) so the whole app prints dates the same way (see lib/date-only.ts).
+ */
+export function formatDateUTC(d: Date, style: "long" | "monthYear" | "shortMonthYear" = "long", locale: string = "en-US"): string {
+  const opts: Intl.DateTimeFormatOptions =
+    style === "monthYear"
+      ? { year: "numeric", month: "long" }
+      : style === "shortMonthYear"
+        ? { year: "numeric", month: "short" }
+        : { year: "numeric", month: "long", day: "numeric" };
+  let loc = locale;
+  try {
+    if (!Intl.DateTimeFormat.supportedLocalesOf([locale]).length) loc = "en-US";
+  } catch {
+    loc = "en-US";
+  }
+  return new Intl.DateTimeFormat(loc, { ...opts, timeZone: "UTC" }).format(d);
 }
 
 export function formatCurrency(value: number, currency = "€"): string {

@@ -400,3 +400,58 @@ describe("coordinator follow-ups: strike tier warning, vesting length change", (
     expect(p.warnings ?? []).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+describe("QA round 2: strike 0 is a missing strike (#19 / #43)", () => {
+  const holderResponse = (c: Call): Result =>
+    c.table === "company_members"
+      ? { data: { user_id: "00000000-0000-4000-8000-000000000012", id: "m1", email: "casey@acme.test", full_name: "Casey" }, error: null }
+      : c.table === "allocations"
+        ? { data: [], error: null }
+        : { data: null, error: null };
+
+  it("create_grant refuses strike_price 0 without tiers", async () => {
+    state.respond = holderResponse;
+    await expect(
+      previewTool(
+        "create_grant",
+        { email: "casey@acme.test", shares: 100, equity_type: "BSPCE", grant_date: "2025-01-01", strike_price: 0, source_document: "letter", reason: "QA" },
+        { agent: agent() }
+      )
+    ).rejects.toThrow(/Strike price required/);
+    expect(inserts("pending_changes")).toHaveLength(0);
+  });
+
+  it("update_grant refuses a strike_price of 0", async () => {
+    state.respond = (c) => (c.table === "allocations" ? { data: grant(), error: null } : { data: null, error: null });
+    await expect(
+      previewTool("update_grant", { grant_id: GRANT_ID, changes: { strike_price: 0 }, source_document: "letter v2", reason: "QA" }, { agent: agent() })
+    ).rejects.toThrow(/Strike price required/);
+  });
+
+  it("get_cap_table names the missing company facts instead of 'neutral defaults' (#40)", async () => {
+    state.respond = (c) => (c.table === "allocations" || c.table === "company_members" ? { data: [], error: null } : { data: null, error: null });
+    const out = (await runTool("get_cap_table", {}, { agent: agent() })) as { warnings: string[] };
+    const w = out.warnings.join("\n");
+    expect(w).not.toMatch(/neutral/i);
+    expect(w).toMatch(/Not recorded yet: share_price, fmv_per_share, valuation, fully_diluted_shares/);
+    expect(w).toMatch(/set_company_fact/);
+  });
+
+  it("link_document summary names the grant, never its id (#30)", async () => {
+    state.respond = (c) => {
+      if (c.table === "documents") return { data: { id: "00000000-0000-4000-8000-0000000000d1", title: "Grant letter", file_name: "g.pdf", superseded_at: null }, error: null };
+      if (c.table === "allocations") return { data: grant(), error: null };
+      if (c.table === "company_members") return { data: { full_name: "Casey", email: "casey@acme.test" }, error: null };
+      return { data: null, error: null, count: 0 };
+    };
+    const p = await previewTool(
+      "link_document",
+      { document_id: "00000000-0000-4000-8000-0000000000d1", grant_id: GRANT_ID, reason: "QA" },
+      { agent: agent() }
+    ).catch((e) => e);
+    const summary = String((p as { summary?: string }).summary ?? (p as Error).message);
+    expect(summary).toMatch(/^Link "Grant letter" to grant Casey · BSPCE · 10,000 shares/);
+    expect(summary).not.toContain(GRANT_ID);
+  });
+});

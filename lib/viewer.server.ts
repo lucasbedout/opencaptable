@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import type { Viewer } from "@/components/auth/user-menu";
 import { createClient } from "@/lib/supabase/server";
 import { getCompanyContext, getSessionUser, isHostedMode, type CompanyContext } from "@/lib/tenant";
+import { mfaStepUpRedirect } from "@/lib/auth-redirect";
 
 export function viewerFor(ctx: CompanyContext, extra: { mfaEnrolled?: boolean } = {}): Viewer {
   return {
@@ -49,10 +50,21 @@ export async function companyGrantCount(ctx: CompanyContext): Promise<number | n
   }
 }
 
-/** For pages: the company context, or a redirect (login, or onboarding when hosted and companyless). */
+/**
+ * For pages: the company context, or a redirect (login, or onboarding when hosted and companyless).
+ * An owner / admin of a company that requires MFA, with an enrolled authenticator but an aal1
+ * session, verifies the code first (/mfa?next=<path>), whatever the page. Not enrolled yet: no
+ * redirect here (the dashboard offers the setup, /admin forces it).
+ */
 export async function pageContext(path: string): Promise<CompanyContext> {
   const ctx = await getCompanyContext();
-  if (ctx) return ctx;
+  if (ctx) {
+    if (ctx.mfaRequired) {
+      const to = mfaStepUpRedirect(path, { mfaRequired: true, enrolled: await hasVerifiedTotp() });
+      if (to) redirect(to);
+    }
+    return ctx;
+  }
   const session = await getSessionUser();
   if (!session) redirect(`/login?next=${encodeURIComponent(path)}`);
   redirect(isHostedMode() ? "/onboarding" : "/login?error=" + encodeURIComponent("You are not a member of this company."));

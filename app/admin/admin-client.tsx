@@ -35,6 +35,7 @@ import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
 import { formatDateOnly, todayLocalDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
+import { STRIKE_PRICE_REQUIRED, strikeTiersConfigured, tierStrikeFor } from "@/lib/vesting-defaults";
 
 interface AdminClientProps {
   user: User;
@@ -94,13 +95,16 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
     grantDate: "",
     shares: "",
     equityType: "BSA" as "BSPCE" | "BSA" | "SO",
-    // Empty = the server derives the strike from the grant date and the strike tiers in
-    // company_facts. Never a hard-coded default.
+    // Prefilled from the company's strike tier for the grant date (company_facts). Never a
+    // hard-coded default, never 0.
     strikePrice: "",
     status: "signed" as "signed" | "promised",
     grantReference: "",
   });
   const [deletingAllocationId, setDeletingAllocationId] = useState<string | null>(null);
+  // True once the admin typed a strike: a later grant date change no longer overwrites it.
+  const [strikeEdited, setStrikeEdited] = useState(false);
+  const hasStrikeTiers = strikeTiersConfigured(facts);
 
   // Add member form state
   const [showAddMemberForm, setShowAddMemberForm] = useState(false);
@@ -112,7 +116,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
     email: "",
     shares: "",
     vestingStartDate: todayLocalDateOnly(),
+    strikePrice: tierStrikeFor(todayLocalDateOnly(), facts)?.toString() ?? "",
   });
+  const [memberStrikeEdited, setMemberStrikeEdited] = useState(false);
   const [deletingMemberId, setDeletingMemberId] = useState<string | null>(null);
   const [togglingStatusId, setTogglingStatusId] = useState<string | null>(null);
 
@@ -162,6 +168,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           email: newMember.email,
           shares: parseInt(newMember.shares, 10),
           vestingStartDate: newMember.vestingStartDate,
+          strikePrice: newMember.strikePrice.trim() === "" ? undefined : parseFloat(newMember.strikePrice),
         }),
       });
 
@@ -176,7 +183,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           email: "",
           shares: "",
           vestingStartDate: todayLocalDateOnly(),
+          strikePrice: tierStrikeFor(todayLocalDateOnly(), facts)?.toString() ?? "",
         });
+        setMemberStrikeEdited(false);
         setShowAddMemberForm(false);
         fetchMembers();
         fetchAllocations();
@@ -248,6 +257,11 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   const handleAddAllocation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAllocation.userId || !newAllocation.grantDate || !newAllocation.shares) return;
+    const strikeValue = parseFloat(newAllocation.strikePrice);
+    if (!(strikeValue > 0) && tierStrikeFor(newAllocation.grantDate, facts) === null) {
+      alert(STRIKE_PRICE_REQUIRED);
+      return;
+    }
 
     setAddingAllocation(true);
     try {
@@ -259,7 +273,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           grantDate: newAllocation.grantDate,
           shares: parseInt(newAllocation.shares, 10),
           equityType: newAllocation.equityType,
-          strikePrice: newAllocation.strikePrice.trim() === "" ? undefined : parseFloat(newAllocation.strikePrice),
+          strikePrice: newAllocation.strikePrice.trim() === "" ? undefined : strikeValue,
           status: newAllocation.status,
           grantReference: newAllocation.grantReference || null,
         }),
@@ -275,6 +289,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           status: "signed",
           grantReference: "",
         });
+        setStrikeEdited(false);
         setShowAddForm(false);
         fetchAllocations();
       } else {
@@ -572,18 +587,44 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                         <input
                           type="date"
                           value={newMember.vestingStartDate}
-                          onChange={(e) =>
-                            setNewMember({ ...newMember, vestingStartDate: e.target.value })
-                          }
+                          onChange={(e) => {
+                            const vestingStartDate = e.target.value;
+                            const tier = tierStrikeFor(vestingStartDate, facts);
+                            setNewMember({
+                              ...newMember,
+                              vestingStartDate,
+                              strikePrice: memberStrikeEdited || tier === null ? newMember.strikePrice : String(tier),
+                            });
+                          }}
                           className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                           required
+                        />
+                      </div>
+
+                      {/* Strike Price */}
+                      <div>
+                        <label className="text-xs font-medium text-muted-foreground">
+                          Strike Price{hasStrikeTiers ? "" : " *"}
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.000001"
+                          placeholder={hasStrikeTiers ? "From the strike tier of the date" : "Required: no strike tiers recorded"}
+                          value={newMember.strikePrice}
+                          onChange={(e) => {
+                            setMemberStrikeEdited(e.target.value.trim() !== "");
+                            setNewMember({ ...newMember, strikePrice: e.target.value });
+                          }}
+                          className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          required={!hasStrikeTiers}
                         />
                       </div>
                     </div>
 
                     {/* Defaults info */}
                     <div className="mt-3 p-2 rounded bg-muted/50 text-xs text-muted-foreground">
-                      Defaults: BSA type, strike derived from the grant date, status signed. The member can log in via magic link at {brand.appUrl.replace(/^https?:\/\//, "")}.
+                      Defaults: BSA type, status signed. The strike comes from the company&apos;s strike tier for the date unless you enter one. The member can log in via magic link at {brand.appUrl.replace(/^https?:\/\//, "")}.
                     </div>
 
                     {/* Submit */}
@@ -789,9 +830,16 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                         <input
                           type="date"
                           value={newAllocation.grantDate}
-                          onChange={(e) =>
-                            setNewAllocation({ ...newAllocation, grantDate: e.target.value })
-                          }
+                          onChange={(e) => {
+                            const grantDate = e.target.value;
+                            const tier = tierStrikeFor(grantDate, facts);
+                            setNewAllocation({
+                              ...newAllocation,
+                              grantDate,
+                              // Follow the tier of the new date unless the admin typed a strike.
+                              strikePrice: strikeEdited || tier === null ? newAllocation.strikePrice : String(tier),
+                            });
+                          }}
                           className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                           required
                         />
@@ -839,17 +887,20 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                       {/* Strike Price */}
                       <div>
                         <label className="text-xs font-medium text-muted-foreground">
-                          Strike Price (EUR)
+                          Strike Price{hasStrikeTiers ? "" : " *"}
                         </label>
                         <input
                           type="number"
-                          step="0.01"
-                          placeholder="Auto from grant date"
+                          step="any"
+                          min="0.000001"
+                          placeholder={hasStrikeTiers ? "From the strike tier of the grant date" : "Required: no strike tiers recorded"}
                           value={newAllocation.strikePrice}
-                          onChange={(e) =>
-                            setNewAllocation({ ...newAllocation, strikePrice: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setStrikeEdited(e.target.value.trim() !== "");
+                            setNewAllocation({ ...newAllocation, strikePrice: e.target.value });
+                          }}
                           className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          required={!hasStrikeTiers}
                         />
                       </div>
 

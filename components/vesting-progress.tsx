@@ -24,6 +24,7 @@ import {
 } from "@/lib/calculations";
 import { useCompanyFacts } from "@/components/company-facts-provider";
 import { getChartColors, chartConfig } from "@/lib/chart-config";
+import { useBrand } from "@/components/company-brand";
 
 interface VestingProgressProps {
   /** Every active grant; each vests from its own start date with its own terms. */
@@ -34,6 +35,7 @@ interface VestingProgressProps {
 
 export function VestingProgress({ allocations, monthsEmployed }: VestingProgressProps) {
   const facts = useCompanyFacts();
+  const { locale } = useBrand();
   const VESTING_SCHEDULE = facts.defaultVesting;
   const { resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
@@ -45,7 +47,8 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
   const colors = getChartColors(resolvedTheme === "dark");
   const scheduleData = calculateCombinedVestingScheduleData(allocations, facts);
 
-  const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: Array<{ payload: typeof scheduleData[0] }> }) => {
+  // A render function, not a component defined during render (it reads the app locale).
+  const renderTooltip = ({ active, payload }: { active?: boolean; payload?: ReadonlyArray<{ payload: typeof scheduleData[0] }> }) => {
     if (active && payload && payload.length) {
       const data = payload[0].payload;
       return (
@@ -54,7 +57,7 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
             Month {data.month} (Year {data.year})
           </p>
           <p className="text-xs text-muted-foreground">
-            {formatDateUTC(data.date, "monthYear")}
+            {formatDateUTC(data.date, "monthYear", locale)}
           </p>
           <div className="mt-2 space-y-1">
             <p className="text-xs">
@@ -151,7 +154,7 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
                   width={40}
                   domain={[0, 100]}
                 />
-                <Tooltip content={<CustomTooltip />} />
+                <Tooltip content={(p) => renderTooltip(p as unknown as Parameters<typeof renderTooltip>[0])} />
                 <ReferenceLine
                   x={monthsEmployed}
                   stroke={colors.primary}

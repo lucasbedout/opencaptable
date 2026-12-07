@@ -19,6 +19,7 @@ import { useCompanyFacts } from "@/components/company-facts-provider";
 import { formatCurrency } from "@/lib/calculations";
 import { formatRoundDate } from "@/lib/company-facts";
 import { getChartColors, chartConfig } from "@/lib/chart-config";
+import { useBrand } from "@/components/company-brand";
 
 interface CompanyTimelineProps {
   totalShares: number;
@@ -26,6 +27,7 @@ interface CompanyTimelineProps {
 
 export function CompanyTimeline({ totalShares }: CompanyTimelineProps) {
   const facts = useCompanyFacts();
+  const { locale } = useBrand();
   const FUNDING_ROUNDS = facts.fundingRounds;
   const { resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
@@ -38,7 +40,7 @@ export function CompanyTimeline({ totalShares }: CompanyTimelineProps) {
 
   const chartData = FUNDING_ROUNDS.map((round) => ({
     name: round.name,
-    date: formatRoundDate(round.date, "short"),
+    date: formatRoundDate(round.date, "short", locale),
     sharePrice: round.sharePrice,
     valuation: round.valuation / 1_000_000,
     yourValue: totalShares * round.sharePrice,
@@ -201,7 +203,7 @@ export function CompanyTimeline({ totalShares }: CompanyTimelineProps) {
                         {round.name}
                       </h4>
                       <p className="text-xs text-muted-foreground">
-                        {formatRoundDate(round.date)}
+                        {formatRoundDate(round.date, "long", locale)}
                       </p>
                     </div>
                     <div className="text-right">
