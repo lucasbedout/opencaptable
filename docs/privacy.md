@@ -60,6 +60,79 @@ role they have there. A company never sees what another company records about a 
    is sent to the model: the company's own provider (its key, encrypted at rest) or our default
    through Vercel AI Gateway. Every extracted value is a draft an admin checks and applies.
 
+## Personal data in the register
+
+The shareholder register (ADR-0007) holds personal data about people who often have no login:
+- names, birth dates and places, nationality, addresses;
+- for legal entities, their representatives;
+- signers and signature references on evidence;
+- signed documents.
+
+This section sets out how it is protected and what an operator must decide. It does not decide
+the legal questions: the operator, with counsel or their DPO, does.
+
+### Encryption
+
+- **In transit:** HTTPS between browser, app and Supabase (TLS).
+- **At rest:** Supabase encrypts its disks and backups (provider-managed keys).
+- **Import staging** is also encrypted by the app: AES-256-GCM, with a key derived per company
+  (HKDF) from `SECRETS_ENCRYPTION_KEY`. A copy read from another company's path, or with
+  another batch's metadata, fails to decrypt.
+- **The register itself, kept originals and evidence** are not encrypted by the app. They rely
+  on Supabase's at-rest encryption, RLS and the private buckets. The app needs to read them to
+  derive balances and reports.
+- **`SECRETS_ENCRYPTION_KEY`** lives only in the server environment. Rotating it makes live
+  staging unreadable: abandon and stage again. It does not affect anything published.
+- **Backups made with `bin/storage-backup.mjs` are in clear.** Encrypt them (docs/recovery.md).
+
+### Processors and regions (operator's choices)
+
+| Processor | Role for register data | Region choice |
+|---|---|---|
+| Supabase | Database, Auth, Storage: all register data, logins, files | Chosen when the project is created, and fixed after. For French companies, pick an EU region (for example `eu-west-3`, Paris, or `eu-central-1`). |
+| Vercel | Runs the app; register data passes through its functions; logs | Function region in project settings (or `regions` in `vercel.json`). Set it next to the database, for example `cdg1` (Paris). Not set in this repository: it is a deployment choice. |
+| Email (SMTP sender configured in Supabase Auth) | Sign-in and invite emails: email address and company name only | Provider's region |
+| AI providers (Vercel AI Gateway, or the company's own provider) | **None.** The register, its import and its reports never call a model: `lib/register/privacy.test.ts` checks that no register module imports one. | n/a |
+
+**International transfers.**
+- Supabase and Vercel are US companies, even when data is stored in the EU. Support access and
+  some sub-processors can be outside the EU.
+- The operator signs each provider's DPA and checks the transfer basis it offers (standard
+  contractual clauses, the provider's EU-US Data Privacy Framework status). They list both
+  providers in the company's record of processing.
+- Check these at signing time and at each renewal. This document does not claim their current
+  status.
+
+### Logs and preview deployments
+
+- **Register routes log** a fixed label, the action name, an error's class name, or counts. They
+  never log a cell, a name, an address, a file name or a document title.
+  `lib/register/privacy.test.ts` fails if a log call in register code takes anything else.
+- **PostgREST and Storage request logs** (Supabase) contain paths and ids, not names. Register
+  queries filter by ids.
+- **Preview deployments must never reach production data.**
+  - In Vercel, scope `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_SUPABASE_*`,
+    `SECRETS_ENCRYPTION_KEY` and `CRON_SECRET` to **Production** only.
+  - Give Preview a separate Supabase project with fictional data only, or no Supabase at all.
+  - Crons run on production only.
+- Screenshots, test fixtures, commits and PRs use fictional holders only (AGENTS.md).
+
+### Requests from data subjects
+
+| Request | How |
+|---|---|
+| Access (art. 15) | A holder with a login downloads their own statement (`/api/register/me/statement`, PDF or Excel). For anyone else, an admin downloads the account statement (Register → Reports) and the account's details (Register → Accounts). |
+| Rectification (art. 16) | Admins edit an account's identity fields; every change is audited with before and after. A wrong **movement** is never edited: it is corrected by a linked correction operation, as the register requires. |
+| Erasure (art. 17) | The register is kept under a legal obligation (Code de commerce), which art. 17(3)(b) covers. While that obligation runs, an account is archived, not erased; it stays in historical reports. Nothing in the app hard-deletes register data. |
+| Restriction, objection | Archive the account and record the request in the change reason. |
+| After the legal retention period | **Not automated.** The operator sets the period with counsel. The life of the company, plus the limitation periods after the last movement, is common practice; this repository does not assert a figure. Pseudonymizing an account then means overwriting its identity fields and the matching `equity_audit_log` rows, as a reviewed database migration run by maintainers. It also means archiving or replacing its documents. Keep quantities and operation numbers, so the register stays consistent. |
+
+Import staging is not kept with the register:
+- Encrypted copies and staged rows expire after 14 days.
+- A daily cron (`/api/cron/register-import-purge`, `vercel.json`, needs `CRON_SECRET`) removes
+  them in every company.
+- The original of a published import is kept as a document, under the retention above.
+
 ## How to check
 
 - Isolation suite (local stack only): `pnpm test:isolation`. It signs in as holders and admins of
@@ -73,5 +146,9 @@ role they have there. A company never sees what another company records about a 
 
 - A login email is global: a person in two companies changes it themselves, not a company.
 - The free AI cap counts calendar months (UTC).
+- Register retention: no automated end-of-retention pseudonymization (see "Requests from data
+  subjects").
+- `lib/documents.server.ts` logs Supabase Storage error messages, which do not normally carry
+  paths but are not filtered.
 - Rate limits are per IP and per email; a determined attacker with many IPs can still request
   links (Supabase Auth applies its own limits on top).
