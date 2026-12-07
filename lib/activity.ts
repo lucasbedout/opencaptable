@@ -143,6 +143,10 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
       if (before.mode !== after.mode) return `set the agent token ${name} to ${String(after.mode)} mode`;
       return `updated the agent token ${name}`;
     }
+    case "mfa_factors":
+      return after.method === "recovery_code"
+        ? "reset their authenticator with a recovery code"
+        : `reset the authenticator of ${person(e.entity_id)}`;
     default:
       return `${e.action.toLowerCase()} on ${e.entity}`;
   }

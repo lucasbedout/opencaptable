@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RecoveryCodeForm, RecoveryCodesReveal } from "./recovery-codes";
 
 type Stage = { kind: "loading" } | { kind: "enroll"; factorId: string; qr: string; secret: string } | { kind: "verify"; factorId: string };
 
@@ -20,6 +21,10 @@ export function MfaClient({ next, verifiedFactorId = null }: { next: string; ver
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Recovery: codes shown once after a new enrollment, or the "lost authenticator" form.
+  const [newCodes, setNewCodes] = useState<string[] | null>(null);
+  const [codesError, setCodesError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
     if (verifiedFactorId) return;
@@ -61,11 +66,46 @@ export function MfaClient({ next, verifiedFactorId = null }: { next: string; ver
     setError(null);
     const supabase = createClient();
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: stage.factorId, code: code.trim() });
+    if (error) {
+      setBusy(false);
+      return setError(error.message);
+    }
+    if (stage.kind === "enroll") {
+      // First verify of a new authenticator: issue recovery codes (voids any older set), shown once.
+      try {
+        const r = await fetch("/api/mfa/recovery-codes", { method: "POST" });
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && Array.isArray(data.codes)) {
+          setBusy(false);
+          return setNewCodes(data.codes);
+        }
+        setCodesError(data.message ?? data.error ?? "Could not create recovery codes");
+      } catch {
+        setCodesError("Could not create recovery codes");
+      }
+      setBusy(false);
+      return;
+    }
     setBusy(false);
-    if (error) return setError(error.message);
     router.push(next);
     router.refresh();
   };
+
+  const goNext = () => {
+    router.push(next);
+    router.refresh();
+  };
+  if (newCodes) return <RecoveryCodesReveal codes={newCodes} onDone={goNext} />;
+  if (codesError)
+    return (
+      <div className="space-y-3">
+        <p className="text-sm">Your authenticator is on. Recovery codes could not be created ({codesError}). Create them later from this page.</p>
+        <Button type="button" className="w-full" onClick={goNext}>
+          Continue
+        </Button>
+      </div>
+    );
+  if (recovering) return <RecoveryCodeForm next={next} onCancel={() => setRecovering(false)} />;
 
   if (stage.kind === "loading") return <p className="text-sm text-muted-foreground">{error ?? "Loading..."}</p>;
 
@@ -98,6 +138,11 @@ export function MfaClient({ next, verifiedFactorId = null }: { next: string; ver
       <Button type="submit" className="w-full" disabled={busy || code.trim().length !== 6}>
         {busy ? "Checking..." : stage.kind === "enroll" ? "Turn on and continue" : "Verify"}
       </Button>
+      {stage.kind === "verify" && (
+        <button type="button" className="w-full text-center text-xs text-muted-foreground hover:underline" onClick={() => setRecovering(true)}>
+          Lost your authenticator? Use a recovery code
+        </button>
+      )}
     </form>
   );
 }

@@ -148,6 +148,20 @@ export function UserMenu({ user, profile }: UserMenuProps) {
               </>
             )}
 
+            {profile?.adminRole && !profile?.mfaPending && (
+              <button
+                onClick={() => {
+                  // /mfa with a verified session shows the codes left and "Regenerate recovery codes".
+                  router.push(`/mfa?next=${encodeURIComponent("/admin")}`);
+                  setIsOpen(false);
+                }}
+                className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
+              >
+                <KeyRound className="h-4 w-4" />
+                Regenerate recovery codes
+              </button>
+            )}
+
             {isAdmin && (
               <>
                 <button

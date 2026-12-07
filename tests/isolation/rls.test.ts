@@ -64,6 +64,11 @@ beforeAll(async () => {
     });
     await svc.from("company_usage").upsert({ company_id: company, period: "2026-12-01", documents: 1, pages: 1 });
   }
+  // Recovery codes (hashes only) for every persona's login: user sessions must never read them.
+  for (const person of [PEOPLE.alice, PEOPLE.bruno, PEOPLE.helene, PEOPLE.gaston, PEOPLE.zoe]) {
+    const r = await svc.rpc("mfa_replace_recovery_codes", { p_user: person.id, p_hashes: [randomUUID().replace(/-/g, "").repeat(2)] });
+    if (r.error) throw r.error;
+  }
   clients.anon = anonClient();
   clients.acmeHolder = (await signIn(PEOPLE.bruno.email)).client;
   clients.acmeAdmin = (await signIn(PEOPLE.alice.email, { mfa: true })).client;
@@ -176,8 +181,16 @@ describe("RLS reads: nobody sees another company's rows", () => {
     expect((await clients.acmeAdmin.rpc("is_company_admin", { company: ACME })).data).toBe(true);
   });
 
+  for (const p of PERSONAS) {
+    it(`${p} cannot read any recovery code, not even their own`, async () => {
+      expect(await rows(p, "mfa_recovery_codes")).toHaveLength(0);
+    });
+  }
+
   it("service-only functions refuse user sessions", async () => {
     for (const p of ["acmeAdmin", "globexHolder"] as Persona[]) {
+      expect((await clients[p].rpc("mfa_replace_recovery_codes", { p_user: SELF[p], p_hashes: ["0".repeat(64)] })).error).not.toBeNull();
+      expect((await clients[p].rpc("mfa_revoke_sessions", { p_user: PEOPLE.helene.id })).error).not.toBeNull();
       expect((await clients[p].rpc("rate_limit_hit", { p_bucket: "x", p_max: 1, p_window_seconds: 60 })).error).not.toBeNull();
       expect(
         (await clients[p].rpc("reserve_import_usage", { p_company: GLOBEX, p_documents: 1, p_pages: 1, p_max_documents: 9, p_max_pages: 9 })).error
@@ -196,6 +209,7 @@ describe("RLS writes: user sessions cannot write any tenant table", () => {
     ["agent_tokens", { company_id: GLOBEX, name: "evil", token_hash: "0".repeat(64) }],
     ["document_links", { company_id: GLOBEX, document_id: "00000000-0000-4000-8000-000000000000", profile_id: PEOPLE.helene.id, created_by: "x" }],
     ["profiles", { id: randomUUID(), email: "evil@x.test" }],
+    ["mfa_recovery_codes", { user_id: PEOPLE.alice.id, code_hash: "0".repeat(64) }],
   ];
   for (const p of PERSONAS) {
     for (const [table, row] of WRITES) {
@@ -213,6 +227,13 @@ describe("RLS writes: user sessions cannot write any tenant table", () => {
       }
       const m = await clients[p].from("company_members").update({ role: "owner" }).eq("user_id", SELF[p] ?? PEOPLE.bruno.id).select();
       expect(m.error !== null || (m.data ?? []).length === 0).toBe(true);
+      const own = SELF[p] ?? PEOPLE.alice.id;
+      const c = await clients[p].from("mfa_recovery_codes").insert({ user_id: own, code_hash: "1".repeat(64) });
+      expect(c.error).not.toBeNull();
+      const cu = await clients[p].from("mfa_recovery_codes").update({ used_at: null }).eq("user_id", own).select();
+      expect(cu.error !== null || (cu.data ?? []).length === 0).toBe(true);
+      const cd = await clients[p].from("mfa_recovery_codes").delete().eq("user_id", own).select();
+      expect(cd.error !== null || (cd.data ?? []).length === 0).toBe(true);
     });
   }
   it("the grants are untouched", async () => {

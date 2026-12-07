@@ -4,6 +4,17 @@ import { createClient } from "@/lib/supabase/server";
 import { getCompanyContext, getSessionUser, isHostedMode } from "@/lib/tenant";
 import { onboardingStepLabel, safeNext } from "@/lib/auth-redirect";
 import { MfaClient } from "./mfa-client";
+import { RecoveryCodesManager } from "./recovery-codes";
+import { remainingRecoveryCodes } from "@/lib/mfa-recovery.server";
+
+/** Unused recovery codes of this login, or null when they cannot be read. */
+async function recoveryCodesLeft(userId: string): Promise<number | null> {
+  try {
+    return await remainingRecoveryCodes(userId);
+  } catch {
+    return null;
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +44,7 @@ export default async function MfaPage({ searchParams }: { searchParams: Promise<
 
   const factorId = session.aal === "aal2" ? null : await verifiedTotpFactorId();
   const enrolled = !!factorId;
+  const codesLeft = session.aal === "aal2" ? await recoveryCodesLeft(session.user.id) : null;
 
   return (
     <main className="min-h-screen bg-background flex items-center justify-center p-4">
@@ -52,6 +64,9 @@ export default async function MfaPage({ searchParams }: { searchParams: Promise<
               <p className="text-sm">
                 Already verified in this session. <a className="text-primary underline" href={next}>Continue</a>
               </p>
+            ) : null}
+            {session.aal === "aal2" ? (
+              <RecoveryCodesManager initialRemaining={codesLeft} />
             ) : (
               <MfaClient next={next} verifiedFactorId={factorId} />
             )}

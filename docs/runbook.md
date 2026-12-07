@@ -160,6 +160,62 @@ Do this whenever the key may have leaked (a script, a log, a screenshot).
 4. Ensure no script or committed file contains the old (or new) key: they must read it from
    env only.
 
+## Lost authenticator
+
+Owners and admins of a company that requires MFA confirm a 6-digit authenticator (TOTP) code
+before any admin action. A lost phone has three ways back, in this order.
+
+**1. The person uses a recovery code (self-service).** Ten single-use codes are shown once when
+they set up their authenticator. On `/mfa`, "Lost your authenticator? Use a recovery code". The
+code removes every authenticator of their login, signs out their other sessions, writes an entry
+in Activity for each company where they are owner or admin, and sends them to set up a new
+authenticator, which shows a new set of codes (the old set stops working). From a verified
+session, `/mfa` shows how many codes are left and "Regenerate recovery codes". Attempts are
+limited to 5 per 15 minutes per login and 10 per IP.
+
+**2. Another owner resets it.** `/admin` → People → key icon next to the person → "Reset
+authenticator". Needs an owner with a verified authenticator session. It removes the person's
+authenticators and recovery codes and signs them out everywhere; they set up a new authenticator at
+their next admin sign-in. Refused for yourself (use a recovery code) and for a person who also
+belongs to a company you do not own (the authenticator belongs to the login, so a reset would
+weaken their access there too). No email is sent: tell the person yourself.
+
+**3. Last resort: an operator.** For a sole owner with no recovery code left, or a person in
+several companies. Verify identity first, every item:
+
+- The request comes from the login email, and you reply to that address (never to a new one).
+- A live video or phone call on a number you already had, not one given in the request.
+- They answer facts only the company knows (company name, other owners or admins, a recent
+  admin action visible in Activity). Never read cap-table figures to them.
+- For a person in several companies, an owner of each company confirms, or none objects within
+  48 hours after you told them.
+- Write down who asked, who checked, how, and when, before you change anything.
+
+Then, with production credentials in env only (never pasted in a file):
+
+```bash
+# 1. Find the login and its factors (Supabase SQL editor, read only)
+select id, email from auth.users where email = '<email>';
+select id, factor_type, status from auth.mfa_factors where user_id = '<user id>';
+```
+```js
+// 2. Remove the factors with the admin API (node, service-role key from env)
+const { createClient } = require("@supabase/supabase-js");
+const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+const { data } = await db.auth.admin.mfa.listFactors({ userId: "<user id>" });
+for (const f of data.factors) await db.auth.admin.mfa.deleteFactor({ id: f.id, userId: "<user id>" });
+// 3. Void their recovery codes and sign them out everywhere
+await db.rpc("mfa_replace_recovery_codes", { p_user: "<user id>", p_hashes: [] });
+await db.rpc("mfa_revoke_sessions", { p_user: "<user id>" });
+```
+4. Add an audit entry in each company where they are owner or admin
+   (`equity_audit_log`: actor `system:support:<your email>`, action `UPDATE`, entity
+   `mfa_factors`, entity_id the user id, reason `Authenticator reset by support: <ticket>`).
+5. Tell the person to sign in and set up a new authenticator at `/mfa`, and save the new codes.
+
+`RECOVERY_CODE_PEPPER` (or, when unset, `SECRETS_ENCRYPTION_KEY`) keys the code hashes. Changing
+it voids every saved recovery code: announce it, people regenerate theirs from `/mfa`.
+
 ## Environment
 
 Pull production env locally with `vercel env pull .env.local` (note: this can add a trailing
