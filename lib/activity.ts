@@ -122,6 +122,13 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
       if (!before.removed_at && after.removed_at) return `unlinked a document from ${target}`;
       return `updated a document link`;
     }
+    case "agent_tokens": {
+      const name = String(row.name ?? "an agent");
+      if (e.action === "INSERT") return `created the agent token ${name}`;
+      if (!before.revoked_at && after.revoked_at) return `revoked the agent token ${name}`;
+      if (before.mode !== after.mode) return `set the agent token ${name} to ${String(after.mode)} mode`;
+      return `updated the agent token ${name}`;
+    }
     default:
       return `${e.action.toLowerCase()} on ${e.entity}`;
   }

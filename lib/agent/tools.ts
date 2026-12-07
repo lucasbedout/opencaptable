@@ -36,14 +36,19 @@ import type { DbAllocation, DbAllocationUpdate, DbDocument, DbMember, Json } fro
 import {
   DocumentError,
   MAX_INLINE_DOCUMENT_BYTES,
+  finalizeUpload,
   isFolder,
+  sha256Hex,
   signedDocumentUrl,
+  stageDocumentBytes,
   storeDocument,
 } from "@/lib/documents.server";
+import { sanitizeFilename } from "@/lib/filenames";
+import { randomUUID } from "node:crypto";
 import { DOCUMENT_FOLDERS, FOLDER_HINTS } from "@/lib/documents";
 import type { AgentIdentity, AgentScope } from "./auth";
 
-import { ToolError } from "./tool-error";
+import { ToolError, dbFail, documentFail } from "./tool-error";
 import { KNOWLEDGE_TOOLS } from "./knowledge";
 
 export { ToolError } from "./tool-error";
@@ -172,19 +177,65 @@ function equityTypeArg(args: Args, key: string, required: boolean) {
  * source_document + reason, and optionally document_id (a file uploaded with attach_document).
  * With a document_id, source_document defaults to the file's title.
  */
-async function provenanceArgs(args: Args) {
+async function provenanceArgs(args: Args, ctx: ToolContext) {
   const reason = str(args, "reason", true);
   const document_id = has(args, "document_id") ? uuidArg(args, "document_id") : null;
   let source_document = str(args, "source_document");
   if (document_id) {
-    const { data, error } = await db().from("documents").select("id, title, file_name").eq("id", document_id).maybeSingle();
-    if (error) throw new ToolError(error.message, "internal");
-    if (!data) throw new ToolError(`Document ${document_id} not found. Upload it with attach_document first.`, "not_found");
-    source_document ??= `${data.title} (${data.file_name})`;
+    const doc = await resolveDocument(document_id, ctx);
+    if (!doc) throw new ToolError(`Document ${document_id} not found. Upload it with attach_document first.`, "not_found");
+    source_document ??= `${doc.title} (${doc.file_name})`;
   }
   if (!source_document) throw new ToolError("source_document is required (or pass document_id)");
   if (source_document.length < 3) throw new ToolError("source_document must identify the signed document");
   return { source_document, reason, document_id };
+}
+
+type DocumentRef = { id: string; title: string; file_name: string; superseded_at: string | null; pending: boolean };
+
+/** The pending attach_document draft that will create document `id`, if any (approval mode). */
+async function pendingUpload(id: string): Promise<{ changeId: string; title: string; file_name: string } | null> {
+  const { data, error } = await db()
+    .from("pending_changes")
+    .select("id, args")
+    .eq("tool", "attach_document")
+    .eq("status", "pending")
+    .eq("args->>document_id", id)
+    .gt("expires_at", new Date().toISOString())
+    .limit(1)
+    .maybeSingle();
+  if (error) throw dbFail(error);
+  if (!data) return null;
+  const a = (data.args ?? {}) as Args;
+  const fileName = typeof a.file_name === "string" ? a.file_name : "document";
+  return { changeId: data.id, title: typeof a.title === "string" && a.title ? a.title : fileName, file_name: fileName };
+}
+
+/**
+ * A document by id: a stored one, or one whose upload is still a draft (approval mode). An upload
+ * draft can be referenced by later drafts; when an admin applies one of them, the upload is applied
+ * first (same admin), so the change always points to a real file.
+ */
+async function resolveDocument(id: string, ctx: ToolContext): Promise<DocumentRef | null> {
+  const read = async () => {
+    const { data, error } = await db().from("documents").select("id, title, file_name, superseded_at").eq("id", id).maybeSingle();
+    if (error) throw dbFail(error);
+    return data ? { ...data, pending: false } : null;
+  };
+  const stored = await read();
+  if (stored) return stored;
+  const upload = await pendingUpload(id);
+  if (!upload) return null;
+  if (ctx.dryRun) return { id, title: upload.title, file_name: upload.file_name, superseded_at: null, pending: true };
+  if (!ctx.applyingChangeId)
+    throw new ToolError(`Document ${id} is still a draft upload. An admin must apply it first (change ${upload.changeId}).`, "conflict");
+  const { applyChange } = await import("./approvals");
+  const applied = await applyChange(companyId(), upload.changeId, ctx.approvedBy ?? ctx.agent.actor);
+  if (applied.status !== "applied")
+    throw new ToolError(`The upload this change needs could not be applied: ${applied.decision_note ?? applied.status}`, "conflict");
+  const now = await read();
+  if (!now) throw new ToolError(`Document ${id} not found after applying its upload.`, "internal");
+  return now;
 }
 
 /** Link a document to a grant / holder / fact as part of a write. Idempotent. */
@@ -204,7 +255,7 @@ async function linkDocument(
   const { error } = await supabase
     .from("document_links")
     .insert({ document_id: documentId, ...target, created_by: ctx.agent.actor });
-  if (error) throw new ToolError(`Could not link the document: ${error.message}`, "internal");
+  if (error) throw dbFail(error, "link the document");
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +284,14 @@ function db(): TenantDb {
   return t;
 }
 
+/** An account error: a 409 is a message for the caller; anything else is logged and generic. */
+function accountFail(e: AccountError): ToolError {
+  if (e.status === 409) return new ToolError(e.message, "conflict");
+  if (e.status < 500) return new ToolError(e.message, "invalid_input");
+  console.error("[agent] account operation failed:", e.message);
+  return new ToolError("Could not update the login. Try again; if it keeps failing, contact an admin.", "internal");
+}
+
 function companyId(): string {
   return db().companyId;
 }
@@ -245,13 +304,24 @@ function toHolder(m: DbMember): Holder {
   return { ...rest, id: m.user_id, membership_id: membershipId };
 }
 
+/** search_documents scans at most this many of the newest documents when filtering by text. */
+const SEARCH_SCAN_LIMIT = 2000;
+
+/** Case- and accent-insensitive "contains" on a document's title and file name. Pure. */
+export function matchesDocumentText(d: { title: string; file_name: string }, query: string): boolean {
+  const norm = (v: string) => v.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+  const q = norm(query.trim());
+  if (!q) return true;
+  return norm(d.title).includes(q) || norm(d.file_name).includes(q);
+}
+
 function escapeLike(s: string) {
   return s.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
 async function findHolder(email: string): Promise<Holder | null> {
   const { data, error } = await db().from("company_members").select("*").ilike("email", escapeLike(email)).maybeSingle();
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   return data ? toHolder(data as DbMember) : null;
 }
 
@@ -279,7 +349,7 @@ async function addHolder(email: string, fullName: string, attribution: Attributi
   try {
     userId = (await ensureLogin(email, fullName, ctx.agent.actor)).userId;
   } catch (e) {
-    if (e instanceof AccountError) throw new ToolError(e.message, e.status === 409 ? "conflict" : "internal");
+    if (e instanceof AccountError) throw accountFail(e);
     throw e;
   }
   const { data, error } = await db()
@@ -287,7 +357,7 @@ async function addHolder(email: string, fullName: string, attribution: Attributi
     .insert({ user_id: userId, role: "holder", email, full_name: fullName, ...attribution })
     .select()
     .single();
-  if (error) throw new ToolError(`Could not add the holder: ${error.message}`, "internal");
+  if (error) throw dbFail(error, "add the holder");
   if (linkDoc) await linkDocument(attribution.document_id, { profile_id: userId }, ctx);
   return toHolder(data as DbMember);
 }
@@ -300,7 +370,7 @@ async function rejectDuplicate(userId: string, equityType: "BSPCE" | "BSA" | "SO
     .eq("equity_type", equityType)
     .eq("shares", shares)
     .is("cancelled_at", null);
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   if (existing.length > 0)
     throw new ToolError(
       "Holder already has an active grant with the same type and share count. Update it with update_grant, or pass allow_duplicate: true if this is a genuinely separate grant.",
@@ -311,7 +381,7 @@ async function rejectDuplicate(userId: string, equityType: "BSPCE" | "BSA" | "SO
 
 /** Validate the grant fields of create_grant / import_grant. Returns the row to insert (without user_id). */
 async function grantFromArgs(args: Args, ctx: ToolContext) {
-  const { source_document, reason, document_id } = await provenanceArgs(args);
+  const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
   const shares = numArg(args, "shares", { required: true, integer: true, min: 1 })!;
   const equity_type = equityTypeArg(args, "equity_type", true)!;
   const grant_date = dateArg(args, "grant_date", true);
@@ -351,7 +421,8 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
 
   const warnings: string[] = [];
   const tier = getStrikePrice(parseDateOnly(grant_date), facts.strikeTiers);
-  if (Math.abs(tier.price - strike_price) > 0.005)
+  // No tiers recorded yet (only the neutral zero fallback): nothing to compare with.
+  if (strikeTiersRecorded(facts) && Math.abs(tier.price - strike_price) > 0.005)
     warnings.push(`strike_price ${strike_price} differs from the ${tier.roundName} tier (${tier.price}) for ${grant_date}.`);
   const label = `${shares.toLocaleString("en-US")} ${equity_type} (${status}, grant date ${grant_date}, strike ${strike_price})`;
   return { row, warnings, label };
@@ -359,7 +430,7 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
 
 async function getGrant(id: string): Promise<DbAllocation> {
   const { data, error } = await db().from("allocations").select("*").eq("id", id).maybeSingle();
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   if (!data) throw new ToolError(`Grant ${id} not found`, "not_found");
   return data as DbAllocation;
 }
@@ -470,7 +541,12 @@ const GRANT_FIELDS = {
 // Tools
 // ---------------------------------------------------------------------------
 
-export const TOOLS: ToolDef[] = [
+/** Write tools that always draft, whatever the token's mode: their description says so. */
+const DRAFT_ONLY_TOOLS = new Set(["import_grant", "import_cap_table", "attach_document"]);
+export const WRITE_MODE_NOTE =
+  "In approval mode (default) this creates a draft for an admin to apply; in live mode it applies immediately.";
+
+const TOOL_DEFS: ToolDef[] = [
   {
     name: "get_cap_table",
     title: "Get cap table",
@@ -490,8 +566,8 @@ export const TOOLS: ToolDef[] = [
         supabase.from("company_members").select("user_id, email, full_name"),
         supabase.from("allocations").select("*").order("grant_date", { ascending: true }),
       ]);
-      if (profilesRes.error) throw new ToolError(profilesRes.error.message, "internal");
-      if (allocRes.error) throw new ToolError(allocRes.error.message, "internal");
+      if (profilesRes.error) throw dbFail(profilesRes.error);
+      if (allocRes.error) throw dbFail(allocRes.error);
 
       // select("*") is typed {} by supabase-js with the hand-written types: cast.
       const rows = allocRes.data as DbAllocation[];
@@ -541,7 +617,7 @@ export const TOOLS: ToolDef[] = [
       }
       if (grantedActive > facts.esopPoolShares)
         warnings.push(`Active grants (${grantedActive}) exceed the ESOP pool (${facts.esopPoolShares}).`);
-      for (const g of active) {
+      for (const g of strikeTiersRecorded(facts) ? active : []) {
         const expected = getStrikePrice(parseDateOnly(g.api.grantDate), facts.strikeTiers).price;
         if (Math.abs(expected - g.api.strikePrice) > 0.005)
           warnings.push(
@@ -598,7 +674,7 @@ export const TOOLS: ToolDef[] = [
         getCompanyFacts(companyId()),
         db().from("allocations").select("*").eq("user_id", holder.id).order("grant_date"),
       ]);
-      if (res.error) throw new ToolError(res.error.message, "internal");
+      if (res.error) throw dbFail(res.error);
       return summarizeHolder(holder, res.data as DbAllocation[], facts);
     },
   },
@@ -614,8 +690,8 @@ export const TOOLS: ToolDef[] = [
         supabase.from("company_members").select("user_id, email, full_name, role").order("email"),
         supabase.from("allocations").select("user_id, shares, cancelled_at"),
       ]);
-      if (p.error) throw new ToolError(p.error.message, "internal");
-      if (a.error) throw new ToolError(a.error.message, "internal");
+      if (p.error) throw dbFail(p.error);
+      if (a.error) throw dbFail(a.error);
       return p.data.map((h) => {
         const mine = a.data.filter((x) => x.user_id === h.user_id && !x.cancelled_at);
         return { email: h.email, full_name: h.full_name, role: h.role, active_grants: mine.length, active_shares: mine.reduce((s, x) => s + x.shares, 0) };
@@ -637,7 +713,7 @@ export const TOOLS: ToolDef[] = [
       const facts = await getCompanyFacts(companyId());
       if (args.include_history !== true) return facts;
       const { data, error } = await db().from("company_facts").select("*").order("key").order("effective_date", { ascending: false });
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       return { current: facts, history: data };
     },
   },
@@ -645,26 +721,46 @@ export const TOOLS: ToolDef[] = [
     name: "get_audit_log",
     title: "Get audit log",
     scope: "read",
-    description: "Change history (before/after) for grants and company facts, newest first. Filter by entity_id (grant or fact id) or actor.",
+    description:
+      "Change history, newest first. Each entry has kind: \"write\" (a change that was written, with before/after, via, approved_by, document_id) " +
+      "or \"draft\" (a change an agent proposed in approval mode, with its status pending / applied / rejected / expired / failed, who proposed it, via which client, and who decided). " +
+      "Agent token events (created, revoked, mode changed) are writes on entity agent_tokens. " +
+      "Filter by entity_id (grant, fact or document id) or actor. include_drafts: false returns writes only.",
     inputSchema: {
       type: "object",
       properties: {
         entity_id: { type: "string" },
-        actor: { type: "string", description: "e.g. agent:legal-bot or admin:someone@company.com" },
+        actor: { type: "string", description: "e.g. agent:legal-bot or admin:someone@company.com. Matches the writer, or the proposer / decider of a draft." },
+        include_drafts: { type: "boolean", description: "Include proposed changes (default true)." },
         limit: { type: "integer", minimum: 1, maximum: 500 },
       },
       additionalProperties: false,
     },
     handler: async (args) => {
-      const limit = numArg(args, "limit", { integer: true, min: 1 }) ?? 50;
-      let q = db().from("equity_audit_log").select("*").order("id", { ascending: false }).limit(Math.min(limit, 500));
+      const limit = Math.min(numArg(args, "limit", { integer: true, min: 1 }) ?? 50, 500);
       const entityId = str(args, "entity_id");
       const actor = str(args, "actor");
+      const includeDrafts = args.include_drafts !== false;
+      let q = db().from("equity_audit_log").select("*").order("id", { ascending: false }).limit(limit);
       if (entityId) q = q.eq("entity_id", entityId);
       if (actor) q = q.eq("actor", actor);
       const { data, error } = await q;
-      if (error) throw new ToolError(error.message, "internal");
-      return data;
+      if (error) throw dbFail(error);
+      const writes = (data ?? []).map((r) => ({ kind: "write" as const, ...r }));
+      if (!includeDrafts) return writes;
+
+      let dq = db()
+        .from("pending_changes")
+        .select("id, tool, summary, status, target_entity, target_id, proposed_by, proposed_via, created_at, decided_by, decided_at, decision_note, source_document, document_id, reason")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+      if (entityId) dq = dq.eq("target_id", entityId);
+      const { data: drafts, error: dErr } = await dq;
+      if (dErr) throw dbFail(dErr);
+      const draftEntries = (drafts ?? [])
+        .filter((c) => !actor || c.proposed_by === actor || c.decided_by === actor)
+        .map(draftAuditEntry);
+      return mergeAuditEntries(writes, draftEntries, limit);
     },
   },
 
@@ -699,12 +795,17 @@ export const TOOLS: ToolDef[] = [
           lq = lq.or([`profile_id.eq.${h.id}`, ...grantIds.map((g) => `allocation_id.eq.${g}`)].join(","));
         }
         const { data, error } = await lq;
-        if (error) throw new ToolError(error.message, "internal");
+        if (error) throw dbFail(error);
         ids = [...new Set((data ?? []).map((l) => l.document_id))];
         if (ids.length === 0) return [];
       }
+      const limit = Math.min(numArg(args, "limit", { integer: true, min: 1 }) ?? 50, 200);
+      const text = str(args, "query");
+      // The text never goes into a database filter: it is matched here, on the company's latest
+      // documents. No PostgREST filter syntax to escape, and nothing for an upstream firewall to
+      // mistake for an attack (`' OR 1=1 --` is just text that matches no title).
       let q = supabase.from("documents").select("*").order("created_at", { ascending: false });
-      q = q.limit(Math.min(numArg(args, "limit", { integer: true, min: 1 }) ?? 50, 200));
+      q = q.limit(text ? SEARCH_SCAN_LIMIT : limit);
       if (ids) q = q.in("id", ids);
       const folder = str(args, "folder");
       if (folder) {
@@ -712,14 +813,10 @@ export const TOOLS: ToolDef[] = [
         q = q.eq("folder", folder);
       }
       if (args.include_superseded !== true) q = q.is("superseded_at", null);
-      const text = str(args, "query");
-      if (text) {
-        const like = `%${escapeLike(text).replace(/[,()]/g, " ")}%`;
-        q = q.or(`title.ilike.${like},file_name.ilike.${like}`);
-      }
       const { data, error } = await q;
-      if (error) throw new ToolError(error.message, "internal");
-      return (data as DbDocument[]).map(describeDocument);
+      if (error) throw dbFail(error);
+      const docs = data as DbDocument[];
+      return (text ? docs.filter((d) => matchesDocumentText(d, text)) : docs).slice(0, limit).map(describeDocument);
     },
   },
   {
@@ -738,7 +835,7 @@ export const TOOLS: ToolDef[] = [
       const id = uuidArg(args, "document_id");
       const supabase = db();
       const { data: doc, error } = await supabase.from("documents").select("*").eq("id", id).maybeSingle();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       if (!doc) throw new ToolError(`Document ${id} not found`, "not_found");
       const [{ data: links }, { data: newer }] = await Promise.all([
         supabase.from("document_links").select("allocation_id, profile_id, company_fact_id, created_by, created_at").eq("document_id", id).is("removed_at", null),
@@ -786,7 +883,7 @@ export const TOOLS: ToolDef[] = [
     handler: async (args) => {
       const id = uuidArg(args, "change_id");
       const { data, error } = await db().from("pending_changes").select("*").eq("id", id).maybeSingle();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       if (!data) throw new ToolError(`Change ${id} not found`, "not_found");
       return { ...describeChange(data), args: data.args, preview: data.preview, result: data.result };
     },
@@ -810,7 +907,7 @@ export const TOOLS: ToolDef[] = [
       const fullName = str(args, "full_name", true);
       const reason = str(args, "reason", true);
       const hasProvenance = has(args, "source_document") || has(args, "document_id");
-      const prov = hasProvenance ? await provenanceArgs(args) : null;
+      const prov = hasProvenance ? await provenanceArgs(args, ctx) : null;
       const attribution = {
         ...attr(ctx),
         change_reason: reason,
@@ -834,7 +931,7 @@ export const TOOLS: ToolDef[] = [
           .eq("user_id", existing.id)
           .select()
           .single();
-        if (error) throw new ToolError(error.message, "internal");
+        if (error) throw dbFail(error);
         await linkDocument(attribution.document_id, { profile_id: existing.id }, ctx);
         return { created: false, updated: true, holder: toHolder(data as DbMember) };
       }
@@ -860,13 +957,13 @@ export const TOOLS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: { email: { type: "string", description: "Current email." }, new_email: { type: "string" }, ...PROVENANCE_PROPS },
-      required: ["email", "new_email", "source_document", "reason"],
+      required: ["email", "new_email", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const holder = await requireHolder(emailArg(args));
       const newEmail = emailArg(args, "new_email");
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       if (newEmail.toLowerCase() === holder.email.toLowerCase()) return { changed: false, holder };
       if (await findHolder(newEmail)) throw new ToolError(`${newEmail} already belongs to another holder`, "conflict");
 
@@ -881,7 +978,7 @@ export const TOOLS: ToolDef[] = [
       try {
         await changeLoginEmail(holder.id, holder.email, newEmail);
       } catch (e) {
-        if (e instanceof AccountError) throw new ToolError(e.message, e.status === 409 ? "conflict" : "internal");
+        if (e instanceof AccountError) throw accountFail(e);
         throw e;
       }
       // The login email follows into the membership (trigger); record who changed it and why.
@@ -891,7 +988,7 @@ export const TOOLS: ToolDef[] = [
         .eq("user_id", holder.id)
         .select()
         .single();
-      if (error) throw new ToolError(`Could not update the holder: ${error.message}`, "internal");
+      if (error) throw dbFail(error, "update the holder");
       await linkDocument(document_id, { profile_id: holder.id }, ctx);
       return { changed: true, before: { email: holder.email }, holder: toHolder(data as DbMember) };
     },
@@ -901,7 +998,7 @@ export const TOOLS: ToolDef[] = [
     title: "Record a grant",
     scope: "write",
     description:
-      "Record a grant from a signed (or promised) document. Goes live immediately on the holder's dashboard. Rejected if the holder already has an active grant with the same type and share count unless allow_duplicate is true.",
+      "Record a grant from a signed (or promised) document. Once applied it shows on the holder's dashboard. Rejected if the holder already has an active grant with the same type and share count unless allow_duplicate is true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -910,7 +1007,7 @@ export const TOOLS: ToolDef[] = [
         allow_duplicate: { type: "boolean" },
         ...PROVENANCE_PROPS,
       },
-      required: ["email", "shares", "equity_type", "grant_date", "strike_price", "source_document", "reason"],
+      required: ["email", "shares", "equity_type", "grant_date", "strike_price", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
@@ -927,7 +1024,7 @@ export const TOOLS: ToolDef[] = [
         warnings,
       });
       const { data, error } = await db().from("allocations").insert({ ...row, user_id: holder.id }).select().single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(row.document_id, { allocation_id: (data as DbAllocation).id }, ctx);
       return { grant: dbToApi(data as DbAllocation), warnings };
     },
@@ -977,7 +1074,7 @@ export const TOOLS: ToolDef[] = [
         ));
       if (!existing && args.allow_duplicate !== true) await rejectDuplicate(holder.id, row.equity_type, row.shares);
       const { data, error } = await db().from("allocations").insert({ ...row, user_id: holder.id }).select().single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(row.document_id, { allocation_id: (data as DbAllocation).id }, ctx);
       return { holder: { email: holder.email, full_name: holder.full_name }, grant: dbToApi(data as DbAllocation), warnings };
     },
@@ -994,20 +1091,27 @@ export const TOOLS: ToolDef[] = [
         grant_id: { type: "string" },
         changes: {
           type: "object",
+          description: "Only the fields that change. Fields already at the requested value are ignored; if nothing changes the call fails with \"No change\".",
           properties: {
             ...GRANT_FIELDS,
+            // These accept null (clear the field / back to the company default), as the handler does.
+            signature_date: { ...GRANT_FIELDS.signature_date, type: ["string", "null"], description: "Date the holder signed. null clears." },
+            grant_reference: { ...GRANT_FIELDS.grant_reference, type: ["string", "null"], description: "Tranche / plan name. null clears." },
+            cliff_months: { ...GRANT_FIELDS.cliff_months, type: ["integer", "null"], description: "Per-grant cliff. null = company default." },
+            vesting_months: { ...GRANT_FIELDS.vesting_months, type: ["integer", "null"], description: "Per-grant vesting length. null = company default." },
+            vesting_yearly_pct: { ...GRANT_FIELDS.vesting_yearly_pct, type: ["array", "null"], description: "Per-year vesting %; [] = linear; null = company default." },
             termination_date: { ...DATE, type: ["string", "null"], description: "Vesting stops at this date. null clears." },
           },
           additionalProperties: false,
         },
         ...PROVENANCE_PROPS,
       },
-      required: ["grant_id", "changes", "source_document", "reason"],
+      required: ["grant_id", "changes", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const id = uuidArg(args, "grant_id");
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       const changes = args.changes;
       if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw new ToolError("changes must be an object");
       const c = changes as Args;
@@ -1038,8 +1142,23 @@ export const TOOLS: ToolDef[] = [
       if (has(c, "vesting_yearly_pct")) patch.vesting_yearly_pct = c.vesting_yearly_pct === null ? null : vestingTermsFromArgs(c).yearlyPercentages;
 
       if (Object.keys(patch).length === 0) throw new ToolError("changes is empty");
+      // Fields already at the requested value are not changes. Nothing left: refuse, no draft.
+      const unchanged = unchangedFields(current as unknown as Record<string, unknown>, patch as Record<string, unknown>);
+      for (const k of unchanged) delete (patch as Record<string, unknown>)[k];
+      if (Object.keys(patch).length === 0)
+        throw new ToolError(
+          `No change: ${unchanged.map((k) => `${k} is already ${formatFieldValue(current[k as keyof DbAllocation])}`).join("; ")}.`,
+          "invalid_input"
+        );
 
       const facts = await getCompanyFacts(companyId());
+      // A new vesting length can leave the kept yearly percentages the wrong size (QA: 48 -> 24
+      // months with [10,20,30,40]). Unless the caller set them, drop them for the company default,
+      // or linear when the default does not fit either. The preview shows the change.
+      if (has(c, "vesting_months") && !has(c, "vesting_yearly_pct")) {
+        const fix = yearlyPctForNewLength(current, patch, facts.defaultVesting);
+        if (fix !== undefined) patch.vesting_yearly_pct = fix;
+      }
       const merged = { ...current, ...patch } as DbAllocation;
       const settled =
         (current.exercised_shares ?? 0) + (current.lapsed_shares ?? 0) + (current.pending_exercise_shares ?? 0);
@@ -1083,7 +1202,7 @@ export const TOOLS: ToolDef[] = [
         .eq("id", id)
         .select()
         .single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(document_id, { allocation_id: id }, ctx);
       return { before: dbToApi(current), after: dbToApi(data as DbAllocation) };
     },
@@ -1102,12 +1221,12 @@ export const TOOLS: ToolDef[] = [
         cancelled_at: { ...DATE, description: "Effective date. Defaults to today." },
         ...PROVENANCE_PROPS,
       },
-      required: ["grant_id", "source_document", "reason"],
+      required: ["grant_id", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const id = uuidArg(args, "grant_id");
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       const cancelled_at = dateArg(args, "cancelled_at") ?? toDateOnly(new Date());
       const current = await getGrant(id);
       if (current.cancelled_at) return { already_cancelled: true, grant: dbToApi(current) };
@@ -1132,7 +1251,7 @@ export const TOOLS: ToolDef[] = [
         .eq("id", id)
         .select()
         .single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(document_id, { allocation_id: id }, ctx);
       return { grant: dbToApi(data as DbAllocation) };
     },
@@ -1150,12 +1269,12 @@ export const TOOLS: ToolDef[] = [
         termination_date: { ...DATE, type: ["string", "null"] },
         ...PROVENANCE_PROPS,
       },
-      required: ["email", "termination_date", "source_document", "reason"],
+      required: ["email", "termination_date", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const holder = await requireHolder(emailArg(args));
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       if (!has(args, "termination_date")) throw new ToolError("termination_date is required (date or null)");
       const termination_date = args.termination_date === null ? null : dateArg(args, "termination_date", true);
       const { data: grants, error: readError } = await db()
@@ -1163,7 +1282,7 @@ export const TOOLS: ToolDef[] = [
         .select("*")
         .eq("user_id", holder.id)
         .is("cancelled_at", null);
-      if (readError) throw new ToolError(readError.message, "internal");
+      if (readError) throw dbFail(readError);
       const rows = grants as DbAllocation[];
       stage(ctx, {
         summary: termination_date
@@ -1188,7 +1307,7 @@ export const TOOLS: ToolDef[] = [
         .eq("user_id", holder.id)
         .is("cancelled_at", null)
         .select();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       for (const r of data as DbAllocation[]) await linkDocument(document_id, { allocation_id: r.id }, ctx);
       return { updated_grants: data.length, grants: (data as DbAllocation[]).map(dbToApi) };
     },
@@ -1213,12 +1332,12 @@ export const TOOLS: ToolDef[] = [
         lapsed_date: { ...DATE, description: "Date they lapsed (end of the exercise window). Required when lapsed_shares > 0." },
         ...PROVENANCE_PROPS,
       },
-      required: ["grant_id", "source_document", "reason"],
+      required: ["grant_id", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const id = uuidArg(args, "grant_id");
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       if (!has(args, "exercised_shares") && !has(args, "lapsed_shares"))
         throw new ToolError("Pass exercised_shares and/or lapsed_shares");
       const current = await getGrant(id);
@@ -1295,7 +1414,7 @@ export const TOOLS: ToolDef[] = [
         .eq("id", id)
         .select()
         .single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(document_id, { allocation_id: id }, ctx);
       return { before: dbToApi(current), after: dbToApi(data as DbAllocation), warnings };
     },
@@ -1332,12 +1451,12 @@ export const TOOLS: ToolDef[] = [
         },
         ...PROVENANCE_PROPS,
       },
-      required: ["grant_id", "pending_shares", "source_document", "reason"],
+      required: ["grant_id", "pending_shares", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const id = uuidArg(args, "grant_id");
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       if (!has(args, "pending_shares")) throw new ToolError("pending_shares is required");
       const pendingShares = numArg(args, "pending_shares", { required: true, integer: true, min: 0 })!;
       const current = await getGrant(id);
@@ -1411,7 +1530,7 @@ export const TOOLS: ToolDef[] = [
         .eq("id", id)
         .select()
         .single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(document_id, { allocation_id: id }, ctx);
       return { before: dbToApi(current), after: dbToApi(data as DbAllocation), warnings };
     },
@@ -1433,13 +1552,13 @@ export const TOOLS: ToolDef[] = [
         effective_date: DATE,
         ...PROVENANCE_PROPS,
       },
-      required: ["key", "value", "effective_date", "source_document", "reason"],
+      required: ["key", "value", "effective_date", "reason"],
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
       const key = str(args, "key", true) as CompanyFactKey;
       if (!(COMPANY_FACT_KEYS as readonly string[]).includes(key)) throw new ToolError(`key must be one of ${COMPANY_FACT_KEYS.join(", ")}`);
-      const { source_document, reason, document_id } = await provenanceArgs(args);
+      const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       const effective_date = dateArg(args, "effective_date", true);
       const err = validateFactValue(key, args.value);
       if (err) throw new ToolError(err);
@@ -1451,7 +1570,7 @@ export const TOOLS: ToolDef[] = [
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (latestError) throw new ToolError(latestError.message, "internal");
+      if (latestError) throw dbFail(latestError);
       stage(ctx, {
         summary: `Set company fact ${key}, effective ${effective_date}`,
         entity: "company_facts",
@@ -1475,7 +1594,7 @@ export const TOOLS: ToolDef[] = [
         })
         .select()
         .single();
-      if (error) throw new ToolError(error.message, "internal");
+      if (error) throw dbFail(error);
       await linkDocument(document_id, { company_fact_id: data.id }, ctx);
       return { fact: data, now_in_effect: await getCompanyFacts(companyId()) };
     },
@@ -1487,7 +1606,9 @@ export const TOOLS: ToolDef[] = [
     scope: "write",
     description:
       "Upload a signed document (PDF, PNG, JPEG, DOCX, XLSX; max 3 MB inline) to the private document store. " +
-      "Applies immediately: a new file is visible to admins only until it is linked. Then pass its document_id to create_grant / update_grant / set_company_fact / ..., or call link_document, so the change points to the real file. " +
+      "The file name is cleaned (no folders, no control characters) and never used as a storage path. " +
+      "In approval mode (default) the bytes are stored but the document is a draft: an admin applies it before anyone can open it. The answer carries the future document_id; pass it to create_grant / update_grant / set_company_fact / link_document now, and applying those applies the upload first. " +
+      "In live mode the document is stored at once, visible to admins only until it is linked. " +
       "The same file (same SHA-256) is not stored twice: the existing document is returned. To upload a corrected version, pass replaces_document_id.",
     inputSchema: {
       type: "object",
@@ -1508,45 +1629,30 @@ export const TOOLS: ToolDef[] = [
       additionalProperties: false,
     },
     handler: async (args, ctx) => {
-      const fileName = str(args, "file_name", true);
-      const folder = str(args, "folder", true);
-      if (!isFolder(folder)) throw new ToolError(`folder must be one of ${DOCUMENT_FOLDERS.join(", ")}`);
-      str(args, "reason", true);
-      const raw = args.content_base64;
-      if (typeof raw !== "string" || raw.length === 0) throw new ToolError("content_base64 is required");
-      if (raw.length > Math.ceil((MAX_INLINE_DOCUMENT_BYTES * 4) / 3) + 8)
-        throw new ToolError("File too large to send inline (max 3 MB). Ask an admin to upload it from /admin.");
-      const clean = raw.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
-      const bytes = new Uint8Array(Buffer.from(clean, "base64"));
-
-      const { sha256Hex } = await import("@/lib/documents.server");
-      const hash = sha256Hex(bytes);
-      const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
-      if (!replacesId) {
-        const { data: same } = await db()
-          .from("documents")
-          .select("*")
-          .eq("sha256", hash)
-          .is("superseded_at", null)
-          .limit(1)
-          .maybeSingle();
-        if (same) return { document: describeDocument(same as DbDocument), already_stored: true };
+      // A draft created by draftUpload (approval mode): the bytes are already in storage.
+      if (has(args, "staged_path")) {
+        if (!ctx.dryRun && !ctx.applyingChangeId) throw new ToolError("staged_path is internal", "forbidden");
+        return applyStagedUpload(args, ctx);
+      }
+      const input = uploadInput(args);
+      if (!input.replacesId) {
+        const same = await sameStoredFile(sha256Hex(input.bytes));
+        if (same) return { document: describeDocument(same), already_stored: true };
       }
       try {
         const doc = await storeDocument(db(), {
-          bytes,
-          fileName,
-          title: str(args, "title"),
-          folder,
-          note: str(args, "note") ?? null,
+          bytes: input.bytes,
+          fileName: input.fileName,
+          title: input.title,
+          folder: input.folder,
+          note: input.note,
           createdBy: ctx.agent.actor,
           via: ctx.agent.via,
-          replacesId,
+          replacesId: input.replacesId,
         });
         return { document: describeDocument(doc), already_stored: false };
       } catch (e) {
-        if (e instanceof DocumentError) throw new ToolError(e.message, e.status === 404 ? "not_found" : e.status === 409 ? "conflict" : "invalid_input");
+        if (e instanceof DocumentError) throw documentFail(e);
         throw e;
       }
     },
@@ -1575,8 +1681,7 @@ export const TOOLS: ToolDef[] = [
       str(args, "reason", true);
       const targets = ["grant_id", "holder_email", "company_fact_id"].filter((k) => has(args, k));
       if (targets.length !== 1) throw new ToolError("Pass exactly one of grant_id, holder_email, company_fact_id");
-      const { data: doc, error } = await db().from("documents").select("*").eq("id", documentId).maybeSingle();
-      if (error) throw new ToolError(error.message, "internal");
+      const doc = await resolveDocument(documentId, { ...ctx, dryRun: true });
       if (!doc) throw new ToolError(`Document ${documentId} not found`, "not_found");
       if (doc.superseded_at) throw new ToolError("This document was replaced by a newer version. Link the latest version.", "conflict");
 
@@ -1599,13 +1704,15 @@ export const TOOLS: ToolDef[] = [
         label = `company fact ${fact.key} (${fact.effective_date})`;
       }
       stage(ctx, {
-        summary: `Link "${doc.title}" to ${label}`,
+        summary: `Link "${doc.title}"${doc.pending ? " (upload waiting for approval)" : ""} to ${label}`,
         entity: "document_links",
         entityId: null,
         before: null,
         after: { document_id: documentId, ...target },
         targetVersion: null,
       });
+      // Applying: a draft upload is applied first, so the link points to a stored file.
+      if (doc.pending) await resolveDocument(documentId, ctx);
       await linkDocument(documentId, target, ctx);
       return { linked: true, document_id: documentId, target };
     },
@@ -1626,7 +1733,7 @@ export const TOOLS: ToolDef[] = [
         sheet: { type: "string", description: "Sheet name (xlsx). Default: the first sheet with a table." },
         mapping: {
           type: "object",
-          description: "Optional: field -> column header, e.g. {\"email\": \"Work email\", \"shares\": \"Nb BSPCE\"}. Fields: email, full_name, shares, equity_type, grant_date, strike_price, vesting_start_date, grant_reference, status, cliff_months, vesting_months, subscription_price.",
+          description: "Optional: field -> column header, e.g. {\"email\": \"Work email\", \"shares\": \"Nb BSPCE\"}. Fields: email, full_name, shares, equity_type, grant_date, strike_price, vesting_start_date, grant_reference, status, cliff_months, vesting_months, vesting_schedule (yearly split: 10/20/30/40, back-loaded or linear), subscription_price.",
         },
         default_equity_type: { type: "string", enum: [...EQUITY_TYPES], description: "Type for rows without a type column." },
         expected_total_shares: { type: "integer", description: "Total the drafts must add up to (checked, reported)." },
@@ -1666,7 +1773,8 @@ export const TOOLS: ToolDef[] = [
         const result = await imp.draftRows(importer, doc, r.rows, r.totals);
         return { document_id: doc.id, kind: "spreadsheet", sheet: r.sheet, mapping: r.mapping, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
       } catch (e) {
-        if (e instanceof imp.ImportError || e instanceof DocumentError) throw new ToolError(e.message, e.status === 429 ? "conflict" : "invalid_input");
+        if (e instanceof DocumentError) throw documentFail(e);
+        if (e instanceof imp.ImportError) throw new ToolError(e.message, e.status === 429 ? "conflict" : "invalid_input");
         throw e;
       }
     },
@@ -1674,6 +1782,185 @@ export const TOOLS: ToolDef[] = [
   // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
   ...KNOWLEDGE_TOOLS,
 ];
+
+/** Every tool, with the approval / live note on each write tool's description. */
+export const TOOLS: ToolDef[] = TOOL_DEFS.map((t) =>
+  t.scope === "write" && !DRAFT_ONLY_TOOLS.has(t.name) ? { ...t, description: `${t.description} ${WRITE_MODE_NOTE}` } : t
+);
+
+// ---------------------------------------------------------------------------
+// attach_document: live upload, draft upload (approval mode), applying a draft
+// ---------------------------------------------------------------------------
+
+/** Validated attach_document arguments. The file name is sanitized: it never builds a path. */
+function uploadInput(args: Args) {
+  const fileName = sanitizeFilename(str(args, "file_name", true));
+  const folder = str(args, "folder", true);
+  if (!isFolder(folder)) throw new ToolError(`folder must be one of ${DOCUMENT_FOLDERS.join(", ")}`);
+  const reason = str(args, "reason", true);
+  const raw = args.content_base64;
+  if (typeof raw !== "string" || raw.length === 0) throw new ToolError("content_base64 is required");
+  if (raw.length > Math.ceil((MAX_INLINE_DOCUMENT_BYTES * 4) / 3) + 8)
+    throw new ToolError("File too large to send inline (max 3 MB). Ask an admin to upload it from /admin.");
+  const clean = raw.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
+  const bytes = new Uint8Array(Buffer.from(clean, "base64"));
+  const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
+  return { fileName, folder, reason, bytes, replacesId, title: str(args, "title"), note: str(args, "note") ?? null };
+}
+
+/** The live document with these bytes, if already stored (same SHA-256 is not stored twice). */
+async function sameStoredFile(hash: string): Promise<DbDocument | null> {
+  const { data, error } = await db().from("documents").select("*").eq("sha256", hash).is("superseded_at", null).limit(1).maybeSingle();
+  if (error) throw dbFail(error);
+  return (data as DbDocument | null) ?? null;
+}
+
+/**
+ * Approval mode: put the bytes in storage (no documents row, so nobody can open them), then draft
+ * the registration for an admin. The document id is chosen now and returned, so later drafts can
+ * point to it; applying any of them applies the upload first.
+ */
+async function draftUpload(args: Args, ctx: ToolContext) {
+  const input = uploadInput(args);
+  const hash = sha256Hex(input.bytes);
+  if (!input.replacesId) {
+    const same = await sameStoredFile(hash);
+    if (same) return { document: describeDocument(same), already_stored: true };
+  } else {
+    const { data: old, error } = await db().from("documents").select("id, superseded_at").eq("id", input.replacesId).maybeSingle();
+    if (error) throw dbFail(error);
+    if (!old) throw new ToolError("The document to replace does not exist.", "not_found");
+    if (old.superseded_at) throw new ToolError("That document was already replaced. Replace its latest version.", "conflict");
+  }
+  const documentId = randomUUID();
+  let staged: Awaited<ReturnType<typeof stageDocumentBytes>>;
+  try {
+    staged = await stageDocumentBytes(db(), { bytes: input.bytes, fileName: input.fileName, folder: input.folder, id: documentId });
+  } catch (e) {
+    if (e instanceof DocumentError) throw documentFail(e);
+    throw e;
+  }
+  const draftArgs: Args = {
+    document_id: documentId,
+    file_name: input.fileName,
+    folder: input.folder,
+    ...(input.title ? { title: input.title } : {}),
+    ...(input.note ? { note: input.note } : {}),
+    ...(input.replacesId ? { replaces_document_id: input.replacesId } : {}),
+    reason: input.reason,
+    staged_path: staged.storagePath,
+    sha256: staged.sha256,
+    size_bytes: staged.size,
+  };
+  const { proposeChange } = await import("./approvals");
+  const proposed = await proposeChange("attach_document", draftArgs, ctx.agent);
+  return {
+    ...proposed,
+    document_id: documentId,
+    message:
+      "The file is stored but not registered: an admin must apply this upload before anyone can open it. " +
+      "You can already pass this document_id to other writes: they are drafted against it, and applying one applies the upload first. " +
+      "Pending changes expire after 7 days. Check the status with get_change.",
+  };
+}
+
+/** Dry run or apply of an upload draft. Only reachable from the approval inbox (staged_path is not in the schema). */
+async function applyStagedUpload(args: Args, ctx: ToolContext) {
+  const documentId = uuidArg(args, "document_id");
+  const fileName = sanitizeFilename(str(args, "file_name", true));
+  const folder = str(args, "folder", true);
+  if (!isFolder(folder)) throw new ToolError(`folder must be one of ${DOCUMENT_FOLDERS.join(", ")}`);
+  const storagePath = str(args, "staged_path", true);
+  if (!storagePath.startsWith(`${companyId()}/${folder}/`) || storagePath.includes(".."))
+    throw new ToolError("Staged file is outside this company", "forbidden");
+  const sha256 = str(args, "sha256", true);
+  const title = str(args, "title");
+  const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
+  const size = typeof args.size_bytes === "number" ? args.size_bytes : null;
+
+  const { data: existing, error } = await db().from("documents").select("*").eq("id", documentId).maybeSingle();
+  if (error) throw dbFail(error);
+  stage(ctx, {
+    summary: `Upload "${title ?? fileName}" (${fileName}${size ? `, ${Math.max(1, Math.round(size / 1024))} KB` : ""}) to ${folder}${replacesId ? " as a new version" : ""}`,
+    entity: "documents",
+    entityId: null,
+    before: replacesId ? { replaces_document_id: replacesId } : null,
+    after: { document_id: documentId, file_name: fileName, title: title ?? fileName, folder, sha256, size_bytes: size },
+    targetVersion: null,
+  });
+  if (existing) return { document: describeDocument(existing as DbDocument), already_stored: true };
+  try {
+    const doc = await finalizeUpload(db(), {
+      id: documentId,
+      storagePath,
+      fileName,
+      title,
+      folder,
+      note: str(args, "note") ?? null,
+      createdBy: ctx.agent.actor,
+      via: ctx.agent.via,
+      replacesId,
+      expectedSha256: sha256,
+    });
+    return { document: describeDocument(doc), already_stored: false };
+  } catch (e) {
+    if (e instanceof DocumentError) throw documentFail(e);
+    throw e;
+  }
+}
+
+type DraftRow = {
+  id: string;
+  tool: string;
+  summary: string;
+  status: string;
+  target_entity: string | null;
+  target_id: string | null;
+  proposed_by: string;
+  proposed_via: string | null;
+  created_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  source_document: string | null;
+  document_id: string | null;
+  reason: string | null;
+};
+
+/** A proposed change as a get_audit_log entry. Pure. */
+export function draftAuditEntry(c: DraftRow) {
+  return {
+    kind: "draft" as const,
+    change_id: c.id,
+    created_at: c.created_at,
+    actor: c.proposed_by,
+    action: "PROPOSE",
+    via: c.proposed_via,
+    tool: c.tool,
+    entity: c.target_entity,
+    entity_id: c.target_id,
+    summary: c.summary,
+    status: c.status,
+    decided_by: c.decided_by,
+    decided_at: c.decided_at,
+    decision_note: c.decision_note,
+    source_document: c.source_document,
+    document_id: c.document_id,
+    reason: c.reason,
+  };
+}
+
+/** Writes and drafts in one list, newest first, at most `limit`. Pure. */
+export function mergeAuditEntries<A extends { created_at: string }, B extends { created_at: string }>(
+  writes: A[],
+  drafts: B[],
+  limit: number
+): (A | B)[] {
+  return [...writes, ...drafts]
+    .sort((x, y) => (Date.parse(y.created_at) || 0) - (Date.parse(x.created_at) || 0))
+    .slice(0, limit);
+}
 
 function describeDocument(d: DbDocument) {
   return {
@@ -1721,6 +2008,61 @@ function describeChange(c: {
   };
 }
 
+/**
+ * Strike tiers recorded with a real price. Without them the fallback tier is "Not recorded yet" at
+ * 0 and every grant would be flagged. (B's lib/vesting-defaults.ts exports strikeTiersConfigured
+ * for the same rule; wire it here after both branches merge.)
+ */
+function strikeTiersRecorded(facts: CompanyFacts): boolean {
+  return facts.strikeTiers.some((t) => Number(t.strikePrice) > 0);
+}
+
+/**
+ * update_grant changes vesting_months but not vesting_yearly_pct: the yearly % to store, or
+ * undefined to keep the current value. Pure.
+ */
+export function yearlyPctForNewLength(
+  current: Pick<DbAllocation, "cliff_months" | "vesting_months" | "vesting_yearly_pct">,
+  patch: { cliff_months?: number | null; vesting_months?: number | null },
+  defaults: CompanyFacts["defaultVesting"]
+): number[] | null | undefined {
+  const cliff = patch.cliff_months !== undefined ? patch.cliff_months : current.cliff_months;
+  const months = patch.vesting_months ?? undefined;
+  const check = (pct: number[] | undefined) =>
+    validateVestingTerms(resolveTerms({ cliffMonths: cliff ?? undefined, totalMonths: months, yearlyPercentages: pct }, defaults)) === null;
+  const kept = current.vesting_yearly_pct?.map(Number) ?? undefined;
+  if (check(kept)) return undefined;
+  if (kept !== undefined && check(undefined)) return null;
+  return [];
+}
+
+/** Same value for a grant column? Numbers compare as numbers (numeric columns come back as strings), arrays element-wise. Pure. */
+export function sameFieldValue(a: unknown, b: unknown): boolean {
+  const empty = (v: unknown) => v === null || v === undefined;
+  if (empty(a) || empty(b)) return empty(a) && empty(b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((x, i) => sameFieldValue(x, b[i]));
+  }
+  if (typeof a === "number" || typeof b === "number") {
+    const x = Number(a);
+    const y = Number(b);
+    return Number.isFinite(x) && Number.isFinite(y) && x === y;
+  }
+  return String(a) === String(b);
+}
+
+/** Keys of `patch` whose value equals the current row's. Pure. */
+export function unchangedFields(current: Record<string, unknown>, patch: Record<string, unknown>): string[] {
+  return Object.keys(patch).filter((k) => sameFieldValue(current[k], patch[k]));
+}
+
+function formatFieldValue(v: unknown): string {
+  if (v === null || v === undefined) return "empty";
+  if (Array.isArray(v)) return v.length ? `[${v.join(", ")}]` : "[] (linear)";
+  return String(v);
+}
+
 function vestingTermsFromArgs(args: Args) {
   const out: { cliffMonths?: number; totalMonths?: number; yearlyPercentages?: number[] } = {};
   const cliff = numArg(args, "cliff_months", { integer: true, min: 0 });
@@ -1763,13 +2105,15 @@ export async function runTool(name: string, args: unknown, ctx: ToolContext): Pr
     return tool.handler(a, ctx);
   }
   return runInTenant(ctx.agent.companyId, async () => {
-    // Approval mode: equity writes become pending changes. Uploading a file is not an equity
-    // change (a new file is visible to admins only), so it applies directly. Imports always draft.
+    // Approval mode: every write becomes a pending change. An upload stores the bytes first (not
+    // registered, so nobody can open them) and drafts the registration. Imports always draft.
+    if (tool.name === "attach_document" && ctx.agent.mode === "approval" && !ctx.applyingChangeId) {
+      return draftUpload(a, ctx);
+    }
     if (
       tool.scope === "write" &&
       (ctx.agent.mode === "approval" || ALWAYS_DRAFT.has(tool.name)) &&
       !ctx.applyingChangeId &&
-      tool.name !== "attach_document" &&
       tool.name !== "import_cap_table"
     ) {
       const { proposeChange } = await import("./approvals");

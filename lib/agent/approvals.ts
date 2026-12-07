@@ -1,7 +1,8 @@
 import "server-only";
-import { tenantDb } from "@/lib/tenant-db";
+import { UUID_RE, tenantDb } from "@/lib/tenant-db";
 import type { DbPendingChange, Json } from "@/lib/database.types";
 import type { AgentIdentity } from "./auth";
+import { dbFail } from "./tool-error";
 import { Staged, ToolError, findTool, runInTenant, type ChangePreview, type ToolContext } from "./tools";
 
 // Approval inbox. An agent token in "approval" mode never writes equity directly: each write tool
@@ -60,12 +61,21 @@ export async function proposeChange(
     .from("pending_changes")
     .select("id", { count: "exact", head: true })
     .eq("status", "pending");
-  if (countErr) throw new ToolError(countErr.message, "internal");
+  if (countErr) throw dbFail(countErr);
   if ((count ?? 0) >= max)
     throw new ToolError(
       `The approval inbox already holds ${count} pending changes. Ask an admin to review them before proposing more.`,
       "conflict"
     );
+
+  // The document_id column points to a stored document. A draft upload (or a change that cites one)
+  // keeps its id in args only, until the upload is applied.
+  let documentId = typeof args.document_id === "string" && UUID_RE.test(args.document_id) ? args.document_id : null;
+  if (documentId) {
+    const { data: doc, error: docErr } = await db.from("documents").select("id").eq("id", documentId).maybeSingle();
+    if (docErr) throw dbFail(docErr);
+    if (!doc) documentId = null;
+  }
 
   const { data, error } = await db
     .from("pending_changes")
@@ -80,13 +90,13 @@ export async function proposeChange(
       proposed_by: agent.actor,
       proposed_via: agent.via,
       source_document: typeof args.source_document === "string" ? args.source_document : null,
-      document_id: typeof args.document_id === "string" ? args.document_id : null,
+      document_id: documentId,
       reason: typeof args.reason === "string" ? args.reason : null,
       batch_id: opts.batchId ?? null,
     })
     .select("id, summary, expires_at")
     .single();
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
 
   return {
     status: "pending_approval",
@@ -127,7 +137,7 @@ export async function applyChange(companyId: string, id: string, adminActor: str
     .is("decided_at", null)
     .select()
     .maybeSingle();
-  if (claimErr) throw new ToolError(claimErr.message, "internal");
+  if (claimErr) throw dbFail(claimErr);
   if (!claimed) throw new ToolError("This change is no longer pending (applied, rejected or expired).", "conflict");
   const change = claimed as DbPendingChange;
   if (change.company_id !== companyId) throw new ToolError("Change not found", "not_found");
@@ -139,7 +149,7 @@ export async function applyChange(companyId: string, id: string, adminActor: str
       .eq("id", id)
       .select()
       .single();
-    if (error) throw new ToolError(error.message, "internal");
+    if (error) throw dbFail(error);
     return data as DbPendingChange;
   };
 
@@ -174,7 +184,7 @@ export async function rejectChange(companyId: string, id: string, adminActor: st
     .eq("status", "pending")
     .select()
     .maybeSingle();
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   if (!data) throw new ToolError("This change is no longer pending.", "conflict");
   return data as DbPendingChange;
 }
@@ -184,7 +194,7 @@ export async function listChanges(companyId: string, status: "pending" | "histor
   let q = tenantDb(companyId).from("pending_changes").select("*").order("created_at", { ascending: false }).limit(limit);
   q = status === "pending" ? q.eq("status", "pending") : q.neq("status", "pending");
   const { data, error } = await q;
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   return data as DbPendingChange[];
 }
 
@@ -197,7 +207,7 @@ export async function applyBatch(companyId: string, batchId: string, adminActor:
     .eq("batch_id", batchId)
     .eq("status", "pending")
     .order("created_at", { ascending: true });
-  if (error) throw new ToolError(error.message, "internal");
+  if (error) throw dbFail(error);
   const results: { id: string; status: string; note: string | null }[] = [];
   for (const { id } of data ?? []) {
     try {

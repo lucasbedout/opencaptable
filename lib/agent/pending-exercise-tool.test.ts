@@ -116,9 +116,11 @@ describe("set_pending_exercise schema", () => {
       properties: Record<string, unknown>;
     };
     expect(schema.additionalProperties).toBe(false);
-    expect(schema.required).toEqual(
-      expect.arrayContaining(["grant_id", "pending_shares", "source_document", "reason"])
-    );
+    expect(schema.required).toEqual(expect.arrayContaining(["grant_id", "pending_shares", "reason"]));
+    // source_document OR document_id: the handler enforces one of them, so neither is schema-required.
+    expect(schema.required).not.toContain("source_document");
+    expect(schema.properties).toHaveProperty("source_document");
+    expect(schema.properties).toHaveProperty("document_id");
     expect(schema.properties).toHaveProperty("expected_date");
     expect(schema.properties).toHaveProperty("note");
     const exercise = findTool("record_exercise")!.inputSchema as { additionalProperties: boolean };

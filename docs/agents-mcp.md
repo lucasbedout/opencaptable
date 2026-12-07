@@ -32,7 +32,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `get_holder` | read | One holder by email, all grants including cancelled, per-grant vesting |
 | `list_holders` | read | All profiles with active share counts |
 | `get_company_facts` | read | Facts in effect with provenance; `include_history` for every row |
-| `get_audit_log` | read | Before/after history with `via`, `approved_by`, `document_id`, newest first |
+| `get_audit_log` | read | Writes (before/after, `via`, `approved_by`, `document_id`) and drafts (status, proposer, client, decider), newest first. `include_drafts: false` for writes only |
 | `search_documents` | read | Find documents by text, folder, grant or holder |
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
@@ -47,15 +47,37 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `set_pending_exercise` | write | Shares committed to exercise, proof not yet on file. `pending_shares: 0` clears it |
 | `set_company_fact` | write | New dated fact: price, FMV, valuation, FD shares, pool, vesting, strike tiers, rounds, scenarios |
 | `link_document` | write | Attach a stored document to a grant, a holder or a company fact |
-| `attach_document` | write | Upload a file (base64, max 3 MB inline). **Applies directly**, see below |
+| `attach_document` | write | Upload a file (base64, max 3 MB inline). In approval mode the upload is a draft too, see below |
 | `import_grant` | write | One holder + grant in one change (adds the holder if new). **Always a draft**, whatever the mode |
 | `import_cap_table` | write | A whole .xlsx / .csv / PDF: stores the file, one `import_grant` draft per row, totals. **Always drafts** |
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
 
+The count above is checked by a test (`lib/agent/qa-fixes.test.ts`): add a row here when you add a tool.
+
 Every write needs a `reason` and either `source_document` (text reference) or `document_id`
 (a file uploaded with `attach_document`, preferred: the change then points to the real file).
+Neither is listed as required in the schema: the server checks that one of them is there.
+
+`update_grant` refuses a change that changes nothing ("No change: shares is already 10000") and
+drafts nothing. Fields already at the requested value are dropped from the change. When only
+`vesting_months` changes and the grant's yearly percentages no longer fit the new length, they
+fall back to the company default, or to linear when the default does not fit either.
+
+### Rate limits
+
+`/api/mcp` and `/api/agent/*` allow 60 requests per minute per token, and 20 per minute per IP for
+calls without a valid token. Over the limit the answer is HTTP 429 with `Retry-After` (seconds) and
+a JSON body (JSON-RPC error `-32029` on `/api/mcp`, `{"error": "rate_limited"}` on the REST mirror).
+The counters live in Postgres (`rate_limit_hit`), so they hold across serverless instances. If the
+counter cannot be reached the call is refused (fail closed).
+
+### Errors
+
+Tool errors are JSON: `{error, message}` with a 4xx / 5xx status on the REST mirror, `isError: true`
+on MCP. Raw database or storage messages are logged on the server and never returned. A request
+that an upstream firewall blocks comes back as `invalid_input`, not as an HTML page.
 
 ### Approval mode (default)
 
@@ -69,8 +91,10 @@ Every write needs a `reason` and either `source_document` (text reference) or `d
 - Pending changes expire after 7 days. At most 50 can wait at once.
 - Applied changes are audited with the agent as actor, `via` = its channel, and `approved_by` =
   the admin.
-- `attach_document` is the one write that applies directly: a new file is visible to admins only
-  until it is linked, and linking (`link_document`, or `document_id` on a write) goes through approval.
+- `attach_document` drafts too. The bytes go to storage at once under an id-based path, with no
+  `documents` row, so nobody can open them. The answer carries the future `document_id`: pass it to
+  later writes right away. Applying any of those applies the upload first (same admin). A rejected
+  or expired upload leaves its bytes in storage, unregistered (files are never deleted).
 
 ### Importing a cap table
 
@@ -100,6 +124,9 @@ The audit trigger copies `changed_via`, `approved_by` and `document_id` into `eq
   made by the database (RLS).
 - Objects live under `<company_id>/`. A holder sees the documents linked to their own grants or
   membership, on their dashboard. Admins of the company see all of it. Unlinked files are admin-only.
+- File names are cleaned (`lib/filenames.ts`: no folders, no control characters, max 200
+  characters, extension kept) and only used as the display and download name. Storage paths are
+  `<company_id>/<folder>/<document id>.<ext>`, built from ids.
 - Never deleted, never edited: a new version (`replaces_document_id`) supersedes the old one and
   takes over its links. Same bytes (SHA-256) are not stored twice.
 - Accepted: PDF, PNG, JPEG, DOCX, XLSX. The server checks the file's first bytes, not just the
@@ -166,7 +193,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 20 tools
+                    lib/agent/tools.ts  validation + the 25 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id
@@ -244,6 +271,8 @@ Full list: `.env.local.example`.
 |---|---|
 | `401` from `/api/mcp` | Header is exactly `Authorization: Bearer eqa_...`; token not revoked |
 | Tool returns `forbidden` | Token lacks `write` |
+| `429` with `Retry-After` | More than 60 calls a minute on this token. Wait, then retry |
+| `update_grant`: "No change" | The grant already has those values. Nothing was drafted |
 | Write returns `pending_approval` | Expected in approval mode. An admin applies it in Drafted changes |
 | Change `failed` on Apply: "data changed after" | Someone changed the row meanwhile. Reject it; the agent proposes again |
 | "The approval inbox already holds 50" | Review the inbox before the agent proposes more |
