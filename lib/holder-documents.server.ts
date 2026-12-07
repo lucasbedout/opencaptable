@@ -3,7 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import type { HolderDocument } from "@/components/your-documents";
 
 /**
- * Documents of the active company linked to this user's own grants or profile, current versions only. Uses the user's
+ * Documents of the active company linked to this user's own grants or profile, current versions only,
+ * never archived ones. Uses the user's
  * own session, so RLS applies on top of the explicit filter. An admin's own dashboard also shows
  * only their own documents, never the whole store.
  */
@@ -26,6 +27,7 @@ export async function getHolderDocuments(companyId: string, userId: string): Pro
     .eq("company_id", companyId)
     .in("id", ids)
     .is("superseded_at", null)
+    .is("archived_at", null)
     .order("created_at", { ascending: false });
   return (docs ?? []) as HolderDocument[];
 }

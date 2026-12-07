@@ -289,6 +289,23 @@ describe("Documents and storage", () => {
     });
   }
 
+  it("an archived document is hidden from its holder, still readable by admins, never deleted", async () => {
+    const id = await makeDoc(ACME, "Acme archived letter Bruno", GRANTS.acmeBruno);
+    expect(await canRead("acmeHolder", id)).toBe(true);
+    const svc = serviceClient();
+    const { error } = await svc
+      .from("documents")
+      .update({ archived_at: new Date().toISOString(), archived_by: "test:isolation", changed_via: "test" })
+      .eq("id", id);
+    expect(error).toBeNull();
+    expect(await canRead("acmeHolder", id)).toBe(false);
+    expect(await canDownload("acmeHolder", id)).toBe(false);
+    expect(await canRead("acmeAdmin", id)).toBe(true);
+    expect((await svc.from("documents").delete().eq("id", id)).error).not.toBeNull();
+    // Archiving does not open other columns: documents stay immutable.
+    expect((await svc.from("documents").update({ title: "renamed" }).eq("id", id)).error).not.toBeNull();
+  });
+
   it("a colleague in the same company cannot open another holder's document", async () => {
     const chloe = (await signIn(PEOPLE.chloe.email)).client;
     expect((await chloe.from("documents").select("id").eq("id", fixtures.acmeLinkedDoc)).data).toHaveLength(0);

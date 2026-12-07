@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actorLabel, describeChange, viaLabel, type AuditEntry } from "./activity";
+import { actorLabel, describeChange, describeDecision, mergeActivity, viaLabel, type AuditEntry, type ChangeDecision } from "./activity";
 
 // Fictitious data only (Acme SAS).
 const people = { "u-1": "Alice Martin" };
@@ -95,5 +95,36 @@ describe("activity sentences", () => {
     expect(describeChange(entry({ entity: "profiles", action: "UPDATE", before: p, after: { ...p, role: "admin" } }), people)).toBe(
       "made Alice Martin an admin"
     );
+  });
+});
+
+describe("archive and decisions", () => {
+  it("describes archiving and restoring a document", () => {
+    const doc = { title: "Bad upload", superseded_at: null };
+    expect(
+      describeChange(entry({ entity: "documents", action: "UPDATE", before: { ...doc, archived_at: null }, after: { ...doc, archived_at: "2026-12-07T10:00:00Z" } }), people)
+    ).toBe('archived "Bad upload" (hidden from holders, file kept)');
+    expect(
+      describeChange(entry({ entity: "documents", action: "UPDATE", before: { ...doc, archived_at: "2026-12-07T10:00:00Z" }, after: { ...doc, archived_at: null } }), people)
+    ).toBe('restored "Bad upload" from the archive');
+  });
+
+  it("describes a rejection and merges it into the log by time", () => {
+    const d: ChangeDecision = {
+      id: "c-1",
+      tool: "create_grant",
+      summary: "Grant 200 BSPCE to Alice Martin",
+      status: "rejected",
+      proposed_by: "agent:legal-bot",
+      decided_by: "admin:owner@acme.test",
+      decided_at: "2026-12-05T11:00:00Z",
+      decision_note: "Wrong date",
+    };
+    expect(describeDecision(d)).toBe("rejected legal-bot's draft: Grant 200 BSPCE to Alice Martin");
+    const items = mergeActivity(
+      [entry({ id: 2, created_at: "2026-12-05T12:00:00Z" }), entry({ id: 1, created_at: "2026-12-05T10:00:00Z" })],
+      [d, { ...d, id: "c-2", decided_at: null }]
+    );
+    expect(items.map((i) => i.key)).toEqual(["a:2", "d:c-1", "a:1"]);
   });
 });

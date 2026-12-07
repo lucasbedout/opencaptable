@@ -1,10 +1,15 @@
 // Admin document store.
-//   GET  /api/admin/documents[?all=1]  -> documents (latest versions unless all) with their links
+//   GET  /api/admin/documents[?all=1][&archived=1]
+//        -> documents (latest versions unless all; archived ones only with archived=1) with their links
+//           and archivedCount
 //   POST /api/admin/documents { action: "prepare", folder, fileName }               -> signed upload URL
 //   POST /api/admin/documents { action: "finalize", path, folder, fileName, title?, note?, replacesId?, link? }
 //   POST /api/admin/documents { action: "link", documentId, allocationId | profileId | companyFactId }
 //   POST /api/admin/documents { action: "unlink", linkId }
+//   POST /api/admin/documents { action: "archive" | "unarchive", documentId }   (owner only)
 // Admin actions apply directly (admins are the approvers). Every one is audited by DB triggers.
+// Nothing is deleted: archiving hides a document from holders and from the default list, the row
+// and the file stay, and the owner can restore it.
 import { NextResponse } from "next/server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import type { TenantDb } from "@/lib/tenant-db";
@@ -45,17 +50,22 @@ async function addLink(supabase: TenantDb, documentId: string, target: Target, a
 export async function GET(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
-  const all = new URL(request.url).searchParams.get("all") === "1";
+  const params = new URL(request.url).searchParams;
+  const all = params.get("all") === "1";
+  const withArchived = params.get("archived") === "1";
   const supabase = auth.ctx.db;
   let q = supabase.from("documents").select("*").order("created_at", { ascending: false }).limit(500);
   if (!all) q = q.is("superseded_at", null);
-  const { data: docs, error } = await q;
+  if (!withArchived) q = q.is("archived_at", null);
+  let cq = supabase.from("documents").select("id", { count: "exact", head: true }).not("archived_at", "is", null);
+  if (!all) cq = cq.is("superseded_at", null);
+  const [{ data: docs, error }, { count: archivedCount }] = await Promise.all([q, cq]);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   const ids = (docs ?? []).map((d) => d.id);
   const { data: links } = ids.length
     ? await supabase.from("document_links").select("*").in("document_id", ids).is("removed_at", null)
     : { data: [] };
-  return NextResponse.json({ documents: docs ?? [], links: links ?? [] });
+  return NextResponse.json({ documents: docs ?? [], links: links ?? [], archivedCount: archivedCount ?? 0 });
 }
 
 export async function POST(request: Request) {
@@ -100,6 +110,9 @@ export async function POST(request: Request) {
         const documentId = typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
         const target = targetFrom(body);
         if (!documentId || !target) return NextResponse.json({ error: "documentId and one target are required" }, { status: 400 });
+        const { data: doc } = await auth.ctx.db.from("documents").select("id, archived_at").eq("id", documentId).maybeSingle();
+        if (!doc) return NextResponse.json({ error: "Document not found" }, { status: 404 });
+        if (doc.archived_at) return NextResponse.json({ error: "This document is archived. Restore it before linking it." }, { status: 409 });
         return NextResponse.json({ linkId: await addLink(auth.ctx.db, documentId, target, auth.actor) });
       }
       case "unlink": {
@@ -112,6 +125,24 @@ export async function POST(request: Request) {
           .is("removed_at", null);
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         return NextResponse.json({ ok: true });
+      }
+      case "archive":
+      case "unarchive": {
+        // Owners only (the button is shown to owners only). requireAdmin already enforced MFA (aal2).
+        if (auth.ctx.role !== "owner") return NextResponse.json({ error: "Only the owner can archive or restore documents." }, { status: 403 });
+        const documentId = typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
+        if (!documentId) return NextResponse.json({ error: "documentId is required" }, { status: 400 });
+        const archive = body.action === "archive";
+        let uq = auth.ctx.db
+          .from("documents")
+          .update({ archived_at: archive ? new Date().toISOString() : null, archived_by: auth.actor, changed_via: "admin-ui" })
+          .eq("id", documentId);
+        uq = archive ? uq.is("archived_at", null) : uq.not("archived_at", "is", null);
+        const { data, error } = await uq.select("id, archived_at");
+        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        if (!data?.length)
+          return NextResponse.json({ error: archive ? "Document not found or already archived" : "Document not found or not archived" }, { status: 404 });
+        return NextResponse.json({ document: data[0] });
       }
       default:
         return NextResponse.json({ error: "Unknown action" }, { status: 400 });

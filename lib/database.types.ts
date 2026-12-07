@@ -516,6 +516,8 @@ export type Database = {
       }
       documents: {
         Row: {
+          archived_at: string | null
+          archived_by: string | null
           changed_via: string | null
           company_id: string
           created_at: string
@@ -534,6 +536,8 @@ export type Database = {
           title: string
         }
         Insert: {
+          archived_at?: string | null
+          archived_by?: string | null
           changed_via?: string | null
           company_id?: string
           created_at?: string
@@ -552,6 +556,8 @@ export type Database = {
           title: string
         }
         Update: {
+          archived_at?: string | null
+          archived_by?: string | null
           changed_via?: string | null
           company_id?: string
           created_at?: string

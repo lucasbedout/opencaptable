@@ -1,26 +1,41 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, FileText, Loader2, User } from "lucide-react";
+import { Bot, FileText, Loader2, User, XCircle } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { actorKind, actorLabel, describeChange, viaLabel, type AuditEntry } from "@/lib/activity";
+import {
+  actorKind,
+  actorLabel,
+  describeChange,
+  describeDecision,
+  mergeActivity,
+  viaLabel,
+  type AuditEntry,
+  type ChangeDecision,
+} from "@/lib/activity";
 
 export function ActivityPanel() {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [decisions, setDecisions] = useState<ChangeDecision[]>([]);
   const [people, setPeople] = useState<Record<string, string>>({});
   const [docs, setDocs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (before?: number) => {
+  const load = useCallback(async (before?: AuditEntry) => {
     setLoading(true);
     try {
-      const r = await fetch(`/api/admin/activity${before ? `?before=${before}` : ""}`);
+      const qs = before ? `?before=${before.id}&beforeAt=${encodeURIComponent(before.created_at)}` : "";
+      const r = await fetch(`/api/admin/activity${qs}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Failed to load");
       setEntries((prev) => (before ? [...prev, ...d.entries] : d.entries));
+      setDecisions((prev) => {
+        const next = before ? [...prev, ...(d.decisions ?? [])] : d.decisions ?? [];
+        return next.filter((x: ChangeDecision, i: number, all: ChangeDecision[]) => all.findIndex((y) => y.id === x.id) === i);
+      });
       setPeople((prev) => ({ ...prev, ...d.people }));
       setDocs((prev) => ({ ...prev, ...d.documents }));
       setMore(d.entries.length === 100);
@@ -40,18 +55,38 @@ export function ActivityPanel() {
       <CardHeader>
         <CardTitle>Activity</CardTitle>
         <CardDescription>
-          Every change to grants, holders, company facts and documents: who made it, how, and on which document. This log
-          cannot be edited or deleted.
+          Every change to grants, holders, company facts and documents: who made it, how, and on which document. Rejected
+          drafts show who rejected them and why. This log cannot be edited or deleted.
         </CardDescription>
       </CardHeader>
       <CardContent>
         {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
         <ul className="divide-y divide-border">
-          {entries.map((e) => {
+          {mergeActivity(entries, decisions).map((item) => {
+            if (item.kind === "decision") {
+              const d = item.decision;
+              return (
+                <li key={item.key} className="py-3 flex gap-3">
+                  <div className="mt-0.5 shrink-0 text-muted-foreground">
+                    <XCircle className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-foreground">
+                      <span className="font-medium">{d.decided_by ? actorLabel(d.decided_by) : "An admin"}</span> {describeDecision(d)}
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                      {d.decision_note && <span> · {d.status === "rejected" ? "Reason" : "Note"}: {d.decision_note}</span>}
+                    </p>
+                  </div>
+                </li>
+              );
+            }
+            const e = item.entry;
             const kind = actorKind(e.actor);
             const via = viaLabel(e.via);
             return (
-              <li key={e.id} className="py-3 flex gap-3">
+              <li key={item.key} className="py-3 flex gap-3">
                 <div className="mt-0.5 shrink-0 text-muted-foreground">
                   {kind === "agent" ? <Bot className="h-4 w-4" /> : <User className="h-4 w-4" />}
                 </div>
@@ -107,7 +142,7 @@ export function ActivityPanel() {
         )}
         {!loading && more && entries.length > 0 && (
           <div className="flex justify-center pt-3">
-            <Button variant="outline" size="sm" onClick={() => load(entries[entries.length - 1].id)}>
+            <Button variant="outline" size="sm" onClick={() => load(entries[entries.length - 1])}>
               Load older
             </Button>
           </div>

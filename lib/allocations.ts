@@ -1,7 +1,8 @@
 // Mapping between DB rows, the JSON the API returns, and the client Allocation.
 import type { DbAllocation } from "@/lib/database.types";
 import type { Allocation, EquityType } from "@/lib/calculations";
-import { parseDateOnly } from "@/lib/calculations";
+import { calculateAllocation, parseDateOnly, resolveTerms, todayUTC, vestedSharesAt } from "@/lib/calculations";
+import type { CompanyFacts, VestingTerms } from "@/lib/company-facts";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
 
 export interface ApiAllocation {
@@ -124,4 +125,108 @@ export function apiToAllocation(a: ApiAllocation): Allocation {
     pendingExerciseDate: a.pendingExerciseDate ? parseDateOnly(a.pendingExerciseDate) : null,
     pendingExerciseNote: a.pendingExerciseNote ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Admin display: one grant's position today, and what a departure date does to it.
+// ---------------------------------------------------------------------------
+
+/** One grant as the admin tables show it. All counts are shares. */
+export interface GrantPosition {
+  /** Shares on the grant letter. */
+  granted: number;
+  /** Vested today (stops at the departure date). Exercised shares always count as vested. */
+  vested: number;
+  exercised: number;
+  lapsed: number;
+  /** Unvested shares lost at a past departure date. */
+  forfeited: number;
+  /** Still held and not exercised: granted - lapsed - forfeited - exercised. */
+  remaining: number;
+  terminationDate: string | null;
+}
+
+export function grantPosition(row: DbAllocation, facts: CompanyFacts, now: Date = todayUTC()): GrantPosition {
+  const calc = calculateAllocation(apiToAllocation(dbToApi(row)), facts, now);
+  const lapsed = row.lapsed_shares ?? 0;
+  const forfeited = Math.max(0, row.shares - lapsed - calc.shares);
+  return {
+    granted: row.shares,
+    vested: calc.vestedShares,
+    exercised: calc.exercisedShares,
+    lapsed,
+    forfeited,
+    remaining: Math.max(0, calc.shares - calc.exercisedShares),
+    terminationDate: row.termination_date ?? null,
+  };
+}
+
+/** What setting (or clearing) a departure date does to one grant. */
+export interface TerminationImpact {
+  grantId: string;
+  shares: number;
+  terminationBefore: string | null;
+  terminationAfter: string | null;
+  /** Vested on the departure date (all held shares when the date is cleared). */
+  vestedAtTermination: number;
+  /** Unvested shares that stop vesting and are forfeited on that date. */
+  forfeited: number;
+  /** Forfeited before the change (0 when no date was set). */
+  forfeitedBefore: number;
+}
+
+type TerminationGrant = Pick<
+  DbAllocation,
+  "id" | "shares" | "grant_date" | "vesting_start_date" | "cliff_months" | "vesting_months" | "vesting_yearly_pct" | "lapsed_shares" | "termination_date"
+>;
+
+function forfeitedAt(grant: TerminationGrant, date: string | null, defaults: VestingTerms): { vested: number; forfeited: number } {
+  const held = grant.shares - (grant.lapsed_shares ?? 0);
+  if (!date) return { vested: held, forfeited: 0 };
+  const terms = resolveTerms(
+    {
+      ...(grant.cliff_months != null ? { cliffMonths: grant.cliff_months } : {}),
+      ...(grant.vesting_months != null ? { totalMonths: grant.vesting_months } : {}),
+      ...(grant.vesting_yearly_pct != null ? { yearlyPercentages: grant.vesting_yearly_pct.map(Number) } : {}),
+    },
+    defaults
+  );
+  const end = parseDateOnly(date);
+  const vested = vestedSharesAt(
+    { shares: grant.shares, vestingStartDate: parseDateOnly(grant.vesting_start_date ?? grant.grant_date), terminationDate: end, lapsedShares: grant.lapsed_shares ?? 0 },
+    terms,
+    end
+  );
+  return { vested, forfeited: Math.max(0, held - vested) };
+}
+
+export function terminationImpact(grant: TerminationGrant, terminationAfter: string | null, defaults: VestingTerms): TerminationImpact {
+  const after = forfeitedAt(grant, terminationAfter, defaults);
+  const before = forfeitedAt(grant, grant.termination_date ?? null, defaults);
+  return {
+    grantId: grant.id,
+    shares: grant.shares,
+    terminationBefore: grant.termination_date ?? null,
+    terminationAfter,
+    vestedAtTermination: after.vested,
+    forfeited: after.forfeited,
+    forfeitedBefore: before.forfeited,
+  };
+}
+
+/** A holder's departure, from their active grants: set when every active grant carries a date. */
+export interface HolderDeparture {
+  terminationDate: string;
+  /** "left" once the date is today or past, "leaving" before. */
+  status: "left" | "leaving";
+}
+
+export function holderDeparture(
+  grants: Pick<DbAllocation, "termination_date" | "cancelled_at">[],
+  today: string = new Date().toISOString().slice(0, 10)
+): HolderDeparture | null {
+  const active = grants.filter((g) => !g.cancelled_at);
+  if (!active.length || active.some((g) => !g.termination_date)) return null;
+  const terminationDate = active.map((g) => g.termination_date as string).sort().at(-1)!;
+  return { terminationDate, status: terminationDate <= today ? "left" : "leaving" };
 }
