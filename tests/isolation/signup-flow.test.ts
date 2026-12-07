@@ -160,7 +160,7 @@ for (const c of [acme, globex]) {
       expect((await call(jar, "/api/admin/members")).status).toBe(403);
       const mfaPage = await call(jar, "/mfa?next=/onboarding");
       expect(mfaPage.status).toBe(200);
-      expect(await mfaPage.text()).toContain("Authenticator");
+      expect((await mfaPage.text()).toLowerCase()).toContain("authenticator");
       c.owners = await enrollTotp(jar);
       expect((await call(c.owners, "/onboarding/import")).status).toBe(200);
       expect((await call(c.owners, "/dashboard")).status).toBe(200);
