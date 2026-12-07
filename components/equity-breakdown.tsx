@@ -7,7 +7,7 @@ import { EquityCalculations, LegacyEquityData, formatCurrency, formatNumber, for
 import { useCompanyFacts } from "@/components/company-facts-provider";
 import { MILESTONES } from "@/lib/milestones";
 import { formatAmount } from "@/lib/pending-exercise";
-import { appConfig } from "@/lib/app-config";
+import { useBrand } from "@/components/company-brand";
 
 interface EquityBreakdownProps {
   data: LegacyEquityData;
@@ -125,6 +125,7 @@ const CliffCountdownRing = ({
 };
 
 export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
+  const brand = useBrand();
   const vestingProgressPercent = calculations.vestingPercentage;
   const milestones = getMilestones(
     calculations.monthsEmployed,
@@ -342,8 +343,8 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
                 <Clock className="h-3.5 w-3.5 text-muted-foreground" />
                 <span className="text-xs text-muted-foreground">
                   {Math.floor(calculations.monthsEmployed / 12) >= 1
-                    ? `${Math.floor(calculations.monthsEmployed / 12)}y ${calculations.monthsEmployed % 12}m at ${appConfig().companyShortName}`
-                    : `${calculations.monthsEmployed}m at ${appConfig().companyShortName}`
+                    ? `${Math.floor(calculations.monthsEmployed / 12)}y ${calculations.monthsEmployed % 12}m at ${brand.companyShortName}`
+                    : `${calculations.monthsEmployed}m at ${brand.companyShortName}`
                   }
                 </span>
               </div>

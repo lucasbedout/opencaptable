@@ -1,9 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { buildChatContext } from "@/lib/chat-context.server";
 import { getCompanyFacts } from "@/lib/company-facts.server";
-import { appConfig } from "@/lib/app-config";
-import { createClient } from "@/lib/supabase/server";
-import { allowedEmailDomains, hasAllowedDomain } from "@/lib/auth-config";
+import { getCompanyContext } from "@/lib/tenant";
+import { brandFor } from "@/lib/brand.server";
+import { limitOr429 } from "@/lib/admin-guard";
 
 // Initialize Anthropic client - will use ANTHROPIC_API_KEY env var
 let anthropic: Anthropic | null = null;
@@ -38,24 +38,18 @@ You should NEVER:
 
 export async function POST(request: Request) {
   try {
-    // SECURITY: Require authentication for chat API
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    // SECURITY: members of a company only; the context is that company's facts.
+    const ctx = await getCompanyContext();
 
-    if (!user) {
+    if (!ctx) {
       return new Response(
         JSON.stringify({ error: "Authentication required" }),
         { status: 401, headers: { "Content-Type": "application/json" } }
       );
     }
 
-    // Double-check email domain
-    if (allowedEmailDomains().length > 0 && !hasAllowedDomain(user.email)) {
-      return new Response(
-        JSON.stringify({ error: "Access denied" }),
-        { status: 403, headers: { "Content-Type": "application/json" } }
-      );
-    }
+    const limited = await limitOr429(`chat:${ctx.user.id}`, 60, 3600);
+    if (limited) return limited;
 
     if (!anthropic) {
       return new Response(
@@ -79,7 +73,7 @@ export async function POST(request: Request) {
     );
 
     // Figures come from the database at request time (no company data in code).
-    const system = systemPrompt(buildChatContext(await getCompanyFacts()), appConfig().companyName);
+    const system = systemPrompt(buildChatContext(await getCompanyFacts(ctx.companyId), brandFor(ctx)), brandFor(ctx).companyName);
 
     // Create streaming response
     const encoder = new TextEncoder();

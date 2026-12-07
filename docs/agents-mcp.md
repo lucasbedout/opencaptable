@@ -6,6 +6,10 @@ hosted MCP server. By default an agent's write is **drafted, not applied**: it w
 with who made it and how ("via MCP (Claude Code)"). Decisions: [ADR-0003](adr/0003-agents-write-equity-to-db.md),
 [ADR-0004](adr/0004-approval-inbox-and-documents.md).
 
+**One token, one company (ADR-0006).** A token belongs to the company it was created in. The
+server reads the company from the token, never from a request: every tool only sees and changes
+that company, and tools reject arguments they do not declare (there is no company argument).
+
 ## 1. Try it
 
 | What | How |
@@ -14,13 +18,13 @@ with who made it and how ("via MCP (Claude Code)"). Decisions: [ADR-0003](adr/00
 | REST mirror | `GET /api/agent/tools`, `POST /api/agent/<tool_name>` with JSON args |
 | Connect Claude Code | `claude mcp add --transport http equity <NEXT_PUBLIC_APP_URL>/api/mcp --header "Authorization: Bearer <token>"` |
 | First call | ask the agent to run `get_cap_table` and walk through the warnings |
-| New token (approval mode) | `node --env-file=.env.prod bin/agent-token.mjs create <name> read write` |
-| Let a trusted agent write directly | `node --env-file=.env.prod bin/agent-token.mjs mode <name> live` |
-| Back to approval | `node --env-file=.env.prod bin/agent-token.mjs mode <name> approval` |
-| Revoke | `node --env-file=.env.prod bin/agent-token.mjs revoke <name>` |
+| New token (approval mode) | Owner: `/admin` → Company → Connected agents → Create token. Or `node --env-file=.env.prod bin/agent-token.mjs create <name> read write [--company <uuid>]` |
+| Let a trusted agent write directly | Owner: "Make live" in Connected agents, or `... agent-token.mjs mode <name> live` |
+| Back to approval | "Require approval", or `... agent-token.mjs mode <name> approval` |
+| Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (20)
+### Tools (22)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -33,8 +37,8 @@ with who made it and how ("via MCP (Claude Code)"). Decisions: [ADR-0003](adr/00
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
 | `get_change` | read | One proposed change: preview, status, the admin's note, the result |
-| `upsert_holder` | write | Create a holder (login + profile, no email sent) or rename one |
-| `change_holder_email` | write | Move a holder to a new email; grants stay attached |
+| `upsert_holder` | write | Add a holder to this company (login created if needed, no email sent) or rename them here |
+| `change_holder_email` | write | Move a holder to a new email; grants stay attached. Refused if the person belongs to another company |
 | `create_grant` | write | Record a grant from a signed or promised document |
 | `update_grant` | write | Correct or amend fields; previous values stay in the audit log |
 | `cancel_grant` | write | Soft-cancel (duplicates, never signed, forfeited) |
@@ -44,6 +48,8 @@ with who made it and how ("via MCP (Claude Code)"). Decisions: [ADR-0003](adr/00
 | `set_company_fact` | write | New dated fact: price, FMV, valuation, FD shares, pool, vesting, strike tiers, rounds, scenarios |
 | `link_document` | write | Attach a stored document to a grant, a holder or a company fact |
 | `attach_document` | write | Upload a file (base64, max 3 MB inline). **Applies directly**, see below |
+| `import_grant` | write | One holder + grant in one change (adds the holder if new). **Always a draft**, whatever the mode |
+| `import_cap_table` | write | A whole .xlsx / .csv / PDF: stores the file, one `import_grant` draft per row, totals. **Always drafts** |
 
 Every write needs a `reason` and either `source_document` (text reference) or `document_id`
 (a file uploaded with `attach_document`, preferred: the change then points to the real file).
@@ -63,6 +69,17 @@ Every write needs a `reason` and either `source_document` (text reference) or `d
 - `attach_document` is the one write that applies directly: a new file is visible to admins only
   until it is linked, and linking (`link_document`, or `document_id` on a write) goes through approval.
 
+### Importing a cap table
+
+`import_cap_table` takes `file_name`, `content_base64` (max 3 MB) and `reason`; optional `sheet`,
+`mapping` (field to column header, e.g. `{"email": "Work email", "shares": "Nb BSPCE"}`),
+`default_equity_type` and `expected_total_shares`. Spreadsheets are parsed without AI and the
+columns are guessed from English or French headers. A PDF is read to text locally and structured by
+an AI model (the company's own key, or the free default capped per company per month). The answer
+lists the drafts, the rows skipped with their problems, and the totals by type compared with a
+"Total" line in the file or `expected_total_shares`. Nothing changes until an admin applies the
+batch in `/admin` → Drafted changes or `/onboarding/import`.
+
 ### Attribution ("via MCP (Claude)")
 
 At `initialize`, the server records the MCP client's name (`clientInfo.title` or `.name`, e.g.
@@ -78,8 +95,8 @@ The audit trigger copies `changed_via`, `approved_by` and `document_id` into `eq
 - Private bucket `equity-documents`; no storage policies, so only the server (service role) reads
   it. Downloads are 2-minute signed URLs handed out by `/api/documents/<id>` after an access check
   made by the database (RLS).
-- A holder sees the documents linked to their own grants or profile, on their dashboard. Admins
-  see all. Unlinked files are admin-only.
+- Objects live under `<company_id>/`. A holder sees the documents linked to their own grants or
+  membership, on their dashboard. Admins of the company see all of it. Unlinked files are admin-only.
 - Never deleted, never edited: a new version (`replaces_document_id`) supersedes the old one and
   takes over its links. Same bytes (SHA-256) are not stored twice.
 - Accepted: PDF, PNG, JPEG, DOCX, XLSX. The server checks the file's first bytes, not just the

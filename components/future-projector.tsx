@@ -9,7 +9,7 @@ import { Slider } from "@/components/ui/slider";
 import { useCompanyFacts } from "@/components/company-facts-provider";
 import { scenarioShares } from "@/lib/company-facts";
 import { formatCurrency, formatNumber } from "@/lib/calculations";
-import { appConfig } from "@/lib/app-config";
+import { useBrand } from "@/components/company-brand";
 
 interface FutureProjectorProps {
   totalShares: number;
@@ -31,6 +31,7 @@ const SCENARIO_SURFACES = [
 const surfaceFor = (index: number) => SCENARIO_SURFACES[index % SCENARIO_SURFACES.length];
 
 export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorProps) {
+  const brand = useBrand();
   const [valuationIndex, setValuationIndex] = useState(0);
   const facts = useCompanyFacts();
   const scenarios = facts.projectionScenarios.map((s) => ({ ...s, ...scenarioShares(facts, s) }));
@@ -173,7 +174,7 @@ export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorPr
                 <span className="text-xl">{currentScenario.emoji}</span>
                 <span className="text-sm font-medium">
                   {currentScenario.company
-                    ? `If ${appConfig().companyShortName} reached ${currentScenario.company} level`
+                    ? `If ${brand.companyShortName} reached ${currentScenario.company} level`
                     : /today/i.test(currentScenario.label)
                       ? "Your equity today"
                       : `At ${currentScenario.label} stage`

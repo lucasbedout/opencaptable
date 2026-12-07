@@ -1,17 +1,16 @@
-import { createAdminClient } from "@/lib/supabase/admin";
 import "server-only";
+import { tenantDb } from "@/lib/tenant-db";
 import { factsFromRows, type CompanyFacts, type CompanyFactRow } from "@/lib/company-facts";
 import { defaultCompanyFacts } from "@/lib/default-facts";
 
 /**
- * Load the company facts in effect today from the `company_facts` table.
+ * Load one company's facts in effect today from the `company_facts` table.
  * Falls back to neutral defaults (flagged source: "code-fallback") for missing keys or if the
  * table cannot be read. Company figures never live in code.
  */
-export async function getCompanyFacts(asOf: Date = new Date()): Promise<CompanyFacts> {
+export async function getCompanyFacts(companyId: string, asOf: Date = new Date()): Promise<CompanyFacts> {
   try {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase
+    const { data, error } = await tenantDb(companyId)
       .from("company_facts")
       .select("key, value, effective_date, source_document, created_by, created_at");
     if (error) {

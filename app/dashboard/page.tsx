@@ -1,10 +1,13 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { getUserWithProfile } from "@/lib/supabase/server";
 import { DashboardClient } from "./dashboard-client";
 import { getCompanyFacts, publicFacts } from "@/lib/company-facts.server";
 import { CompanyFactsProvider } from "@/components/company-facts-provider";
+import { CompanyBrandProvider } from "@/components/company-brand";
 import { getHolderDocuments } from "@/lib/holder-documents.server";
+import { pageContext, viewerFor } from "@/lib/viewer.server";
+import { brandFor } from "@/lib/brand.server";
+
+export const dynamic = "force-dynamic";
 
 export default async function DashboardPage({
   searchParams,
@@ -13,36 +16,37 @@ export default async function DashboardPage({
 }) {
   const params = await searchParams;
 
-  // Everything on this page (company figures included) is for logged-in team members only.
-  // That includes the legacy "shared view" (?shares=&granted=), which used to render without auth.
-  const { user, profile } = await getUserWithProfile();
-  if (!user) {
-    redirect("/login");
-  }
-
-  const facts = publicFacts(await getCompanyFacts());
+  // Everything on this page (company figures included) is for logged-in members of the active
+  // company only. That includes the legacy "shared view" (?shares=&granted=).
+  const ctx = await pageContext("/dashboard");
+  const facts = publicFacts(await getCompanyFacts(ctx.companyId));
+  const brand = brandFor(ctx);
 
   if (params.shares && params.granted) {
     return (
       <Suspense fallback={<Loading />}>
-        <CompanyFactsProvider facts={facts}>
-          <DashboardClient
-            user={null}
-            profile={null}
-            urlShares={String(params.shares)}
-            urlGranted={String(params.granted)}
-            urlType={params.type ? String(params.type) : undefined}
-          />
-        </CompanyFactsProvider>
+        <CompanyBrandProvider brand={brand}>
+          <CompanyFactsProvider facts={facts}>
+            <DashboardClient
+              user={null}
+              profile={null}
+              urlShares={String(params.shares)}
+              urlGranted={String(params.granted)}
+              urlType={params.type ? String(params.type) : undefined}
+            />
+          </CompanyFactsProvider>
+        </CompanyBrandProvider>
       </Suspense>
     );
   }
 
   return (
     <Suspense fallback={<Loading />}>
-      <CompanyFactsProvider facts={facts}>
-        <DashboardClient user={user} profile={profile} documents={await getHolderDocuments(user.id)} />
-      </CompanyFactsProvider>
+      <CompanyBrandProvider brand={brand}>
+        <CompanyFactsProvider facts={facts}>
+          <DashboardClient user={ctx.user} profile={viewerFor(ctx)} documents={await getHolderDocuments(ctx.companyId, ctx.user.id)} />
+        </CompanyFactsProvider>
+      </CompanyBrandProvider>
     </Suspense>
   );
 }

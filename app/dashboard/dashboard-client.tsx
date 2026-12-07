@@ -6,7 +6,7 @@ import { motion } from "framer-motion";
 import { HelpCircle, Link as LinkIcon } from "lucide-react";
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
-import type { Profile } from "@/lib/database.types";
+import type { Viewer } from "@/components/auth/user-menu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -23,12 +23,12 @@ import { EducationSection } from "@/components/education-section";
 import { UserMenu } from "@/components/auth/user-menu";
 import { YourDocuments, type HolderDocument } from "@/components/your-documents";
 import { BrandMark } from "@/components/brand-mark";
-import { appConfig } from "@/lib/app-config";
+import { useBrand } from "@/components/company-brand";
 import { calculateEquity, EquityData, generateAllocationId, getStrikePrice, parseDateOnly } from "@/lib/calculations";
 
 interface DashboardClientProps {
   user: User | null;
-  profile: Profile | null;
+  profile: Viewer | null;
   urlShares?: string;
   urlGranted?: string;
   urlType?: string;
@@ -36,7 +36,7 @@ interface DashboardClientProps {
 }
 
 export function DashboardClient({ user, profile, urlShares, urlGranted, urlType, documents = [] }: DashboardClientProps) {
-  const brand = appConfig();
+  const brand = useBrand();
   const router = useRouter();
   const [data, setData] = useState<EquityData | null>(null);
   const [isLoading, setIsLoading] = useState(true);

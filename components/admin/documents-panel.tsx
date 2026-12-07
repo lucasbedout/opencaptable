@@ -5,7 +5,9 @@ import { FileText, Link2, Loader2, RefreshCw, Upload, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
-import type { DbDocument, DbDocumentLink, DocumentFolder, Profile } from "@/lib/database.types";
+import type { DbDocument, DbDocumentLink, DocumentFolder } from "@/lib/database.types";
+
+type MemberOption = { id: string; email: string; full_name: string | null };
 import { DOCUMENT_FOLDERS, FOLDER_HINTS, FOLDER_LABELS, formatBytes } from "@/lib/documents";
 import { actorLabel, viaLabel } from "@/lib/activity";
 
@@ -20,7 +22,7 @@ interface GrantOption {
 const BUCKET = "equity-documents";
 const inputCls = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
-export function DocumentsPanel({ members, allocations }: { members: Profile[]; allocations: GrantOption[] }) {
+export function DocumentsPanel({ members, allocations }: { members: MemberOption[]; allocations: GrantOption[] }) {
   const [docs, setDocs] = useState<DbDocument[]>([]);
   const [links, setLinks] = useState<DbDocumentLink[]>([]);
   const [folder, setFolder] = useState<DocumentFolder | "all">("all");

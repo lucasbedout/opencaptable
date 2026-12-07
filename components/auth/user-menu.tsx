@@ -2,9 +2,20 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { LogOut, User, Shield, ChevronDown } from "lucide-react";
+import { LogOut, User, Shield, ChevronDown, Building2, Check, KeyRound } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import type { Profile } from "@/lib/database.types";
+
+/** What the menu needs about the signed-in person in the active company. Built server-side. */
+export interface Viewer {
+  full_name: string | null;
+  avatar_url?: string | null;
+  /** "admin" for owners and admins of the active company. */
+  role: "admin" | "user";
+  /** Admin role, but the TOTP step is still to do in this session. */
+  mfaPending?: boolean;
+  companies?: { id: string; name: string }[];
+  activeCompanyId?: string;
+}
 
 interface UserMenuProps {
   user: {
@@ -14,7 +25,7 @@ interface UserMenuProps {
       avatar_url?: string;
     };
   };
-  profile?: Profile | null;
+  profile?: Viewer | null;
 }
 
 export function UserMenu({ user, profile }: UserMenuProps) {
@@ -43,6 +54,19 @@ export function UserMenu({ user, profile }: UserMenuProps) {
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  const switchCompany = async (companyId: string) => {
+    const r = await fetch("/api/company/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ companyId }),
+    });
+    if (r.ok) {
+      setIsOpen(false);
+      router.push("/dashboard");
+      router.refresh();
+    }
+  };
 
   const handleSignOut = async () => {
     const supabase = createClient();
@@ -88,6 +112,40 @@ export function UserMenu({ user, profile }: UserMenuProps) {
             </div>
 
             <div className="my-1 h-px bg-border" />
+
+            {(profile?.companies?.length ?? 0) > 1 && (
+              <>
+                <p className="px-2 pt-1 text-xs text-muted-foreground">Companies</p>
+                {profile!.companies!.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => switchCompany(c.id)}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
+                  >
+                    <Building2 className="h-4 w-4" />
+                    <span className="flex-1 text-left truncate">{c.name}</span>
+                    {c.id === profile?.activeCompanyId && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                ))}
+                <div className="my-1 h-px bg-border" />
+              </>
+            )}
+
+            {profile?.mfaPending && (
+              <>
+                <button
+                  onClick={() => {
+                    router.push("/mfa");
+                    setIsOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  Verify authenticator to administer
+                </button>
+                <div className="my-1 h-px bg-border" />
+              </>
+            )}
 
             {isAdmin && (
               <>

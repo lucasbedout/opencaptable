@@ -6,8 +6,8 @@
 //   POST /api/admin/documents { action: "unlink", linkId }
 // Admin actions apply directly (admins are the approvers). Every one is audited by DB triggers.
 import { NextResponse } from "next/server";
-import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
+import type { TenantDb } from "@/lib/tenant-db";
 import { DocumentError, createUploadUrl, finalizeUpload, isFolder } from "@/lib/documents.server";
 
 export const dynamic = "force-dynamic";
@@ -26,8 +26,7 @@ function targetFrom(body: Record<string, unknown>): Target | null {
   return { [found[0][1]]: body[found[0][0]] as string };
 }
 
-async function addLink(documentId: string, target: Target, actor: string) {
-  const supabase = createAdminClient();
+async function addLink(supabase: TenantDb, documentId: string, target: Target, actor: string) {
   let q = supabase.from("document_links").select("id").eq("document_id", documentId).is("removed_at", null);
   for (const col of ["allocation_id", "profile_id", "company_fact_id"] as const) {
     q = target[col] ? q.eq(col, target[col]!) : q.is(col, null);
@@ -47,7 +46,7 @@ export async function GET(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
   const all = new URL(request.url).searchParams.get("all") === "1";
-  const supabase = createAdminClient();
+  const supabase = auth.ctx.db;
   let q = supabase.from("documents").select("*").order("created_at", { ascending: false }).limit(500);
   if (!all) q = q.is("superseded_at", null);
   const { data: docs, error } = await q;
@@ -62,6 +61,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  const limited = await limitOr429(`admin-documents:${auth.ctx.companyId}`, 120, 3600);
+  if (limited) return limited;
   let body: Record<string, unknown>;
   try {
     body = await request.json();
@@ -75,13 +76,13 @@ export async function POST(request: Request) {
       case "prepare": {
         if (!isFolder(body.folder)) return NextResponse.json({ error: "Unknown folder" }, { status: 400 });
         if (!fileName) return NextResponse.json({ error: "fileName is required" }, { status: 400 });
-        return NextResponse.json(await createUploadUrl(body.folder, fileName));
+        return NextResponse.json(await createUploadUrl(auth.ctx.db, body.folder, fileName));
       }
       case "finalize": {
         if (!isFolder(body.folder)) return NextResponse.json({ error: "Unknown folder" }, { status: 400 });
         if (typeof body.path !== "string" || !fileName) return NextResponse.json({ error: "path and fileName are required" }, { status: 400 });
         const replacesId = typeof body.replacesId === "string" && UUID_RE.test(body.replacesId) ? body.replacesId : null;
-        const doc = await finalizeUpload({
+        const doc = await finalizeUpload(auth.ctx.db, {
           storagePath: body.path,
           fileName,
           title: typeof body.title === "string" ? body.title : undefined,
@@ -92,19 +93,19 @@ export async function POST(request: Request) {
           replacesId,
         });
         const link = body.link && typeof body.link === "object" ? targetFrom(body.link as Record<string, unknown>) : null;
-        if (link) await addLink(doc.id, link, auth.actor);
+        if (link) await addLink(auth.ctx.db, doc.id, link, auth.actor);
         return NextResponse.json({ document: doc });
       }
       case "link": {
         const documentId = typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
         const target = targetFrom(body);
         if (!documentId || !target) return NextResponse.json({ error: "documentId and one target are required" }, { status: 400 });
-        return NextResponse.json({ linkId: await addLink(documentId, target, auth.actor) });
+        return NextResponse.json({ linkId: await addLink(auth.ctx.db, documentId, target, auth.actor) });
       }
       case "unlink": {
         const linkId = typeof body.linkId === "string" && UUID_RE.test(body.linkId) ? body.linkId : null;
         if (!linkId) return NextResponse.json({ error: "linkId is required" }, { status: 400 });
-        const { error } = await createAdminClient()
+        const { error } = await auth.ctx.db
           .from("document_links")
           .update({ removed_at: new Date().toISOString(), removed_by: auth.actor })
           .eq("id", linkId)

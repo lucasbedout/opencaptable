@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { EquityCalculations } from "@/lib/calculations";
 import { formatCurrency, formatNumber, formatPercentage } from "@/lib/calculations";
 import { useCompanyFacts } from "@/components/company-facts-provider";
-import { appConfig } from "@/lib/app-config";
+import { useBrand } from "@/components/company-brand";
 
 interface HeroSummaryProps {
   calculations: EquityCalculations;
@@ -88,6 +88,7 @@ const StatCard = ({
 );
 
 export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
+  const brand = useBrand();
   const facts = useCompanyFacts();
   const gainPercentage = calculations.exerciseCost > 0
     ? ((calculations.totalGain / calculations.exerciseCost) * 100)
@@ -101,10 +102,10 @@ export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
         className="mb-6"
       >
         <h1 className="font-display text-2xl font-semibold text-foreground">
-          Your Equity at {appConfig().companyShortName}
+          Your Equity at {brand.companyShortName}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Track your ownership in {appConfig().companyName}
+          Track your ownership in {brand.companyName}
         </p>
       </motion.div>
 

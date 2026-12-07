@@ -1,0 +1,404 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { CheckCircle2, FileUp, Loader2, TriangleAlert } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { FIELD_LABELS, IMPORT_FIELDS, REQUIRED_FIELDS, type ColumnMapping, type ImportRow, type ImportTotals } from "@/lib/import/columns";
+
+type EquityType = "BSPCE" | "BSA" | "SO";
+interface SheetPreview {
+  name: string;
+  headers: string[];
+  sample: string[][];
+  rowCount: number;
+  guess: ColumnMapping;
+}
+type Upload =
+  | { kind: "sheet"; documentId: string; fileName: string; sheets: SheetPreview[] }
+  | { kind: "pdf"; documentId: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number };
+interface DraftResult {
+  batchId: string;
+  drafted: { line: number; change_id: string; summary: string }[];
+  skipped: { line: number; problems: string[] }[];
+  totals: ImportTotals;
+}
+
+const num = (n: number) => new Intl.NumberFormat("en-US").format(n);
+
+async function post<T>(url: string, body: unknown): Promise<T> {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message ?? d.error ?? "Request failed");
+  return d as T;
+}
+
+export function ImportClient({ currency }: { currency: string }) {
+  const [upload, setUpload] = useState<Upload | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftResult | null>(null);
+  const [applied, setApplied] = useState<{ applied: number; total: number; failed: { id: string; note: string | null }[] } | null>(null);
+
+  const onFile = async (file: File) => {
+    setBusy(true);
+    setError(null);
+    setUpload(null);
+    setDrafts(null);
+    setApplied(null);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const r = await fetch("/api/onboarding/upload", { method: "POST", body: form });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error ?? "Upload failed");
+      setUpload(d);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Upload failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyAll = async () => {
+    if (!drafts) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setApplied(await post("/api/admin/changes", { action: "apply_batch", batchId: drafts.batchId }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Apply failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <FileUp className="h-5 w-5" /> 1. Upload
+          </CardTitle>
+          <CardDescription>
+            A spreadsheet (.xlsx or .csv, one row per grant: name, email, shares, grant date...) is read here, no AI. A PDF grant letter is read by
+            an AI model; you check every value before anything is drafted. Max 4 MB.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <input
+            type="file"
+            accept=".xlsx,.csv,.pdf"
+            aria-label="Cap table file"
+            disabled={busy}
+            onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+            className="text-sm"
+          />
+          {busy && !upload && (
+            <p className="mt-3 text-sm text-muted-foreground flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" /> Reading the file...
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {error && <p className="p-3 rounded-md bg-destructive/10 text-destructive text-sm">{error}</p>}
+
+      {upload?.kind === "sheet" && !drafts && <SheetStep upload={upload} onDrafts={setDrafts} onError={setError} />}
+      {upload?.kind === "pdf" && !drafts && <PdfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
+
+      {drafts && (
+        <Card>
+          <CardHeader>
+            <CardTitle>3. Review and apply</CardTitle>
+            <CardDescription>
+              {drafts.drafted.length} draft{drafts.drafted.length === 1 ? "" : "s"} waiting in the approval inbox, linked to your file.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <Totals totals={drafts.totals} />
+            {drafts.skipped.length > 0 && (
+              <div className="rounded-md border border-warning/40 p-3">
+                <p className="font-medium flex items-center gap-2">
+                  <TriangleAlert className="h-4 w-4 text-warning" /> {drafts.skipped.length} row(s) not drafted
+                </p>
+                <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+                  {drafts.skipped.slice(0, 30).map((s) => (
+                    <li key={s.line}>
+                      Line {s.line}: {s.problems.join("; ")}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <ul className="max-h-64 overflow-auto rounded-md border divide-y">
+              {drafts.drafted.map((d) => (
+                <li key={d.change_id} className="px-3 py-1.5">
+                  <span className="text-muted-foreground">Line {d.line}:</span> {d.summary}
+                </li>
+              ))}
+            </ul>
+            {applied ? (
+              <div className="rounded-md bg-success/10 p-3">
+                <p className="font-medium flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-success" /> Applied {applied.applied} of {applied.total}.
+                </p>
+                {applied.failed.length > 0 && (
+                  <ul className="list-disc pl-5 mt-1">
+                    {applied.failed.map((f) => (
+                      <li key={f.id}>{f.note ?? "failed"}</li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-2">
+                  <Link href="/admin" className="text-primary underline">
+                    Open the admin
+                  </Link>{" "}
+                  to invite your team: each holder sees only their own grants.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" onClick={applyAll} disabled={busy || drafts.drafted.length === 0}>
+                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : `Apply all ${drafts.drafted.length} drafts`}
+                </Button>
+                <Link href="/admin" className="inline-flex items-center px-3 text-sm text-primary underline">
+                  Review one by one in Drafted changes
+                </Link>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">Amounts in {currency}. Strike prices missing from the file use the company&apos;s strike tier for the grant date.</p>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Totals({ totals }: { totals: ImportTotals }) {
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+      <Stat label="Valid rows" value={`${totals.valid} / ${totals.rows}`} />
+      <Stat label="Holders" value={num(totals.holders)} />
+      <Stat label="Total shares" value={num(totals.shares)} />
+      <Stat label="By type" value={(Object.entries(totals.byType) as [string, number][]).filter(([, v]) => v).map(([k, v]) => `${k} ${num(v)}`).join(" · ") || "-"} />
+      <Stat
+        label="Check"
+        value={totals.matches === null ? "No total to compare" : totals.matches ? "Matches the total" : `Total says ${num(totals.declaredTotal ?? 0)}`}
+        tone={totals.matches === false ? "bad" : totals.matches ? "good" : undefined}
+      />
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: string; tone?: "good" | "bad" }) {
+  return (
+    <div className={`rounded-md border p-2 ${tone === "bad" ? "border-destructive/50 bg-destructive/5" : tone === "good" ? "border-success/50 bg-success/5" : ""}`}>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="font-medium">{value}</p>
+    </div>
+  );
+}
+
+function RowsTable({ rows }: { rows: ImportRow[] }) {
+  return (
+    <div className="max-h-80 overflow-auto rounded-md border">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-muted">
+          <tr className="text-left">
+            {["Line", "Name", "Email", "Shares", "Type", "Grant date", "Strike", "Problems"].map((h) => (
+              <th key={h} className="px-2 py-1 font-medium">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.slice(0, 200).map((r) => (
+            <tr key={r.line} className={`border-t ${r.problems.length ? "bg-destructive/5" : ""}`}>
+              <td className="px-2 py-1">{r.line}</td>
+              <td className="px-2 py-1">{r.full_name}</td>
+              <td className="px-2 py-1">{r.email}</td>
+              <td className="px-2 py-1 text-right">{r.shares !== null ? num(r.shares) : ""}</td>
+              <td className="px-2 py-1">{r.equity_type}</td>
+              <td className="px-2 py-1">{r.grant_date}</td>
+              <td className="px-2 py-1">{r.strike_price ?? "tier"}</td>
+              <td className="px-2 py-1 text-destructive">{r.problems.join("; ")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind: "sheet" }>; onDrafts: (d: DraftResult) => void; onError: (e: string | null) => void }) {
+  const [sheetName, setSheetName] = useState(upload.sheets[0].name);
+  const sheet = upload.sheets.find((s) => s.name === sheetName) ?? upload.sheets[0];
+  const [mapping, setMapping] = useState<ColumnMapping>(sheet.guess);
+  const [defaultType, setDefaultType] = useState<EquityType | "">("BSPCE");
+  const [expected, setExpected] = useState("");
+  const [preview, setPreview] = useState<{ rows: ImportRow[]; totals: ImportTotals } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const body = useCallback(
+    () => ({
+      documentId: upload.documentId,
+      sheet: sheetName,
+      mapping,
+      defaultType: defaultType || null,
+      expectedTotal: expected.trim() ? Number(expected.replace(/\s/g, "")) : null,
+    }),
+    [upload.documentId, sheetName, mapping, defaultType, expected]
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      post<{ rows: ImportRow[]; totals: ImportTotals }>("/api/onboarding/import", { action: "preview", ...body() })
+        .then((d) => {
+          setPreview(d);
+          onError(null);
+        })
+        .catch((e) => onError(e.message));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [body, onError]);
+
+  const draft = async () => {
+    setBusy(true);
+    try {
+      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", ...body() }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const missing = REQUIRED_FIELDS.filter((f) => mapping[f] < 0);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>2. Match the columns</CardTitle>
+        <CardDescription>
+          {upload.fileName}: we guessed the columns. Fix any that is wrong. Rows with a problem are listed and not drafted.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        {upload.sheets.length > 1 && (
+          <label className="flex items-center gap-2">
+            Sheet
+            <select
+              value={sheetName}
+              onChange={(e) => {
+                setSheetName(e.target.value);
+                setMapping(upload.sheets.find((s) => s.name === e.target.value)!.guess);
+              }}
+              className="h-9 rounded-md border bg-background px-2"
+            >
+              {upload.sheets.map((s) => (
+                <option key={s.name}>{s.name}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+          {IMPORT_FIELDS.map((f) => (
+            <label key={f} className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">
+                {FIELD_LABELS[f]}
+                {REQUIRED_FIELDS.includes(f) ? " *" : ""}
+              </span>
+              <select
+                value={mapping[f]}
+                onChange={(e) => setMapping({ ...mapping, [f]: Number(e.target.value) })}
+                className="h-9 rounded-md border bg-background px-2"
+                aria-label={FIELD_LABELS[f]}
+              >
+                <option value={-1}>(none)</option>
+                {sheet.headers.map((h, i) => (
+                  <option key={i} value={i}>
+                    {h || `Column ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-4 items-end">
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">Type when the row has none</span>
+            <select value={defaultType} onChange={(e) => setDefaultType(e.target.value as EquityType | "")} className="h-9 rounded-md border bg-background px-2">
+              <option value="">(require a type)</option>
+              <option value="BSPCE">BSPCE</option>
+              <option value="BSA">BSA</option>
+              <option value="SO">Stock options</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">Expected total shares (optional)</span>
+            <Input value={expected} onChange={(e) => setExpected(e.target.value)} inputMode="numeric" className="w-40" />
+          </label>
+        </div>
+        {preview && (
+          <>
+            <Totals totals={preview.totals} />
+            <RowsTable rows={preview.rows} />
+          </>
+        )}
+        {missing.length > 0 && <p className="text-destructive">Map these columns first: {missing.map((f) => FIELD_LABELS[f]).join(", ")}</p>}
+        <Button type="button" onClick={draft} disabled={busy || missing.length > 0 || !preview || preview.totals.valid === 0}>
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : `Create ${preview?.totals.valid ?? 0} drafts`}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind: "pdf" }>; onDrafts: (d: DraftResult) => void; onError: (e: string | null) => void }) {
+  const [rows, setRows] = useState(upload.rows);
+  const [busy, setBusy] = useState(false);
+  const edit = (i: number, field: keyof ImportRow, value: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+
+  const draft = async () => {
+    setBusy(true);
+    try {
+      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", documentId: upload.documentId, rows }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>2. Check what was read</CardTitle>
+        <CardDescription>
+          {upload.fileName} ({upload.pages} page{upload.pages === 1 ? "" : "s"}), read by {upload.model}. Check every value against the letter. A grant letter rarely
+          states the email: add it, it is how the holder signs in.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        {upload.notes && <p className="rounded-md bg-muted p-2">Model notes: {upload.notes}</p>}
+        {rows.length === 0 && <p>No grant found in this document.</p>}
+        {rows.map((r, i) => (
+          <div key={i} className="grid grid-cols-2 md:grid-cols-6 gap-2 rounded-md border p-2">
+            {(["full_name", "email", "shares", "equity_type", "grant_date", "strike_price"] as const).map((f) => (
+              <label key={f} className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{FIELD_LABELS[f]}</span>
+                <Input value={String(r[f] ?? "")} onChange={(e) => edit(i, f, e.target.value)} aria-label={`${FIELD_LABELS[f]} ${i + 1}`} />
+              </label>
+            ))}
+          </div>
+        ))}
+        <Button type="button" onClick={draft} disabled={busy || rows.length === 0}>
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : `Create ${rows.length} draft${rows.length === 1 ? "" : "s"}`}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}

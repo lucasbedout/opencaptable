@@ -1,0 +1,45 @@
+// POST multipart/form-data { file } -> store the file in the active company's documents, then:
+//   .xlsx / .csv -> sheets with headers, a sample and the auto-guessed column mapping (no AI)
+//   .pdf         -> text extracted locally, grants read by an LLM, normalized rows + totals
+// Owner / admin with MFA. Rate-limited per company. Nothing is drafted yet.
+import { NextResponse } from "next/server";
+import { limitOr429, requireAdmin } from "@/lib/admin-guard";
+import { DocumentError } from "@/lib/documents.server";
+import { ImportError, fileKind, pdfRows, previewSheets, storeImportFile } from "@/lib/import/import.server";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 120;
+
+/** Vercel caps request bodies near 4.5 MB. */
+const MAX_UPLOAD = 4 * 1024 * 1024;
+
+export async function POST(request: Request) {
+  const auth = await requireAdmin();
+  if ("response" in auth) return auth.response;
+  const limited = await limitOr429(`import-upload:${auth.ctx.companyId}`, 30, 3600);
+  if (limited) return limited;
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return NextResponse.json({ error: "Send the file as multipart/form-data" }, { status: 400 });
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) return NextResponse.json({ error: "file is required" }, { status: 400 });
+  if (file.size === 0 || file.size > MAX_UPLOAD) return NextResponse.json({ error: "The file must be between 1 byte and 4 MB." }, { status: 400 });
+  const kind = fileKind(file.name);
+  if (!kind) return NextResponse.json({ error: "Upload an .xlsx, .csv or .pdf file." }, { status: 400 });
+
+  const imp = { db: auth.ctx.db, actor: auth.actor, via: "onboarding" };
+  try {
+    const doc = await storeImportFile(imp, file.name.slice(0, 200), new Uint8Array(await file.arrayBuffer()));
+    if (kind === "sheet") return NextResponse.json({ documentId: doc.id, kind, fileName: doc.file_name, sheets: await previewSheets(imp.db, doc.id) });
+    const r = await pdfRows(imp.db, doc.id);
+    return NextResponse.json({ documentId: doc.id, kind, fileName: doc.file_name, rows: r.rows, totals: r.totals, pages: r.pages, model: r.model, source: r.source, notes: r.notes });
+  } catch (e) {
+    if (e instanceof ImportError || e instanceof DocumentError) return NextResponse.json({ error: e.message }, { status: e.status });
+    console.error("[onboarding upload]", e);
+    return NextResponse.json({ error: "Could not read this file." }, { status: 500 });
+  }
+}

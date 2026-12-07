@@ -1,55 +1,68 @@
 # Privacy model
 
-Rule: nobody sees another person's equity, and nothing confidential is reachable without a login.
+Rules: nobody sees another company's data. Inside a company, nobody sees another person's equity
+unless they administer that company. Nothing confidential is reachable without a login.
 
 ## Who sees what
 
-| Data | Employee (logged in) | Admin | Agent token | Public |
-|---|---|---|---|---|
-| Own grants and profile | yes | yes | yes | no |
-| Other people's grants and profiles | no (RLS) | yes | yes | no |
-| Company facts (price, valuation, rounds) | yes, via the dashboard | yes | yes | no |
-| Change log (everyone's before/after) | no | yes | yes | no |
-| Documents linked to them (grant letter, plan rules) | yes, own only (RLS) | all | yes | no |
-| Unlinked documents (statuts, AG minutes, ...) | no | yes | yes | no |
-| Drafted changes (approval inbox) | no | yes | read their status | no |
-| Help center | yes (illustrative figures only) | yes | n/a | no (redirects to login) |
+| Data | Holder (own company) | Owner / admin (own company, TOTP verified) | Agent token (its company) | Another company (any role, any token) | Public |
+|---|---|---|---|---|---|
+| Own grants and membership | yes | yes | yes | no | no |
+| Colleagues' grants and memberships | no | yes | yes | no | no |
+| Company facts (price, valuation, rounds) | yes, via the dashboard | yes | yes | no | no |
+| Change log (everyone's before/after) | no | yes | yes | no | no |
+| Documents linked to them | yes, own only | all of the company | yes | no | no |
+| Unlinked documents (statuts, AG minutes, ...) | no | yes | yes | no | no |
+| Drafted changes (approval inbox, imports) | no | yes | read their status | no | no |
+| Agent tokens | no | list (owners manage) | no | no | no |
+| Company LLM key | no | provider and last 4 characters | no | no | no |
+| Help center | yes (illustrative figures only) | yes | n/a | n/a | no (redirects to login) |
+
+A person who belongs to two companies sees each one only while it is the active company, with the
+role they have there. A company never sees what another company records about a shared person.
 
 ## Layers
 
-1. **Database (RLS and grants).** Migration `20261203130000_privacy_lockdown.sql`:
-   - the `anon` role has no access to any equity table;
-   - logged-in users can only read: their own `allocations` and `profiles`, plus `company_facts`;
-   - nobody can write profiles with a user session, which blocks the email-swap trick (rename your
-     profile to a new hire's email and receive their grants);
-   - the revops `report_content` / `report_comments` tables (same Supabase project) are closed to
-     the public keys; revops-dashboard uses its service key.
-2. **Pages.** `lib/supabase/middleware.ts` redirects `/help` and `/admin` to `/login` without a
-   session. `/dashboard` requires login, including the old `?shares=&granted=` shared view.
-3. **Browser code.** Every JS file is public, even for pages behind login. No company figure
-   lives in code at all; figures come from the database and reach the browser only as props for
-   logged-in users. Server-only modules start with `import "server-only"`.
-4. **AI help chat.** `lib/chat-context.server.ts` builds its context at request time from what
-   every employee already sees on the dashboard. No individual holdings.
-5. **Documents.** Private bucket with no storage policies: only the server reads it.
-   `/api/documents/<id>` looks the document up with the caller's own session, so RLS
-   (`can_read_document`) decides; then the server signs a 2-minute URL. A holder's dashboard lists
-   only documents linked to their own grants or profile, even for admins.
-6. **Agents.** Bearer tokens (hashed, scoped, revocable), approval mode by default, service role
-   server-side, every write audited with its channel and approver.
+1. **Database (RLS and grants).** Migration `20261206000000_multi_company.sql`:
+   - every row of company data carries `company_id`; composite foreign keys make a link to another
+     company's grant, person, fact or document impossible;
+   - `anon` has no access to any table; `authenticated` can only SELECT, scoped by
+     `is_member(company)` and `is_company_admin(company)`; nobody writes with a user session;
+   - admin rights need an `aal2` (TOTP verified) session when the company requires MFA (all hosted
+     companies);
+   - token hashes, encrypted keys and rate-limit counters have no policy at all.
+2. **Server.** Company data is only reachable through `tenantDb(companyId)`, which pins every query
+   to one company. The raw service-role client is limited by ESLint to a few audited files. The
+   active company comes from the session and is checked against memberships on every request;
+   agents get their company from their token only.
+3. **Pages.** `lib/supabase/middleware.ts` redirects `/help` and `/admin` to `/login` without a
+   session. `/admin` also needs the admin role and, when required, a verified authenticator.
+4. **Browser code.** Every JS file is public, even for pages behind login. No company figure lives
+   in code; figures reach the browser only as props for logged-in members. Server-only modules
+   start with `import "server-only"`.
+5. **AI help chat.** Built at request time from the active company's facts, the same ones every
+   member already sees on the dashboard. No individual holdings.
+6. **Documents.** Private bucket, objects under `<company_id>/`. Storage reads follow the document
+   rule; only the server writes. `/api/documents/<id>` looks the document up with the caller's own
+   session (RLS decides), then signs a 2-minute URL within that document's company.
+7. **Agents.** Bearer tokens (hashed, scoped, revocable, one company each), approval mode by
+   default, every write audited with its channel and approver. Imports are always drafts.
+8. **Imports and AI.** Spreadsheets are parsed on our server without AI. For a PDF, only its text
+   is sent to the model: the company's own provider (its key, encrypted at rest) or our default
+   through Vercel AI Gateway. Every extracted value is a draft an admin checks and applies.
 
 ## How to check
 
-- Bundle scan after `pnpm build`:
-  `grep -rlF "<a real figure>" .next/static` must return nothing.
-- RLS and documents: the local end-to-end test (Acme seed, see runbook "Local stack"): anon reads
-  nothing; an employee cannot open another holder's document, list the bucket, read the inbox,
-  the activity log or the agents; an admin's own dashboard lists only their own documents.
-- Prod rules: query `pg_policies` and `information_schema.role_table_grants` for `anon` and
-  `authenticated`.
+- Isolation suite (local stack only): `pnpm test:isolation`. It signs in as holders and admins of
+  two fictitious companies, uses an agent token of each, and tries to read, write, list and
+  download the other company's tables, storage paths, API routes and MCP tools.
+- Bundle scan after `pnpm build`: `grep -rlF "<a real figure>" .next/static` must return nothing.
+- Hosted project rules: query `pg_policies` and `information_schema.role_table_grants` for `anon`
+  and `authenticated`.
 
 ## Known gaps
 
-- `comments` (Board Preread, empty) is readable by any logged-in user of the shared project.
-- Logins from Board Preread and the equity app share one `auth.users`; equity RLS still limits
-  each to their own rows.
+- A login email is global: a person in two companies changes it themselves, not a company.
+- The free AI cap counts calendar months (UTC).
+- Rate limits are per IP and per email; a determined attacker with many IPs can still request
+  links (Supabase Auth applies its own limits on top).

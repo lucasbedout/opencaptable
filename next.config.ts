@@ -33,6 +33,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // HOSTED_MODE (server env) is mirrored to the browser bundle as a plain flag: it holds no secret.
+  env: { NEXT_PUBLIC_HOSTED_MODE: /^(1|true|yes)$/i.test((process.env.HOSTED_MODE ?? "").trim()) ? "true" : "false" },
   // Help articles are read from disk (lib/help.server.ts). Ship them with any server-rendered help page.
   outputFileTracingIncludes: { "/help/**": ["./content/help/**"] },
   images: {

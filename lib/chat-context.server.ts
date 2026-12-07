@@ -7,8 +7,8 @@ import { formatRoundDate } from "@/lib/company-facts";
 // database, so no figure lives in code. Every logged-in employee can read this through the chat:
 // keep it to what the employee dashboard already shows (no investor stakes, no individual grants).
 
-export function buildChatContext(facts: CompanyFacts): string {
-  const { companyName, currency, locale } = appConfig();
+export function buildChatContext(facts: CompanyFacts, brand: { companyName: string; currency: string; locale: string } = appConfig()): string {
+  const { companyName, currency, locale } = brand;
   const money = (n: number) => new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 2 }).format(n);
   const num = (n: number) => new Intl.NumberFormat(locale).format(n);
   const v = facts.defaultVesting;
