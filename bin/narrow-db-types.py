@@ -11,6 +11,8 @@ NARROW = {
   "company_secrets": {"provider": "LlmProvider"},
   "shareholder_accounts": {"kind": '"individual" | "legal_entity"'},
   "security_classes": {"kind": "InstrumentKind", "category": '"share" | "right"'},
+  "register_operations": {"kind": '"issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"', "status": '"pending" | "posted" | "withdrawn"', "rounding": '"down" | "up" | "nearest"'},
+  "register_lines": {"pool_effect": '"grant" | "return" | "forfeit" | "exercise"'},
 }
 out=[]; table=None; block=None
 for line in open(src):

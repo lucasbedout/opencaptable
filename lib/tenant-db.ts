@@ -37,8 +37,17 @@ export const TENANT_TABLES = [
   "security_classes",
   "share_pools",
   "pool_authorizations",
+  "register_operations",
+  "register_lines",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
+
+/**
+ * Database functions server code may call, always for this company only: tenantDb passes its own
+ * company as p_company (a caller cannot name another one). Each runs as one transaction.
+ */
+export const TENANT_RPCS = ["register_post", "register_complete_exercise", "register_withdraw_exercise"] as const;
+export type TenantRpc = (typeof TENANT_RPCS)[number];
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -139,6 +148,13 @@ export function tenantDb(companyId: string) {
       const { data, error } = await client.rpc("encrypt_backfill", { p_table: table, p_company: companyId, p_id: id, p_values: values as never });
       if (error) throw new Error(`encrypt_backfill ${table}: ${error.message}`);
       return data as number;
+    },
+    /** One allow-listed database function, pinned to this company (p_company). */
+    rpc: async <T = unknown>(fn: TenantRpc, args: Record<string, unknown>): Promise<{ data: T | null; error: { message: string; code?: string } | null }> => {
+      if (!(TENANT_RPCS as readonly string[]).includes(fn)) throw new TenantError(`tenantDb: ${fn} is not allowed`);
+      if ("p_company" in args) throw new TenantError("tenantDb: p_company is set by tenantDb");
+      const { data, error } = await client.rpc(fn as never, { ...args, p_company: companyId } as never);
+      return { data: (data ?? null) as T | null, error: error ? { message: error.message, code: error.code } : null };
     },
     storage: {
       /** A new object path under this company's prefix. */

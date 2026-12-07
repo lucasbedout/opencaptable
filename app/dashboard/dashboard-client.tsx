@@ -1,5 +1,6 @@
 "use client";
 
+import { RegisterHoldings } from "@/components/register-holdings";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -398,6 +399,7 @@ export function DashboardClient({
             <AllocationsList allocations={calculations.allocations} onUpdate={handleDataUpdate} />
           )}
 
+          {!isFromUrl && <RegisterHoldings />}
           {!isFromUrl && <YourDocuments documents={documents} />}
 
           {calculations.anyScheduleRecorded && (
