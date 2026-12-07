@@ -1,4 +1,5 @@
 import "server-only";
+import { readAll } from "./read-all.server";
 // Shareholder register set-up through the company-scoped client. Every write is attributed
 // (created_by / updated_by, changed_via, approved_by) and audited by the database. Nothing here
 // creates a login or sends an email: an account is a line in the legal register, not an invite.
@@ -37,19 +38,23 @@ function parse<T>(schema: { safeParse: (v: unknown) => { success: true; data: T 
 const stamp = (a: Attribution) => ({ changed_via: a.via, approved_by: a.actor, change_reason: a.reason ?? null });
 
 export async function listSetup(db: TenantDb) {
-  const [accounts, classes, pools, authorizations] = await Promise.all([
-    db.from("shareholder_accounts").select("*").order("account_number"),
-    db.from("security_classes").select("*").order("created_on").order("code"),
-    db.from("share_pools").select("*").order("name"),
-    db.from("pool_authorizations").select("*").order("authorized_on"),
-  ]);
-  for (const r of [accounts, classes, pools, authorizations]) if (r.error) throw dbError(r.error, "read");
-  return {
-    accounts: (accounts.data ?? []) as DbShareholderAccount[],
-    classes: (classes.data ?? []) as DbSecurityClass[],
-    pools: (pools.data ?? []) as DbSharePool[],
-    authorizations: (authorizations.data ?? []) as DbPoolAuthorization[],
-  };
+  // Paged: a migrated register can have more accounts than one response returns.
+  try {
+    const [accounts, classes, pools, authorizations] = await Promise.all([
+      readAll((a, b) => db.from("shareholder_accounts").select("*").order("account_number").range(a, b)),
+      readAll((a, b) => db.from("security_classes").select("*").order("created_on").order("code").range(a, b)),
+      readAll((a, b) => db.from("share_pools").select("*").order("name").range(a, b)),
+      readAll((a, b) => db.from("pool_authorizations").select("*").order("authorized_on").order("id").range(a, b)),
+    ]);
+    return {
+      accounts: accounts as DbShareholderAccount[],
+      classes: classes as DbSecurityClass[],
+      pools: pools as DbSharePool[],
+      authorizations: authorizations as DbPoolAuthorization[],
+    };
+  } catch {
+    throw new RegisterError("could not read the register", 500);
+  }
 }
 
 async function assertMember(db: TenantDb, userId: string | null | undefined) {
