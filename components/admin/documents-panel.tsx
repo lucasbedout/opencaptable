@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FileText, Link2, Loader2, RefreshCw, Upload, X } from "lucide-react";
+import { Archive, ArchiveRestore, FileText, Link2, Loader2, RefreshCw, Upload, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/admin/confirm-dialog";
 import { createClient } from "@/lib/supabase/client";
 import type { DbDocument, DbDocumentLink, DocumentFolder } from "@/lib/database.types";
 
@@ -22,8 +23,20 @@ interface GrantOption {
 const BUCKET = "equity-documents";
 const inputCls = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
-export function DocumentsPanel({ members, allocations }: { members: MemberOption[]; allocations: GrantOption[] }) {
+export function DocumentsPanel({
+  members,
+  allocations,
+  isOwner = false,
+}: {
+  members: MemberOption[];
+  allocations: GrantOption[];
+  /** Only the owner archives and restores documents. */
+  isOwner?: boolean;
+}) {
   const [docs, setDocs] = useState<DbDocument[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [archivedCount, setArchivedCount] = useState(0);
+  const [archiving, setArchiving] = useState<{ doc: DbDocument; action: "archive" | "unarchive" } | null>(null);
   const [links, setLinks] = useState<DbDocumentLink[]>([]);
   const [folder, setFolder] = useState<DocumentFolder | "all">("all");
   const [loading, setLoading] = useState(true);
@@ -53,21 +66,38 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await fetch("/api/admin/documents");
+      const r = await fetch(`/api/admin/documents${showArchived ? "?archived=1" : ""}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Failed to load");
       setDocs(d.documents);
       setLinks(d.links);
+      setArchivedCount(d.archivedCount ?? 0);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showArchived]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const setArchived = async () => {
+    if (!archiving) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await post({ action: archiving.action, documentId: archiving.doc.id });
+      setArchiving(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed");
+      setArchiving(null);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const targetBody = (choice: string) => {
     if (choice.startsWith("p:")) return { profileId: choice.slice(2) };
@@ -179,7 +209,8 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
           <CardTitle>{replacing ? `New version of "${replacing.title}"` : "Upload a document"}</CardTitle>
           <CardDescription>
             PDF, PNG, JPEG, DOCX or XLSX, up to 25 MB. Files are private: admins see all of them, a holder only the ones linked
-            to them. Nothing is ever deleted; a new version replaces the old one and keeps its links.
+            to them. Nothing is ever deleted; a new version replaces the old one and keeps its links. The owner can archive a
+            document to hide it from holders and from this list; the file is kept and can be restored.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -238,7 +269,13 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
 
       <Card>
         <CardHeader>
-          <CardTitle>Documents</CardTitle>
+          <div className="flex items-center justify-between gap-3">
+            <CardTitle>Documents</CardTitle>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+              Show archived{archivedCount ? ` (${archivedCount})` : ""}
+            </label>
+          </div>
           <div className="flex flex-wrap gap-1.5 pt-2">
             {(["all", ...DOCUMENT_FOLDERS] as const).map((f) => (
               <Button key={f} size="sm" variant={folder === f ? "default" : "outline"} onClick={() => setFolder(f)}>
@@ -260,13 +297,19 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
               {shown.map((d) => {
                 const mine = links.filter((l) => l.document_id === d.id);
                 return (
-                  <li key={d.id} className="py-3">
+                  <li key={d.id} className={`py-3 ${d.archived_at ? "opacity-60" : ""}`}>
                     <div className="flex items-start gap-3">
                       <FileText className="h-4 w-4 mt-0.5 text-muted-foreground shrink-0" />
                       <div className="flex-1 min-w-0">
                         <a href={`/api/documents/${d.id}`} target="_blank" rel="noreferrer" className="text-sm font-medium hover:underline">
                           {d.title}
                         </a>
+                        {d.archived_at && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                            Archived {new Date(d.archived_at).toLocaleDateString()}
+                            {d.archived_by ? ` by ${actorLabel(d.archived_by)}` : ""}. Hidden from holders.
+                          </span>
+                        )}
                         <p className="text-xs text-muted-foreground">
                           {FOLDER_LABELS[d.folder]} · {d.file_name} · {formatBytes(d.size_bytes)} · uploaded by {actorLabel(d.created_by)}{" "}
                           {viaLabel(d.changed_via) ?? ""} · {new Date(d.created_at).toLocaleDateString()}
@@ -299,12 +342,27 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
                         )}
                       </div>
                       <div className="flex gap-1 shrink-0">
-                        <Button size="sm" variant="ghost" title="Link to a person or grant" onClick={() => setLinkingDoc(d.id)}>
-                          <Link2 className="h-4 w-4" />
-                        </Button>
-                        <Button size="sm" variant="ghost" title="Upload a new version" onClick={() => { setReplacing(d); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
-                          <RefreshCw className="h-4 w-4" />
-                        </Button>
+                        {!d.archived_at && (
+                          <>
+                            <Button size="sm" variant="ghost" title="Link to a person or grant" onClick={() => setLinkingDoc(d.id)}>
+                              <Link2 className="h-4 w-4" />
+                            </Button>
+                            <Button size="sm" variant="ghost" title="Upload a new version" onClick={() => { setReplacing(d); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                              <RefreshCw className="h-4 w-4" />
+                            </Button>
+                          </>
+                        )}
+                        {isOwner && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title={d.archived_at ? "Restore from the archive" : "Archive (hide from holders, keep the file)"}
+                            aria-label={d.archived_at ? `Restore ${d.title}` : `Archive ${d.title}`}
+                            onClick={() => setArchiving({ doc: d, action: d.archived_at ? "unarchive" : "archive" })}
+                          >
+                            {d.archived_at ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </li>
@@ -314,6 +372,27 @@ export function DocumentsPanel({ members, allocations }: { members: MemberOption
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={!!archiving}
+        title={archiving?.action === "archive" ? "Archive this document?" : "Restore this document?"}
+        confirmLabel={archiving?.action === "archive" ? "Archive" : "Restore"}
+        destructive={archiving?.action === "archive"}
+        busy={busy}
+        onCancel={() => setArchiving(null)}
+        onConfirm={setArchived}
+      >
+        {archiving && (
+          <>
+            <p className="font-medium text-foreground">{archiving.doc.title}</p>
+            <p className="mt-2">
+              {archiving.action === "archive"
+                ? "Holders stop seeing it at once, and it leaves the default list. Nothing is deleted: the file and its history stay, and you can restore it."
+                : "It comes back in the list, and holders it is linked to see it again."}
+            </p>
+          </>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

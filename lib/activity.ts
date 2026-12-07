@@ -115,6 +115,8 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
     case "documents":
       if (e.action === "INSERT") return row.replaces_id ? `uploaded a new version of "${String(row.title)}"` : `uploaded "${String(row.title)}"`;
       if (!before.superseded_at && after.superseded_at) return `replaced "${String(row.title)}" with a newer version`;
+      if (!before.archived_at && after.archived_at) return `archived "${String(row.title)}" (hidden from holders, file kept)`;
+      if (before.archived_at && !after.archived_at) return `restored "${String(row.title)}" from the archive`;
       return `updated "${String(row.title)}"`;
     case "document_links": {
       const target = row.allocation_id ? "a grant" : row.profile_id ? person(row.profile_id) : "a company fact";
@@ -132,4 +134,45 @@ export function describeChange(e: AuditEntry, people: Record<string, string>): s
     default:
       return `${e.action.toLowerCase()} on ${e.entity}`;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Decisions on drafted changes (rejections, failed applies) shown next to the audit log.
+// Applied changes are already in the log, with "approved by"; rejected ones never touch a table.
+// ---------------------------------------------------------------------------
+
+export interface ChangeDecision {
+  id: string;
+  tool: string;
+  summary: string;
+  status: string;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+}
+
+export type ActivityItem =
+  | { kind: "audit"; at: string; key: string; entry: AuditEntry }
+  | { kind: "decision"; at: string; key: string; decision: ChangeDecision };
+
+/** One sentence, without the actor: "rejected legal-bot's draft: Grant 200 BSPCE to Alice". */
+export function describeDecision(d: ChangeDecision): string {
+  const who = actorLabel(d.proposed_by);
+  if (d.status === "rejected") return `rejected ${who}'s draft: ${d.summary}`;
+  if (d.status === "failed") return `tried to apply ${who}'s draft, which failed: ${d.summary}`;
+  if (d.status === "expired") return `${who}'s draft expired unreviewed: ${d.summary}`;
+  return `${d.status} ${who}'s draft: ${d.summary}`;
+}
+
+/** Audit entries and decisions in one list, newest first. */
+export function mergeActivity(entries: AuditEntry[], decisions: ChangeDecision[]): ActivityItem[] {
+  const items: ActivityItem[] = [
+    ...entries.map((entry) => ({ kind: "audit" as const, at: entry.created_at, key: `a:${entry.id}`, entry })),
+    ...decisions
+      .filter((d) => d.decided_at)
+      .map((decision) => ({ kind: "decision" as const, at: decision.decided_at!, key: `d:${decision.id}`, decision })),
+  ];
+  const t = (iso: string) => Date.parse(iso) || 0;
+  return items.sort((x, y) => t(y.at) - t(x.at) || (x.key < y.key ? 1 : -1));
 }

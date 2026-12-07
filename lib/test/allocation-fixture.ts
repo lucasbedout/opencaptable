@@ -1,0 +1,42 @@
+// Fictitious grant rows for unit tests (Acme SAS). No real data.
+import type { DbAllocation } from "@/lib/database.types";
+
+export function grantRow(p: Partial<DbAllocation> = {}): DbAllocation {
+  return {
+    approved_by: null,
+    cancelled_at: null,
+    change_reason: null,
+    changed_via: null,
+    cliff_months: null,
+    company_id: "aaaa0000-0000-4000-8000-00000000000a",
+    created_at: null,
+    document_id: null,
+    equity_type: "BSPCE",
+    exercise_date: null,
+    exercise_price: null,
+    exercised_shares: 0,
+    grant_date: "2024-01-01",
+    grant_reference: null,
+    id: "11111111-1111-4111-8111-111111111111",
+    lapsed_date: null,
+    lapsed_shares: 0,
+    pending_exercise_date: null,
+    pending_exercise_note: null,
+    pending_exercise_shares: 0,
+    shares: 4800,
+    signature_date: null,
+    source_document: null,
+    status: "signed",
+    strike_price: 1,
+    subscription_price: 0,
+    termination_date: null,
+    updated_at: null,
+    updated_by: null,
+    user_id: "22222222-2222-4222-8222-222222222222",
+    verified_at: null,
+    vesting_months: null,
+    vesting_start_date: "2024-01-01",
+    vesting_yearly_pct: null,
+    ...p,
+  };
+}
