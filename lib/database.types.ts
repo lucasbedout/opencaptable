@@ -7,6 +7,8 @@
 // since 20261208010000_field_encryption.sql). These types describe what the APPLICATION sees through
 // tenantDb / codecFrom, which decrypt them: keep the numeric types here when regenerating.
 
+import type { InstrumentKind } from "@/lib/instruments";
+
 export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other" | "import_source";
 export type MemberRole = "owner" | "admin" | "holder";
 export type LlmProvider = "anthropic" | "openai" | "gateway";
@@ -996,6 +998,292 @@ export type Database = {
           },
         ]
       }
+      pool_authorizations: {
+        Row: {
+          approved_by: string | null
+          authorized_on: string
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          document_id: string | null
+          expires_on: string | null
+          id: string
+          pool_id: string
+          quantity: number
+          resolution: string | null
+          source_document: string | null
+          source_id: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          authorized_on: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          document_id?: string | null
+          expires_on?: string | null
+          id?: string
+          pool_id: string
+          quantity: number
+          resolution?: string | null
+          source_document?: string | null
+          source_id?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          authorized_on?: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          document_id?: string | null
+          expires_on?: string | null
+          id?: string
+          pool_id?: string
+          quantity?: number
+          resolution?: string | null
+          source_document?: string | null
+          source_id?: string | null
+        }
+        Relationships: []
+      }
+      security_classes: {
+        Row: {
+          approved_by: string | null
+          attached_to_class_id: string | null
+          category: "share" | "right" | null
+          change_reason: string | null
+          changed_via: string | null
+          characteristics: string | null
+          code: string
+          company_id: string
+          created_at: string
+          created_by: string
+          created_on: string
+          currency: string
+          document_id: string | null
+          exercise_price: number | null
+          exercise_ratio_denominator: number | null
+          exercise_ratio_numerator: number | null
+          expires_on: string | null
+          id: string
+          kind: InstrumentKind
+          name: string
+          nominal_value: number | null
+          retired_on: string | null
+          source_document: string | null
+          source_id: string | null
+          underlying_class_id: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          attached_to_class_id?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          characteristics?: string | null
+          code: string
+          company_id?: string
+          created_at?: string
+          created_by: string
+          created_on: string
+          currency?: string
+          document_id?: string | null
+          exercise_price?: number | null
+          exercise_ratio_denominator?: number | null
+          exercise_ratio_numerator?: number | null
+          expires_on?: string | null
+          id?: string
+          kind: InstrumentKind
+          name: string
+          nominal_value?: number | null
+          retired_on?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          underlying_class_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          attached_to_class_id?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          characteristics?: string | null
+          code?: string
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          created_on?: string
+          currency?: string
+          document_id?: string | null
+          exercise_price?: number | null
+          exercise_ratio_denominator?: number | null
+          exercise_ratio_numerator?: number | null
+          expires_on?: string | null
+          id?: string
+          kind?: InstrumentKind
+          name?: string
+          nominal_value?: number | null
+          retired_on?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          underlying_class_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      share_pools: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          name: string
+          returns_lapsed: boolean
+          security_class_id: string
+          source_id: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          name: string
+          returns_lapsed?: boolean
+          security_class_id: string
+          source_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          name?: string
+          returns_lapsed?: boolean
+          security_class_id?: string
+          source_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      shareholder_accounts: {
+        Row: {
+          account_number: number
+          address: string | null
+          approved_by: string | null
+          archived_at: string | null
+          birth_date: string | null
+          birth_place: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          display_name: string
+          document_id: string | null
+          email: string | null
+          first_name: string | null
+          id: string
+          kind: "individual" | "legal_entity"
+          last_name: string | null
+          legal_form: string | null
+          legal_name: string | null
+          nationality: string | null
+          note: string | null
+          registration_number: string | null
+          representative: string | null
+          source_document: string | null
+          source_id: string | null
+          updated_at: string
+          updated_by: string | null
+          user_id: string | null
+        }
+        Insert: {
+          account_number?: number
+          address?: string | null
+          approved_by?: string | null
+          archived_at?: string | null
+          birth_date?: string | null
+          birth_place?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          display_name: string
+          document_id?: string | null
+          email?: string | null
+          first_name?: string | null
+          id?: string
+          kind: "individual" | "legal_entity"
+          last_name?: string | null
+          legal_form?: string | null
+          legal_name?: string | null
+          nationality?: string | null
+          note?: string | null
+          registration_number?: string | null
+          representative?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          account_number?: number
+          address?: string | null
+          approved_by?: string | null
+          archived_at?: string | null
+          birth_date?: string | null
+          birth_place?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          display_name?: string
+          document_id?: string | null
+          email?: string | null
+          first_name?: string | null
+          id?: string
+          kind?: "individual" | "legal_entity"
+          last_name?: string | null
+          legal_form?: string | null
+          legal_name?: string | null
+          nationality?: string | null
+          note?: string | null
+          registration_number?: string | null
+          representative?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -1191,3 +1479,8 @@ export type DbDocumentLink = Database["public"]["Tables"]["document_links"]["Row
 export type DbPendingChange = Database["public"]["Tables"]["pending_changes"]["Row"];
 export type DbWebhookEndpoint = Database["public"]["Tables"]["webhook_endpoints"]["Row"];
 export type DbWebhookDelivery = Database["public"]["Tables"]["webhook_deliveries"]["Row"];
+
+export type DbShareholderAccount = Database["public"]["Tables"]["shareholder_accounts"]["Row"];
+export type DbSecurityClass = Database["public"]["Tables"]["security_classes"]["Row"];
+export type DbSharePool = Database["public"]["Tables"]["share_pools"]["Row"];
+export type DbPoolAuthorization = Database["public"]["Tables"]["pool_authorizations"]["Row"];

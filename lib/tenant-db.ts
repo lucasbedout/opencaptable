@@ -33,6 +33,10 @@ export const TENANT_TABLES = [
   "company_secrets",
   "webhook_endpoints",
   "webhook_deliveries",
+  "shareholder_accounts",
+  "security_classes",
+  "share_pools",
+  "pool_authorizations",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
 

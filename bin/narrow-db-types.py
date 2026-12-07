@@ -9,6 +9,8 @@ NARROW = {
   "company_members": {"role": "MemberRole"},
   "companies": {"plan": '"free" | "self_host"'},
   "company_secrets": {"provider": "LlmProvider"},
+  "shareholder_accounts": {"kind": '"individual" | "legal_entity"'},
+  "security_classes": {"kind": "InstrumentKind", "category": '"share" | "right"'},
 }
 out=[]; table=None; block=None
 for line in open(src):
