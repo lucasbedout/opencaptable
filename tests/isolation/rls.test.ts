@@ -15,19 +15,20 @@ const fixtures = {
   acmeUnlinkedDoc: "",
   globexLinkedDoc: "", // linked to Hélène's grant
   globexUnlinkedDoc: "",
+  acmeImportDoc: "", // a whole cap-table import file, linked to Bruno's grant: admins only
   paths: {} as Record<string, string>,
 };
 
-async function makeDoc(company: string, title: string, linkGrant: string | null) {
+async function makeDoc(company: string, title: string, linkGrant: string | null, folder: "grant_letters" | "import_source" = "grant_letters") {
   const svc = serviceClient();
-  const path = `${company}/grant_letters/${randomUUID()}/${title.replace(/\W+/g, "_")}.pdf`;
+  const path = `${company}/${folder}/${randomUUID()}/${title.replace(/\W+/g, "_")}.pdf`;
   const up = await svc.storage.from(BUCKET).upload(path, PDF, { contentType: "application/pdf" });
   if (up.error) throw up.error;
   const { data, error } = await svc
     .from("documents")
     .insert({
       company_id: company,
-      folder: "grant_letters",
+      folder,
       title,
       file_name: `${title}.pdf`,
       storage_path: path,
@@ -53,6 +54,7 @@ beforeAll(async () => {
   fixtures.acmeUnlinkedDoc = await makeDoc(ACME, "Acme board minutes", null);
   fixtures.globexLinkedDoc = await makeDoc(GLOBEX, "Globex grant letter Helene", GRANTS.globexHelene);
   fixtures.globexUnlinkedDoc = await makeDoc(GLOBEX, "Globex board minutes", null);
+  fixtures.acmeImportDoc = await makeDoc(ACME, "Acme cap table import", GRANTS.acmeBruno, "import_source");
   for (const company of [ACME, GLOBEX]) {
     await svc.from("pending_changes").insert({
       company_id: company, tool: "cancel_grant", args: {}, summary: "test draft", preview: {}, proposed_by: "agent:test",
@@ -280,6 +282,10 @@ describe("Documents and storage", () => {
     ["zoeBoth", "globexLinkedDoc", false],
     ["anon", "acmeLinkedDoc", false],
     ["anon", "globexLinkedDoc", false],
+    // An import file is the whole cap table: linking it to a grant never shows it to the holder.
+    ["acmeHolder", "acmeImportDoc", false],
+    ["acmeAdmin", "acmeImportDoc", true],
+    ["globexAdmin", "acmeImportDoc", false],
   ];
   for (const [p, doc, allowed] of MATRIX) {
     it(`${p} ${allowed ? "can" : "cannot"} read and download ${doc}`, async () => {

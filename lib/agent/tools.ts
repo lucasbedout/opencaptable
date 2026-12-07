@@ -32,6 +32,7 @@ import {
   type PendingExerciseState,
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
+import { yearlyPercentagesFor } from "@/lib/vesting-defaults";
 import type { DbAllocation, DbAllocationUpdate, DbDocument, DbMember, Json } from "@/lib/database.types";
 import {
   DocumentError,
@@ -326,6 +327,7 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
 
   const facts = await getCompanyFacts(companyId());
   const terms = vestingTermsFromArgs(args);
+  terms.yearlyPercentages ??= yearlyPercentagesFor(terms.totalMonths, null, facts.defaultVesting);
   const termsError = validateVestingTerms(resolveTerms(terms, facts.defaultVesting));
   if (termsError) throw new ToolError(`vesting terms: ${termsError}`);
 

@@ -1,15 +1,16 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { TenantDb } from "@/lib/tenant-db";
-import { DOCUMENT_BUCKET, storeDocument } from "@/lib/documents.server";
+import { DOCUMENT_BUCKET, sha256Hex, storeDocument } from "@/lib/documents.server";
 import type { DbDocument } from "@/lib/database.types";
 import { getCompanyFacts } from "@/lib/company-facts.server";
-import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
+import { strikeTiersConfigured } from "@/lib/vesting-defaults";
 import type { AgentIdentity } from "@/lib/agent/auth";
 import { ToolError } from "@/lib/agent/tools";
 import { MAX_PENDING_WITH_IMPORT, proposeChange } from "@/lib/agent/approvals";
 import { computeTotals, guessMapping, normalizeRow, type ColumnMapping, type ImportField, type ImportRow, type ImportTotals } from "./columns";
 import { MAX_IMPORT_ROWS, parseSpreadsheet, rowsFromSheet, type ParsedSheet } from "./spreadsheet.server";
+import { duplicateProblems, grantArgsForRow, type ExistingGrant } from "./validate";
 import { pdfText } from "./pdf.server";
 import { FREE_LIMITS, extractGrants, resolveModel } from "./llm.server";
 
@@ -40,20 +41,36 @@ export function fileKind(fileName: string): FileKind | null {
   return null;
 }
 
-/** Store the uploaded file in the company's documents (it becomes the drafts' source). */
+/**
+ * Store the uploaded file in the company's documents (it becomes the drafts' source), as an import
+ * file: admins see it, holders never do, even once it is linked to their grant. The same bytes
+ * uploaded again reuse the stored document instead of adding a copy.
+ */
 export async function storeImportFile(imp: Importer, fileName: string, bytes: Uint8Array): Promise<DbDocument> {
   const kind = fileKind(fileName);
   if (!kind) throw new ImportError("Upload an .xlsx, .csv or .pdf file.");
+  const { data: same } = await imp.db
+    .from("documents")
+    .select("*")
+    .eq("folder", IMPORT_FOLDER)
+    .eq("sha256", sha256Hex(bytes))
+    .is("superseded_at", null)
+    .order("created_at", { ascending: false })
+    .limit(10);
+  const reuse = ((same ?? []) as DbDocument[]).find((d) => fileKind(d.file_name) === kind);
+  if (reuse) return reuse;
   return storeDocument(imp.db, {
     bytes,
     fileName,
     title: `Import: ${fileName}`.slice(0, 300),
-    folder: kind === "pdf" ? "grant_letters" : "register",
+    folder: IMPORT_FOLDER,
     note: "Uploaded for a cap-table import",
     createdBy: imp.actor,
     via: imp.via,
   });
 }
+
+export const IMPORT_FOLDER = "import_source" as const;
 
 async function readStoredFile(db: TenantDb, documentId: string): Promise<{ doc: DbDocument; bytes: Uint8Array }> {
   const { data: doc } = await db.from("documents").select("*").eq("id", documentId).maybeSingle();
@@ -113,7 +130,68 @@ export async function sheetRows(
   const sheet = (opts.sheet ? sheets.find((s) => s.name === opts.sheet) : sheets[0]) ?? null;
   if (!sheet) throw new ImportError(opts.sheet ? `Sheet "${opts.sheet}" not found.` : "No table found in this file.");
   const mapping = mappingFromInput(sheet, opts.mapping);
-  return { doc, sheet: sheet.name, mapping, ...rowsFromSheet(sheet, mapping, { equityType: opts.defaultType ?? null }, opts.expectedTotal ?? null) };
+  const parsed = rowsFromSheet(sheet, mapping, { equityType: opts.defaultType ?? null }, opts.expectedTotal ?? null);
+  if (parsed.rowCount > MAX_IMPORT_ROWS)
+    throw new ImportError(`This file has ${parsed.rowCount} rows, the limit is ${MAX_IMPORT_ROWS} per import: split the file.`);
+  const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null);
+  return { doc, sheet: sheet.name, mapping, ...checked };
+}
+
+/** Active grants of this company with their holder's email (tenant-scoped, paged past the 1000-row cap). */
+async function existingGrants(db: TenantDb): Promise<ExistingGrant[]> {
+  const page = 1000;
+  const emails = new Map<string, string>();
+  for (let from = 0; ; from += page) {
+    const { data, error } = await db.from("company_members").select("user_id, email").order("user_id").range(from, from + page - 1);
+    if (error) throw new ImportError("Could not read the current holders.", 500);
+    for (const m of data ?? []) emails.set(m.user_id, m.email);
+    if (!data || data.length < page) break;
+  }
+  const out: ExistingGrant[] = [];
+  for (let from = 0; ; from += page) {
+    const { data, error } = await db
+      .from("allocations")
+      .select("id, user_id, equity_type, shares, grant_date")
+      .is("cancelled_at", null)
+      .order("id")
+      .range(from, from + page - 1);
+    if (error) throw new ImportError("Could not read the current grants.", 500);
+    for (const g of data ?? []) {
+      const email = emails.get(g.user_id);
+      if (email) out.push({ email, equity_type: g.equity_type, shares: g.shares, grant_date: g.grant_date });
+    }
+    if (!data || data.length < page) break;
+  }
+  return out;
+}
+
+/**
+ * Every check the draft step runs, applied in the preview: vesting terms, strike, duplicates (in the
+ * file and against the company's active grants). A row that would fail carries the reason in
+ * `problems` and is not counted as valid, so "Create N drafts" creates N drafts.
+ */
+export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: number | null, expectedTotal: number | null) {
+  const facts = await getCompanyFacts(db.companyId);
+  const dupes = duplicateProblems(rows, await existingGrants(db));
+  const placeholder = { id: "00000000-0000-0000-0000-000000000000", file_name: "" };
+  const out = rows.map((r) => {
+    if (r.problems.length) return r;
+    const problems = [...grantArgsForRow(r, facts, placeholder).problems];
+    const dupe = dupes.get(r.line);
+    if (dupe) problems.push(dupe);
+    return problems.length ? { ...r, problems } : r;
+  });
+  const strikeFromFile = out.some((r) => r.strike_price !== null);
+  return {
+    rows: out,
+    totals: computeTotals(out, declaredTotal, expectedTotal),
+    /** Shown once in the preview instead of a per-row comparison with a tier that does not exist. */
+    strikeNote: strikeTiersConfigured(facts)
+      ? null
+      : strikeFromFile
+        ? "No strike tiers set for this company: strike taken from the file."
+        : null,
+  };
 }
 
 /** PDF -> local text -> LLM -> normalized rows. Free usage is reserved before the model is called. */
@@ -152,11 +230,13 @@ export async function pdfRows(db: TenantDb, documentId: string) {
         cliff_months: g.cliff_months,
         vesting_months: g.vesting_months,
         subscription_price: g.subscription_price,
+        vesting_schedule: null,
       };
       return map[f];
     }, { equityType: null })
   );
-  return { doc, pages, model: result.model, source: resolved.source, notes: result.notes, rows, totals: computeTotals(rows, null) };
+  const checked = await checkRows(db, rows, null, null);
+  return { doc, pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
 }
 
 /** Rows typed or corrected by an admin in the review screen: re-validated here, never trusted. */
@@ -165,7 +245,12 @@ export function rowsFromInput(input: unknown): ImportRow[] {
   if (input.length > MAX_IMPORT_ROWS) throw new ImportError(`At most ${MAX_IMPORT_ROWS} rows per import.`);
   return input.map((r, i) => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-    return normalizeRow(typeof o.line === "number" ? o.line : i + 1, (f) => o[f], { equityType: null });
+    // Reviewed rows come back as ImportRow objects: their schedule is the parsed yearly_percentages.
+    return normalizeRow(
+      typeof o.line === "number" ? o.line : i + 1,
+      (f) => (f === "vesting_schedule" ? (o.vesting_schedule ?? o.yearly_percentages) : o[f]),
+      { equityType: null }
+    );
   });
 }
 
@@ -196,23 +281,11 @@ export async function draftRows(imp: Importer, doc: Pick<DbDocument, "id" | "fil
       result.skipped.push({ line: row.line, problems: row.problems });
       continue;
     }
-    const args: Record<string, unknown> = {
-      email: row.email,
-      full_name: row.full_name,
-      shares: row.shares,
-      equity_type: row.equity_type,
-      grant_date: row.grant_date,
-      // No strike in the file: the company's strike tier for that date (a warning shows if it differs later).
-      strike_price: row.strike_price ?? getStrikePrice(parseDateOnly(row.grant_date!), facts.strikeTiers).price,
-      status: row.status,
-      document_id: doc.id,
-      reason: `Imported from ${doc.file_name}, line ${row.line}`,
-    };
-    if (row.vesting_start_date) args.vesting_start_date = row.vesting_start_date;
-    if (row.grant_reference) args.grant_reference = row.grant_reference;
-    if (row.cliff_months !== null) args.cliff_months = row.cliff_months;
-    if (row.vesting_months !== null && row.vesting_months > 0) args.vesting_months = row.vesting_months;
-    if (row.equity_type === "BSA" || row.subscription_price !== null) args.subscription_price = row.subscription_price ?? 0;
+    const { args, problems } = grantArgsForRow(row, facts, doc);
+    if (problems.length) {
+      result.skipped.push({ line: row.line, problems });
+      continue;
+    }
     try {
       const r = (await proposeChange("import_grant", args, agent, { batchId, maxPending: MAX_PENDING_WITH_IMPORT })) as {
         status: string;

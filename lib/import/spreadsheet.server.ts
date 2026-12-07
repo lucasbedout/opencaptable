@@ -21,7 +21,7 @@ export const MAX_IMPORT_ROWS = 500;
 export interface ParsedSheet {
   name: string;
   headers: string[];
-  /** Data rows (cells as primitives / Dates), header excluded, max MAX_IMPORT_ROWS + total lines. */
+  /** Data rows (cells as primitives / Dates), header and blank lines excluded. Never truncated: the row limit is checked by the importer. */
   rows: unknown[][];
 }
 
@@ -42,7 +42,6 @@ function splitHeader(name: string, grid: unknown[][]): ParsedSheet {
   const rows = grid
     .slice(start + 1)
     .filter((r) => !isBlankRow(r))
-    .slice(0, MAX_IMPORT_ROWS + 5)
     .map((r) => Array.from({ length: width }, (_, i) => r[i] ?? null));
   return { name, headers, rows };
 }
@@ -75,19 +74,23 @@ export function rowsFromSheet(
   mapping: ColumnMapping,
   defaults: { equityType: "BSPCE" | "BSA" | "SO" | null },
   expectedTotal: number | null = null
-): { rows: ImportRow[]; totals: ImportTotals } {
+): { rows: ImportRow[]; totals: ImportTotals; rowCount: number } {
   let declared: number | null = null;
   const rows: ImportRow[] = [];
+  /** Grant rows in the sheet (Total lines excluded), including any past MAX_IMPORT_ROWS. */
+  let rowCount = 0;
   sheet.rows.forEach((cells, i) => {
     if (isTotalRow(cells)) {
       const n = mapping.shares >= 0 ? parseNumber(cells[mapping.shares], { integer: true }) : null;
       if (n !== null) declared = n;
       return;
     }
+    rowCount += 1;
+    // Past the limit only the count matters: the importer refuses the file and says how many rows it has.
     if (rows.length >= MAX_IMPORT_ROWS) return;
     rows.push(normalizeRow(i + 2, (f) => (mapping[f] >= 0 ? cells[mapping[f]] : undefined), defaults));
   });
-  return { rows, totals: computeTotals(rows, declared, expectedTotal) };
+  return { rows, totals: computeTotals(rows, declared, expectedTotal), rowCount };
 }
 
 export { guessMapping };

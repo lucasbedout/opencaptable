@@ -6,7 +6,16 @@ import { CheckCircle2, FileUp, Loader2, TriangleAlert } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FIELD_LABELS, IMPORT_FIELDS, REQUIRED_FIELDS, type ColumnMapping, type ImportRow, type ImportTotals } from "@/lib/import/columns";
+import {
+  FIELD_LABELS,
+  IMPORT_FIELDS,
+  REQUIRED_FIELDS,
+  createLabel,
+  draftOutcome,
+  type ColumnMapping,
+  type ImportRow,
+  type ImportTotals,
+} from "@/lib/import/columns";
 
 type EquityType = "BSPCE" | "BSA" | "SO";
 interface SheetPreview {
@@ -18,7 +27,7 @@ interface SheetPreview {
 }
 type Upload =
   | { kind: "sheet"; documentId: string; fileName: string; sheets: SheetPreview[] }
-  | { kind: "pdf"; documentId: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number };
+  | { kind: "pdf"; documentId: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null };
 interface DraftResult {
   batchId: string;
   drafted: { line: number; change_id: string; summary: string }[];
@@ -113,9 +122,7 @@ export function ImportClient({ currency }: { currency: string }) {
         <Card>
           <CardHeader>
             <CardTitle>3. Review and apply</CardTitle>
-            <CardDescription>
-              {drafts.drafted.length} draft{drafts.drafted.length === 1 ? "" : "s"} waiting in the approval inbox, linked to your file.
-            </CardDescription>
+            <CardDescription>{draftOutcome(drafts)}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
             <Totals totals={drafts.totals} />
@@ -186,7 +193,7 @@ function Totals({ totals }: { totals: ImportTotals }) {
       <Stat label="By type" value={(Object.entries(totals.byType) as [string, number][]).filter(([, v]) => v).map(([k, v]) => `${k} ${num(v)}`).join(" · ") || "-"} />
       <Stat
         label="Check"
-        value={totals.matches === null ? "No total to compare" : totals.matches ? "Matches the total" : `Total says ${num(totals.declaredTotal ?? 0)}`}
+        value={totals.matches === null ? "No total to compare" : totals.matches ? "Matches the total" : `Expected ${num(totals.target ?? 0)}`}
         tone={totals.matches === false ? "bad" : totals.matches ? "good" : undefined}
       />
     </div>
@@ -240,8 +247,9 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
   const [mapping, setMapping] = useState<ColumnMapping>(sheet.guess);
   const [defaultType, setDefaultType] = useState<EquityType | "">("BSPCE");
   const [expected, setExpected] = useState("");
-  const [preview, setPreview] = useState<{ rows: ImportRow[]; totals: ImportTotals } | null>(null);
+  const [preview, setPreview] = useState<{ rows: ImportRow[]; totals: ImportTotals; strikeNote: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmMismatch, setConfirmMismatch] = useState(false);
 
   const body = useCallback(
     () => ({
@@ -256,12 +264,16 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
 
   useEffect(() => {
     const t = setTimeout(() => {
-      post<{ rows: ImportRow[]; totals: ImportTotals }>("/api/onboarding/import", { action: "preview", ...body() })
+      post<{ rows: ImportRow[]; totals: ImportTotals; strikeNote: string | null }>("/api/onboarding/import", { action: "preview", ...body() })
         .then((d) => {
           setPreview(d);
+          setConfirmMismatch(false);
           onError(null);
         })
-        .catch((e) => onError(e.message));
+        .catch((e) => {
+          setPreview(null);
+          onError(e.message);
+        });
     }, 250);
     return () => clearTimeout(t);
   }, [body, onError]);
@@ -269,7 +281,7 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
   const draft = async () => {
     setBusy(true);
     try {
-      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", ...body() }));
+      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", ...body(), confirmMismatch }));
     } catch (e) {
       onError(e instanceof Error ? e.message : "Failed");
     } finally {
@@ -345,22 +357,48 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
         {preview && (
           <>
             <Totals totals={preview.totals} />
+            {preview.strikeNote && <p className="text-muted-foreground">{preview.strikeNote}</p>}
             <RowsTable rows={preview.rows} />
           </>
         )}
         {missing.length > 0 && <p className="text-destructive">Map these columns first: {missing.map((f) => FIELD_LABELS[f]).join(", ")}</p>}
-        <Button type="button" onClick={draft} disabled={busy || missing.length > 0 || !preview || preview.totals.valid === 0}>
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : `Create ${preview?.totals.valid ?? 0} drafts`}
+        {preview && <DraftGate totals={preview.totals} confirm={confirmMismatch} onConfirm={setConfirmMismatch} />}
+        <Button
+          type="button"
+          onClick={draft}
+          disabled={busy || missing.length > 0 || !preview || preview.totals.valid === 0 || (preview.totals.matches === false && !confirmMismatch)}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : createLabel(preview?.totals)}
         </Button>
       </CardContent>
     </Card>
   );
 }
 
+/** A red totals check blocks drafting until the admin ticks "Create anyway". */
+function DraftGate({ totals, confirm, onConfirm }: { totals: ImportTotals; confirm: boolean; onConfirm: (v: boolean) => void }) {
+  const left = totals.rows - totals.valid;
+  return (
+    <div className="space-y-2">
+      {left > 0 && (
+        <p className="text-destructive">
+          {left} row{left === 1 ? "" : "s"} with problems will not be drafted. Fix the file or the mapping to include {left === 1 ? "it" : "them"}.
+        </p>
+      )}
+      {totals.matches === false && (
+        <label className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-2">
+          <input type="checkbox" checked={confirm} onChange={(e) => onConfirm(e.target.checked)} />
+          The valid rows add up to {num(totals.shares)}, not {num(totals.target ?? 0)}. Create anyway.
+        </label>
+      )}
+    </div>
+  );
+}
+
 function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind: "pdf" }>; onDrafts: (d: DraftResult) => void; onError: (e: string | null) => void }) {
   const [rows, setRows] = useState(upload.rows);
   const [busy, setBusy] = useState(false);
-  const edit = (i: number, field: keyof ImportRow, value: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+  const edit = (i: number, field: keyof ImportRow, value: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [field]: value, problems: [] } : r)));
 
   const draft = async () => {
     setBusy(true);
@@ -384,6 +422,7 @@ function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         {upload.notes && <p className="rounded-md bg-muted p-2">Model notes: {upload.notes}</p>}
+        {upload.strikeNote && <p className="text-muted-foreground">{upload.strikeNote}</p>}
         {rows.length === 0 && <p>No grant found in this document.</p>}
         {rows.map((r, i) => (
           <div key={i} className="grid grid-cols-2 md:grid-cols-6 gap-2 rounded-md border p-2">
@@ -393,6 +432,7 @@ function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind
                 <Input value={String(r[f] ?? "")} onChange={(e) => edit(i, f, e.target.value)} aria-label={`${FIELD_LABELS[f]} ${i + 1}`} />
               </label>
             ))}
+            {r.problems.length > 0 && <p className="col-span-full text-xs text-destructive">{r.problems.join("; ")}</p>}
           </div>
         ))}
         <Button type="button" onClick={draft} disabled={busy || rows.length === 0}>

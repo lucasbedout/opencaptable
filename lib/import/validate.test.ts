@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { resolveTerms, vestedSharesAt, parseDateOnly } from "@/lib/calculations";
+import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
+import { defaultCompanyFacts } from "@/lib/default-facts";
+import { guessMapping, normalizeRow, type ImportField, type ImportRow } from "./columns";
+import { STRIKE_REQUIRED, duplicateProblems, grantArgsForRow } from "./validate";
+
+const DOC = { id: "11111111-1111-4111-8111-111111111111", file_name: "captable.csv" };
+const HEADERS = ["Name", "Email", "Shares", "Type", "Grant date", "Strike", "Vesting (months)", "Cliff", "Vesting schedule"];
+
+function row(line: number, cells: unknown[], defaultType: "BSPCE" | "BSA" | "SO" | null = null): ImportRow {
+  const m = guessMapping(HEADERS);
+  return normalizeRow(line, (f: ImportField) => (m[f] >= 0 ? cells[m[f]] : undefined), { equityType: defaultType });
+}
+
+function withTiers(): CompanyFacts {
+  const f = defaultCompanyFacts();
+  return {
+    ...f,
+    strikeTiers: [
+      { beforeDate: "2025-06-01", strikePrice: 0.5, roundName: "Seed" },
+      { beforeDate: null, strikePrice: 1.2, roundName: "Series A" },
+    ],
+    provenance: { strike_tiers: { effectiveDate: "2025-01-01", sourceDocument: "board", createdBy: "admin:test" } },
+  };
+}
+
+/** The terms import_grant will validate and store for these args (same resolution as grantFromArgs). */
+function termsOf(args: Record<string, unknown>, facts: CompanyFacts) {
+  return resolveTerms(
+    {
+      ...(args.cliff_months !== undefined ? { cliffMonths: args.cliff_months as number } : {}),
+      ...(args.vesting_months !== undefined ? { totalMonths: args.vesting_months as number } : {}),
+      ...(args.vesting_yearly_pct !== undefined ? { yearlyPercentages: args.vesting_yearly_pct as number[] } : {}),
+    },
+    facts.defaultVesting
+  );
+}
+
+describe("grantArgsForRow: what the preview promises is what gets drafted", () => {
+  it("a 24-month BSA is valid: yearly percentages follow the length, not the 4 x 25% default (QA #3)", () => {
+    const facts = withTiers();
+    const r = row(5, ["Bob", "bob@acme.test", 1000, "BSA", "2025-03-01", 0.5, 24, 0, ""]);
+    expect(r.problems).toEqual([]);
+    const { args, problems } = grantArgsForRow(r, facts, DOC);
+    expect(problems).toEqual([]);
+    expect(args.vesting_months).toBe(24);
+    expect(args.vesting_yearly_pct).toEqual([50, 50]);
+    expect(args.subscription_price).toBe(0);
+    expect(validateVestingTerms(termsOf(args, facts))).toBeNull();
+  });
+
+  it("the old default would have failed exactly like production", () => {
+    const facts = withTiers();
+    expect(validateVestingTerms(resolveTerms({ totalMonths: 24 }, facts.defaultVesting))).toMatch(/one entry per 12 months/);
+  });
+
+  it("a vesting length that is not whole years falls back to linear and stays valid", () => {
+    const { args, problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, 30, 6, ""]), withTiers(), DOC);
+    expect(problems).toEqual([]);
+    expect(args.vesting_yearly_pct).toEqual([]);
+  });
+
+  it("a cliff longer than the vesting is reported in the preview, not lost at draft time", () => {
+    const { problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, 12, 24, ""]), withTiers(), DOC);
+    expect(problems.join()).toMatch(/cliffMonths cannot exceed totalMonths/);
+  });
+
+  it("a schedule that does not match the vesting length is a problem", () => {
+    const { problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, 36, 12, "10/20/30/40"]), withTiers(), DOC);
+    expect(problems.join()).toMatch(/one entry per 12 months/);
+  });
+
+  it("a schedule alone sets the vesting length (one year per entry)", () => {
+    const { args, problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, "", "", "20/30/50"]), withTiers(), DOC);
+    expect(problems).toEqual([]);
+    expect(args.vesting_months).toBe(36);
+    expect(args.vesting_yearly_pct).toEqual([20, 30, 50]);
+  });
+});
+
+describe("back-loaded vesting survives the import (QA #4)", () => {
+  // 3,000 options, 48 months, 12-month cliff, 10/20/30/40: at the 1-year cliff 10% has vested.
+  // Linear (the bug) shows 750; back-loaded is 300.
+  const cells = (schedule: string) => ["Alice", "alice@acme.test", 3000, "BSPCE", "2025-01-01", 0.5, 48, 12, schedule];
+  const at = parseDateOnly("2026-01-01");
+  const vested = (schedule: string) => {
+    const facts = withTiers();
+    const { args, problems } = grantArgsForRow(row(3, cells(schedule)), facts, DOC);
+    expect(problems).toEqual([]);
+    const terms = termsOf(args, facts);
+    expect(validateVestingTerms(terms)).toBeNull();
+    return { args, shares: vestedSharesAt({ shares: 3000, vestingStartDate: parseDateOnly("2025-01-01"), terminationDate: null, lapsedShares: 0 }, terms, at) };
+  };
+
+  for (const schedule of ["10/20/30/40", "10,20,30,40", "10%-20%-30%-40%", "10% / 20% / 30% / 40%", "back-loaded", "Back loaded"]) {
+    it(`"${schedule}" -> [10,20,30,40], 300 vested, not 750`, () => {
+      const { args, shares } = vested(schedule);
+      expect(args.vesting_yearly_pct).toEqual([10, 20, 30, 40]);
+      expect(shares).toBe(300);
+    });
+  }
+
+  it("with no schedule column the company default applies (linear 25%/year): 750", () => {
+    const { args, shares } = vested("");
+    expect(args.vesting_yearly_pct).toBeUndefined();
+    expect(shares).toBe(750);
+  });
+
+  it('"linear" stores [] explicitly', () => {
+    const { args, shares } = vested("linear");
+    expect(args.vesting_yearly_pct).toEqual([]);
+    expect(shares).toBe(750);
+  });
+});
+
+describe("strike price (QA #19, #33)", () => {
+  it("a missing strike takes the company's tier for the grant date", () => {
+    const facts = withTiers();
+    expect(grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", "", "", "", ""]), facts, DOC).args.strike_price).toBe(0.5);
+    expect(grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-09-01", "", "", "", ""]), facts, DOC).args.strike_price).toBe(1.2);
+  });
+
+  it("a missing strike with no tiers set is an error, never 0", () => {
+    const r = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", "", "", "", ""]), defaultCompanyFacts(), DOC);
+    expect(r.problems).toContain(STRIKE_REQUIRED);
+    expect(r.args.strike_price).toBeNull();
+  });
+
+  it("a strike from the file is kept as is, with or without tiers", () => {
+    expect(grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", "0,75", "", "", ""]), defaultCompanyFacts(), DOC)).toMatchObject({
+      problems: [],
+      args: { strike_price: 0.75 },
+    });
+  });
+});
+
+describe("duplicateProblems (QA #18)", () => {
+  const r1 = row(2, ["Alice", "alice@acme.test", 1000, "BSPCE", "2025-01-01", 1, "", "", ""]);
+  const r2 = row(3, ["Alice", "ALICE@acme.test", 1000, "BSPCE", "2025-01-01", 1, "", "", ""]);
+  const r3 = row(4, ["Alice", "alice@acme.test", 1000, "BSPCE", "2025-06-01", 1, "", "", ""]);
+  const r4 = row(5, ["Alice", "alice@acme.test", 1000, "BSA", "2025-01-01", 1, "", "", ""]);
+  const r5 = row(6, ["Bob", "bob@acme.test", 500, "SO", "2024-01-01", 1, "", "", ""]);
+
+  it("flags a repeat of an earlier row of the file, keeping the first", () => {
+    const d = duplicateProblems([r1, r2, r3, r4, r5], []);
+    expect(d.has(2)).toBe(false);
+    expect(d.get(3)).toMatch(/duplicate of line 2/);
+    expect(d.get(4)).toMatch(/same holder, type and quantity as line 2/);
+    expect(d.has(5)).toBe(false);
+    expect(d.has(6)).toBe(false);
+  });
+
+  it("flags a row matching an active grant of the company", () => {
+    const d = duplicateProblems([r5], [{ email: "Bob@acme.test", equity_type: "SO", shares: 500, grant_date: "2024-01-01" }]);
+    expect(d.get(6)).toMatch(/already has an active grant of 500 SO/);
+  });
+});
