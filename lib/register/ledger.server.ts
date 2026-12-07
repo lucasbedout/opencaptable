@@ -6,6 +6,7 @@ import "server-only";
 import type { TenantDb } from "@/lib/tenant-db";
 import { capTable, type Cut, type LedgerData } from "./ledger";
 import { buildOperation, OperationInput } from "./operations";
+import { readAll } from "./read-all.server";
 import { issuesText } from "./setup";
 import { RegisterError, type Attribution } from "./setup.server";
 
@@ -27,12 +28,18 @@ function rpcError(error: { message: string; code?: string }): RegisterError {
 }
 
 export async function loadLedger(db: TenantDb): Promise<LedgerData> {
+  const all = <T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>) =>
+    readAll(page).then(
+      (data) => ({ data, error: null }),
+      () => ({ data: null as T[] | null, error: true })
+    );
+  // Every row, in a stable order: a register can hold more rows than one response returns.
   const [classes, operations, lines, pools, authorizations] = await Promise.all([
-    db.from("security_classes").select("id, code, name, kind, category, nominal_value, currency, underlying_class_id, exercise_ratio_numerator, exercise_ratio_denominator, characteristics, created_on, retired_on"),
-    db.from("register_operations").select("id, operation_number, kind, status, effective_date, posted_at, security_class_id, ratio_numerator, ratio_denominator, rounding, nominal_value_after, corrects_operation_id"),
-    db.from("register_lines").select("operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect"),
-    db.from("share_pools").select("id, name, security_class_id"),
-    db.from("pool_authorizations").select("pool_id, quantity, authorized_on"),
+    all((a, b) => db.from("security_classes").select("id, code, name, kind, category, nominal_value, currency, underlying_class_id, exercise_ratio_numerator, exercise_ratio_denominator, characteristics, created_on, retired_on").order("id").range(a, b)),
+    all((a, b) => db.from("register_operations").select("id, operation_number, kind, status, effective_date, posted_at, security_class_id, ratio_numerator, ratio_denominator, rounding, nominal_value_after, corrects_operation_id").order("id").range(a, b)),
+    all((a, b) => db.from("register_lines").select("operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect").order("operation_id").order("line_no").range(a, b)),
+    all((a, b) => db.from("share_pools").select("id, name, security_class_id").order("id").range(a, b)),
+    all((a, b) => db.from("pool_authorizations").select("id, pool_id, quantity, authorized_on").order("id").range(a, b)),
   ]);
   for (const r of [classes, operations, lines, pools, authorizations]) if (r.error) throw new RegisterError("could not read the register", 500);
   const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -51,7 +58,7 @@ export async function loadLedger(db: TenantDb): Promise<LedgerData> {
     })) as LedgerData["operations"],
     lines: (lines.data ?? []).map((l) => ({ ...l, quantity: Number(l.quantity) })) as LedgerData["lines"],
     pools: (pools.data ?? []) as LedgerData["pools"],
-    authorizations: (authorizations.data ?? []).map((a) => ({ ...a, quantity: Number(a.quantity) })),
+    authorizations: (authorizations.data ?? []).map((a) => ({ pool_id: a.pool_id, quantity: Number(a.quantity), authorized_on: a.authorized_on })),
   };
 }
 

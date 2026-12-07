@@ -190,3 +190,20 @@ describe("concurrency", () => {
     expect((await loadLedger(s.d)).lines).toHaveLength(3);
   });
 });
+
+describe("a register larger than one database response", () => {
+  it("reads every line (PostgREST returns at most 1000 rows per request)", async () => {
+    const { serviceClient } = await import("./helpers");
+    const s = await scenarioSetup(await newCompany("Large Register Test SAS"));
+    const rows = Array.from({ length: 1100 }, (_, i) => ({ company_id: s.d.companyId, kind: "individual", display_name: `Porteur Fictif ${i + 1}`, created_by: "test" }));
+    const { data: accts, error } = await serviceClient().from("shareholder_accounts").insert(rows).select("id");
+    if (error) throw error;
+    for (let i = 0; i < accts!.length; i += 500) {
+      const chunk = accts!.slice(i, i + 500);
+      await postOperation(s.d, { kind: "issuance", effective_date: "2024-02-01", lines: chunk.map((a) => ({ account_id: a.id as string, security_class_id: s.ao.id, quantity: 1 })) }, actor);
+    }
+    const data = await loadLedger(s.d);
+    expect(data.lines).toHaveLength(1100);
+    expect(capTable(data, { asOf: "2024-12-31" }).issued_shares).toBe(1100);
+  });
+});
