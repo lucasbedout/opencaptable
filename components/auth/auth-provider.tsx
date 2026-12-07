@@ -47,12 +47,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Listen for auth changes
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
 
       if (session?.user) {
-        await fetchProfile(session.user.id);
+        // Never await a Supabase call inside this callback: the auth lock is held while it runs,
+        // so the query would wait on the lock forever and block every later auth call
+        // (this froze /mfa on "Loading..."). Defer it to the next tick instead.
+        const userId = session.user.id;
+        setTimeout(() => void fetchProfile(userId), 0);
       } else {
         setProfile(null);
         setIsLoading(false);

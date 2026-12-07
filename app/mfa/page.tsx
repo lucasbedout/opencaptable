@@ -18,6 +18,7 @@ export default async function MfaPage({ searchParams }: { searchParams: Promise<
   return (
     <main className="min-h-screen bg-background flex items-center justify-center p-4">
       <div className="w-full max-w-sm">
+        {safeNext(next) === "/onboarding" && <p className="text-xs text-muted-foreground mb-2">Step 3 of 4</p>}
         <Card>
           <CardHeader>
             <CardTitle>Authenticator</CardTitle>
