@@ -19,6 +19,11 @@ export function MfaClient({ next }: { next: string }) {
 
   useEffect(() => {
     const supabase = createClient();
+    let done = false;
+    // If the auth client ever stalls again, say so instead of spinning forever.
+    const stall = setTimeout(() => {
+      if (!done) setError("This is taking too long. Reload the page, or sign out and back in.");
+    }, 10_000);
     (async () => {
       const { data, error } = await supabase.auth.mfa.listFactors();
       if (error) return setError(error.message);
@@ -30,11 +35,18 @@ export function MfaClient({ next }: { next: string }) {
       }
       const { data: enrolled, error: enrollError } = await supabase.auth.mfa.enroll({
         factorType: "totp",
-        friendlyName: `Authenticator ${new Date().toISOString().slice(0, 10)}`,
+        // Names must be unique per user: two tabs (or React dev double effects) would otherwise 422.
+        friendlyName: `Authenticator ${new Date().toISOString().slice(0, 19).replace("T", " ")} ${Math.random().toString(36).slice(2, 6)}`,
       });
       if (enrollError || !enrolled) return setError(enrollError?.message ?? "Could not start enrollment");
       setStage({ kind: "enroll", factorId: enrolled.id, qr: enrolled.totp.qr_code, secret: enrolled.totp.secret });
-    })();
+    })()
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not load your authenticator"))
+      .finally(() => {
+        done = true;
+        clearTimeout(stall);
+      });
+    return () => clearTimeout(stall);
   }, []);
 
   const verify = async (e: React.FormEvent) => {

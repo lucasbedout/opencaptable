@@ -18,7 +18,7 @@ export function CompanyPanel({ facts, isOwner = false }: { facts: CompanyFacts; 
     { key: "fmv_per_share", label: "Fair market value per share", value: money(facts.fmvPerShare) },
     { key: "valuation", label: "Valuation", value: money(facts.valuation) },
     { key: "fully_diluted_shares", label: "Fully diluted shares", value: num(facts.fullyDilutedShares) },
-    { key: "esop_pool_shares", label: "Employee pool", value: `${num(facts.esopPoolShares)} (${esopPercentage(facts).toFixed(1)}%)` },
+    { key: "esop_pool_shares", label: "Employee pool", value: `${num(facts.esopPoolShares)} (${facts.fullyDilutedShares > 0 ? `${esopPercentage(facts).toFixed(1)}%` : "-"})` },
     {
       key: "default_vesting",
       label: "Default vesting",

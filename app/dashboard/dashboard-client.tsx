@@ -160,16 +160,18 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
             >
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
                 <p className="text-xl font-semibold text-primary">
-                  {new Intl.NumberFormat(brand.locale, { style: "currency", currency: brand.currency, notation: "compact", maximumFractionDigits: 0 }).format(facts.valuation)}
+                  {facts.valuation > 0
+                    ? new Intl.NumberFormat(brand.locale, { style: "currency", currency: brand.currency, notation: "compact", maximumFractionDigits: 0 }).format(facts.valuation)
+                    : "-"}
                 </p>
                 <p className="text-xs text-muted-foreground">Last Round Valuation</p>
               </div>
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
-                <p className="text-xl font-semibold text-primary">{esopPercentage(facts).toFixed(1)}%</p>
+                <p className="text-xl font-semibold text-primary">{facts.fullyDilutedShares > 0 ? `${esopPercentage(facts).toFixed(1)}%` : "-"}</p>
                 <p className="text-xs text-muted-foreground">ESOP Pool</p>
               </div>
               <div className="rounded-lg bg-card/50 p-3 text-center border border-border/50">
-                <p className="text-xl font-semibold text-primary">{growthMultiple(facts)?.toFixed(1) ?? "-"}x</p>
+                <p className="text-xl font-semibold text-primary">{growthMultiple(facts) != null ? `${growthMultiple(facts)!.toFixed(1)}x` : "-"}</p>
                 <p className="text-xs text-muted-foreground">Growth Since First Round</p>
               </div>
             </motion.div>
@@ -180,6 +182,35 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
               transition={{ delay: 0.2 }}
             >
               <Card>
+                {profile?.role === "admin" || profile?.mfaPending ? (
+                  <>
+                    <CardHeader className="text-center pb-2">
+                      <CardTitle>Your cap table is empty</CardTitle>
+                      <CardDescription>
+                        {profile?.mfaPending
+                          ? "You own this company. Set up your authenticator first, then import your cap table or add people by hand."
+                          : "Import a spreadsheet or grant letters, or add people by hand in the admin."}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                      {profile?.mfaPending ? (
+                        <Link href="/mfa?next=/onboarding">
+                          <Button className="w-full">Set up authenticator</Button>
+                        </Link>
+                      ) : (
+                        <>
+                          <Link href="/onboarding/import">
+                            <Button className="w-full">Import cap table</Button>
+                          </Link>
+                          <Link href="/admin">
+                            <Button variant="outline" className="w-full">Open admin</Button>
+                          </Link>
+                        </>
+                      )}
+                    </CardContent>
+                  </>
+                ) : (
+                <>
                 <CardHeader className="text-center pb-2">
                   <CardTitle>No grants recorded yet</CardTitle>
                   <CardDescription>
@@ -188,6 +219,8 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
                   </CardDescription>
                 </CardHeader>
                 <CardContent />
+                </>
+                )}
               </Card>
             </motion.div>
 
