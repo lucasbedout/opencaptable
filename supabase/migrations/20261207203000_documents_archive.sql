@@ -93,6 +93,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS
         public.is_company_admin(d.company_id)
         OR (
           d.archived_at IS NULL
+          -- import files (a whole cap table) stay admin-only (20261207201000_import_source_documents)
+          AND d.folder <> 'import_source'
           AND public.is_member(d.company_id)
           AND EXISTS (
             SELECT 1
