@@ -10,6 +10,7 @@
 //   - no hard deletes: grants are cancelled, company facts are superseded;
 //   - duplicate-grant rejection and validation of every field.
 
+import { classifyInstrument, GRANT_TYPES, grantTypeProblem } from "@/lib/instruments";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { tenantDb, type TenantDb } from "@/lib/tenant-db";
 import { AccountError, changeLoginEmail, ensureLogin } from "@/lib/accounts.server";
@@ -136,7 +137,7 @@ export interface ToolDef {
 type Args = Record<string, unknown>;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EQUITY_TYPES = ["BSPCE", "BSA", "SO"] as const;
+const EQUITY_TYPES = GRANT_TYPES;
 
 function has(args: Args, key: string) {
   return Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined;
@@ -240,7 +241,11 @@ function departureNote(departure: string | null): string {
 function equityTypeArg(args: Args, key: string, required: boolean) {
   const v = str(args, key, required as false);
   if (v === undefined) return undefined;
-  if (!(EQUITY_TYPES as readonly string[]).includes(v)) throw new ToolError(`${key} must be one of ${EQUITY_TYPES.join(", ")}`);
+  if (!(EQUITY_TYPES as readonly string[]).includes(v)) {
+    // Exact values only. Say why a near miss ("ABSA", "BSA AIR") is refused instead of mapping it.
+    const why = grantTypeProblem(classifyInstrument(v));
+    throw new ToolError(`${key} must be one of ${EQUITY_TYPES.join(", ")}${why ? ` (${why})` : ""}`);
+  }
   return v as (typeof EQUITY_TYPES)[number];
 }
 
