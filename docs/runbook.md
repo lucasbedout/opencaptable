@@ -106,6 +106,7 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 |---|---|
 | `tests/isolation/rls.test.ts` | Postgres alone: each persona reads only its company's rows, cannot write any table, cannot read, list, guess or upload another company's storage objects; composite keys refuse cross-company links |
 | `tests/isolation/api.test.ts` | Every admin route, holder route, document download and company switch; every MCP tool and the REST mirror per token; forged cookies, headers and arguments |
+| `tests/isolation/register-setup.test.ts` | Register accounts, classes and pools: holders read only their linked account, members only their company's classes and pools, no session writes, nothing deleted, cross-company links refused; creating an account creates no login and sends no email |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
 
 ## Regenerate types

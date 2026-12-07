@@ -13,6 +13,9 @@ unless they administer that company. Nothing confidential is reachable without a
 | Change log (everyone's before/after) | no | yes | yes | no | no |
 | Documents linked to them | yes, own only | all of the company | yes | no | no |
 | Unlinked documents (statuts, AG minutes, ...) | no | yes | yes | no | no |
+| Own shareholder account (register) | yes, when linked to their login | yes | no | no | no |
+| Other shareholder accounts (names, addresses, birth dates of holders and entities) | no | yes | no | no | no |
+| Security classes and pools (register) | yes | yes | no | no | no |
 | Drafted changes (approval inbox, imports) | no | yes | read their status | no | no |
 | Agent tokens | no | list (owners manage) | no | no | no |
 | Company LLM key | no | provider and last 4 characters | no | no | no |
