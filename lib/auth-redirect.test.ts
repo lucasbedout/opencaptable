@@ -109,3 +109,16 @@ describe("misc", () => {
     expect(onboardingStepLabel("import")).toBe("Step 3 of 3: import");
   });
 });
+
+// The confirm page must not use "no-referrer": Chrome then sends `Origin: null` on the Continue
+// form POST and the middleware's CSRF check refuses it (production sign-in broke this way).
+// "same-origin" still keeps the token out of any Referer sent to another site.
+import { readFileSync as readConfirmPage } from "node:fs";
+import { describe as describeConfirm, expect as expectConfirm, it as itConfirm } from "vitest";
+describeConfirm("confirm page referrer policy", () => {
+  itConfirm("is same-origin, never no-referrer", () => {
+    const src = readConfirmPage("app/auth/confirm/page.tsx", "utf8");
+    expectConfirm(src).toContain('referrer: "same-origin"');
+    expectConfirm(src).not.toContain("no-referrer");
+  });
+});
