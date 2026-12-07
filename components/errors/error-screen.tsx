@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { reportError } from "@/lib/report-error";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -21,6 +22,7 @@ export function ErrorScreen({
   const router = useRouter();
   useEffect(() => {
     console.error(error);
+    reportError(error);
   }, [error]);
 
   return (

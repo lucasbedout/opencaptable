@@ -807,6 +807,51 @@ export type Database = {
         }
         Relationships: []
       }
+      app_errors: {
+        Row: {
+          id: string
+          created_at: string
+          source: string
+          fingerprint: string
+          message: string
+          path: string | null
+          digest: string | null
+          route_type: string | null
+          stack: string | null
+          user_agent: string | null
+          release: string | null
+          alerted: boolean
+        }
+        Insert: {
+          id?: string
+          created_at?: string
+          source: string
+          fingerprint: string
+          message: string
+          path?: string | null
+          digest?: string | null
+          route_type?: string | null
+          stack?: string | null
+          user_agent?: string | null
+          release?: string | null
+          alerted?: boolean
+        }
+        Update: {
+          id?: string
+          created_at?: string
+          source?: string
+          fingerprint?: string
+          message?: string
+          path?: string | null
+          digest?: string | null
+          route_type?: string | null
+          stack?: string | null
+          user_agent?: string | null
+          release?: string | null
+          alerted?: boolean
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
