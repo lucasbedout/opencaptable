@@ -7,6 +7,7 @@ import { Settings, ChevronLeft, HelpCircle, Users, Shield, ShieldCheck, Loader2,
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/auth/user-menu";
 import { InviteCard } from "@/components/admin/invite-card";
+import { ResetMfaButton } from "@/components/admin/reset-mfa-button";
 import type { User } from "@supabase/supabase-js";
 import type { Viewer } from "@/components/auth/user-menu";
 
@@ -679,6 +680,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                             />
                           )}
                         </div>
+                        {isOwner && member.id !== user.id && (
+                          <ResetMfaButton memberId={member.id} memberName={member.full_name || member.email || "this member"} />
+                        )}
                         {member.id !== user.id && (
                           <Button
                             variant="ghost"
