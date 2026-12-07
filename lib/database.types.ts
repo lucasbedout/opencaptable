@@ -1279,6 +1279,126 @@ export type Database = {
         }
         Relationships: []
       }
+      register_lines: {
+        Row: {
+          account_id: string
+          company_id: string
+          id: string
+          line_no: number
+          operation_id: string
+          pool_effect: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id: string | null
+          quantity: number
+          reverses_line_id: string | null
+          security_class_id: string
+        }
+        Insert: {
+          account_id: string
+          company_id?: string
+          id?: string
+          line_no: number
+          operation_id: string
+          pool_effect?: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id?: string | null
+          quantity: number
+          reverses_line_id?: string | null
+          security_class_id: string
+        }
+        Update: {
+          account_id?: string
+          company_id?: string
+          id?: string
+          line_no?: number
+          operation_id?: string
+          pool_effect?: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id?: string | null
+          quantity?: number
+          reverses_line_id?: string | null
+          security_class_id?: string
+        }
+        Relationships: []
+      }
+      register_operations: {
+        Row: {
+          approved_at: string
+          approved_by: string
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          corrects_operation_id: string | null
+          created_by: string
+          description: string | null
+          effective_date: string
+          evidence_document_id: string | null
+          id: string
+          kind: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after: number | null
+          operation_number: number | null
+          posted_at: string | null
+          ratio_denominator: number | null
+          ratio_numerator: number | null
+          recorded_at: string
+          rounding: "down" | "up" | "nearest" | null
+          security_class_id: string | null
+          source_document: string | null
+          source_id: string | null
+          status: "pending" | "posted" | "withdrawn"
+          unit_price: number | null
+        }
+        Insert: {
+          approved_at?: string
+          approved_by: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          corrects_operation_id?: string | null
+          created_by: string
+          description?: string | null
+          effective_date: string
+          evidence_document_id?: string | null
+          id?: string
+          kind: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after?: number | null
+          operation_number?: number | null
+          posted_at?: string | null
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          recorded_at?: string
+          rounding?: "down" | "up" | "nearest" | null
+          security_class_id?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          status?: "pending" | "posted" | "withdrawn"
+          unit_price?: number | null
+        }
+        Update: {
+          approved_at?: string
+          approved_by?: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          corrects_operation_id?: string | null
+          created_by?: string
+          description?: string | null
+          effective_date?: string
+          evidence_document_id?: string | null
+          id?: string
+          kind?: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after?: number | null
+          operation_number?: number | null
+          posted_at?: string | null
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          recorded_at?: string
+          rounding?: "down" | "up" | "nearest" | null
+          security_class_id?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          status?: "pending" | "posted" | "withdrawn"
+          unit_price?: number | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -1471,3 +1591,5 @@ export type DbShareholderAccount = Database["public"]["Tables"]["shareholder_acc
 export type DbSecurityClass = Database["public"]["Tables"]["security_classes"]["Row"];
 export type DbSharePool = Database["public"]["Tables"]["share_pools"]["Row"];
 export type DbPoolAuthorization = Database["public"]["Tables"]["pool_authorizations"]["Row"];
+export type DbRegisterOperation = Database["public"]["Tables"]["register_operations"]["Row"];
+export type DbRegisterLine = Database["public"]["Tables"]["register_lines"]["Row"];

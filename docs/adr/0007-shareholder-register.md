@@ -33,8 +33,37 @@ A register, separate from the grant tables and added in steps:
      A retired class is never removed, so historical reports keep it.
    - `share_pools` and `pool_authorizations`: a pool of rights with its dated authorizations,
      append-only. A reduction is a negative row.
-2. **Movements** (next step): numbered operations with balanced lines, posted in one database
-   transaction. Holdings, issued and fully diluted totals derive from them on any date.
+2. **Movements** (`20261208100100_register_movements.sql`):
+   - `register_operations`: kind (`issuance`, `transfer`, `conversion`, `split`, `exercise`,
+     `cancellation`, `correction`), effective date, posting time, legal sequence number (gapless
+     per company), source id, ratio and rounding, unit price, new nominal value (split), evidence
+     document, approver, author and channel. `register_lines`: account, class, signed quantity,
+     and for pool rights the pool and the effect (`grant`, `return`, `forfeit`, `exercise`).
+   - `register_post()` is the only writer. It posts every side of one operation in one
+     transaction, holding a per-company lock (`register_counters`) that serializes postings and
+     keeps numbers gapless. It refuses: a transfer that does not balance per class; a conversion
+     or exercise where a holder does not receive `round(quantity x ratio)` of the target class;
+     an exercise into a class that is not the right's underlying; a class used before it exists, or
+     credited after it is retired; a pool granting more than it has authorized; and above all **any
+     balance that would be negative on any date**. The running balance is checked in (effective
+     date, number) order, so a backdated entry cannot break history.
+   - A split computes its own lines from the balances on its date. A correction reverses the
+     original's lines (same pool effect), adds optional replacement lines, links the original
+     (`corrects_operation_id`, one correction per operation) and by default takes effect on the
+     original's date, so history on every date shows the corrected state. Its own number and
+     posting time show when it was entered.
+   - An exercise can be `pending` (commitment, proof not on file, as in ADR-0005). It has lines
+     but no number and counts nowhere. `register_complete_exercise()` posts it once, under the
+     same lock; a second completion fails. `register_withdraw_exercise()` withdraws it.
+   - A source id makes a posting idempotent: a retry returns the existing operation.
+   - Operations and lines are append-only (triggers refuse UPDATE and DELETE, the service role
+     included). The only update is a pending exercise becoming posted or withdrawn.
+   - Holdings, issued shares, fully diluted shares and pool figures are never stored. One pure
+     function, `capTable()` in `lib/register/ledger.ts`, derives them on a date or just before or
+     after an operation, for the admin screen, the holder card and the exports. Fully diluted =
+     issued shares + outstanding rights at their class ratio + pool rights still available at
+     their ratio. Rights whose share count is only fixed at conversion (BSA AIR) are listed apart
+     as "undetermined" rather than guessed.
 3. **Import, reports, evidence and recovery**: later steps, described in their own sections.
 
 Kinds come from the explicit alias table in `lib/instruments.ts`, the same one the grant importer
@@ -44,7 +73,10 @@ uses, so a label never becomes a different instrument by substring.
 
 - Every table has `company_id`, composite foreign keys, the `company_id` immutability trigger, an
   entry in `TENANT_TABLES` and membership-based read policies. User sessions never write.
-- Holders read their own account only. Members read the company's class and pool definitions, as
+- Holders read their own account, the lines on it, and the operations those lines belong to.
+  They do not see the counterparty's side of a transfer. Operation descriptions are visible to
+  every party, so admins should not put other people's details in them.
+- Members read the company's class and pool definitions, as
   they already read `company_facts`. Admins (aal2 when required) read everything in their company.
 - Nothing is deleted: DELETE and TRUNCATE raise, pool authorizations are append-only, and every
   insert or update is written to `equity_audit_log` with actor, channel and approver.

@@ -86,7 +86,10 @@ describe("RLS: shareholder accounts", () => {
   });
   it("a holder reads only the account linked to their login", async () => {
     expect(await idsOf(c.acmeHolder, "shareholder_accounts")).toEqual([ids.acmeBrunoAccount]);
-    expect(await idsOf(c.chloe, "shareholder_accounts")).toEqual([]);
+    // Chloé may have her own linked account (other suites create one): never anyone else's.
+    const { data: chloeRows } = await c.chloe.from("shareholder_accounts").select("id, user_id");
+    expect((chloeRows ?? []).every((r) => r.user_id === PEOPLE.chloe.id)).toBe(true);
+    expect((chloeRows ?? []).map((r) => r.id)).not.toContain(ids.acmeBrunoAccount);
   });
   it("an admin reads their company's accounts, not another company's", async () => {
     const acme = await idsOf(c.acmeAdmin, "shareholder_accounts");

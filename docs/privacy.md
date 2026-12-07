@@ -15,6 +15,8 @@ unless they administer that company. Nothing confidential is reachable without a
 | Unlinked documents (statuts, AG minutes, ...) | no | yes | yes | no | no |
 | Own shareholder account (register) | yes, when linked to their login | yes | no | no | no |
 | Other shareholder accounts (names, addresses, birth dates of holders and entities) | no | yes | no | no | no |
+| Own register movements (operations they are party to, their own side only) | yes | yes | no | no | no |
+| Other holders' register movements | no | yes | no | no | no |
 | Security classes and pools (register) | yes | yes | no | no | no |
 | Drafted changes (approval inbox, imports) | no | yes | read their status | no | no |
 | Agent tokens | no | list (owners manage) | no | no | no |
