@@ -1617,6 +1617,126 @@ export type Database = {
         }
         Relationships: []
       }
+      register_evidence: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          document_id: string
+          entity: string
+          entity_id: string
+          id: string
+          note: string | null
+          removed_at: string | null
+          removed_by: string | null
+          role: string
+          sha256_at_link: string
+          signature_method: string | null
+          signature_reference: string | null
+          signed_on: string | null
+          signers: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          document_id: string
+          entity: string
+          entity_id: string
+          id?: string
+          note?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          role: string
+          sha256_at_link: string
+          signature_method?: string | null
+          signature_reference?: string | null
+          signed_on?: string | null
+          signers?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          document_id?: string
+          entity?: string
+          entity_id?: string
+          id?: string
+          note?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          role?: string
+          sha256_at_link?: string
+          signature_method?: string | null
+          signature_reference?: string | null
+          signed_on?: string | null
+          signers?: string | null
+        }
+        Relationships: []
+      }
+      register_valuations: {
+        Row: {
+          approved_by: string | null
+          basis: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          currency: string
+          id: string
+          method: string
+          price_per_unit: number
+          replaces_id: string | null
+          security_class_id: string
+          source_id: string | null
+          valued_on: string
+        }
+        Insert: {
+          approved_by?: string | null
+          basis?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          currency?: string
+          id?: string
+          method: string
+          price_per_unit: number
+          replaces_id?: string | null
+          security_class_id: string
+          source_id?: string | null
+          valued_on: string
+        }
+        Update: {
+          approved_by?: string | null
+          basis?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          currency?: string
+          id?: string
+          method?: string
+          price_per_unit?: number
+          replaces_id?: string | null
+          security_class_id?: string
+          source_id?: string | null
+          valued_on?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -1823,3 +1943,5 @@ export type DbRegisterImportBatch = Database["public"]["Tables"]["register_impor
 export type DbRegisterImportFile = Database["public"]["Tables"]["register_import_files"]["Row"];
 export type DbRegisterImportMapping = Database["public"]["Tables"]["register_import_mappings"]["Row"];
 export type DbRegisterImportRow = Database["public"]["Tables"]["register_import_rows"]["Row"];
+export type DbRegisterEvidence = Database["public"]["Tables"]["register_evidence"]["Row"];
+export type DbRegisterValuation = Database["public"]["Tables"]["register_valuations"]["Row"];
