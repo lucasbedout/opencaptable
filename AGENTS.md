@@ -72,6 +72,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Which columns are encrypted, and how (operator sees ciphertext only) | `lib/field-codec.server.ts`, `lib/field-crypto.server.ts`, [docs/encryption.md](docs/encryption.md) |
 | Tenancy (company context, scoped client) | `lib/tenant.ts`, `lib/tenant-db.ts`, ADR-0006 |
 | OCF (Open Cap Format) import / export | `lib/ocf/*`, `lib/import/ocf.server.ts`, `/api/admin/export/ocf` ([docs/ocf.md](docs/ocf.md)) |
+| Instrument labels (BSPCE, BSA, ABSA, BSA AIR, shares...) -> kinds | `lib/instruments.ts` (explicit alias table, tested; never substring-match a type) |
 | Signup, onboarding, cap-table import | `app/signup`, `app/onboarding`, `lib/import/*`, `import_cap_table` in `lib/agent/tools.ts` |
 | DB schema | add a migration in `supabase/migrations/`, then `pnpm db:push` |
 | RLS policies | a migration (see `20261205000000_baseline.sql` for the pattern) |

@@ -13,7 +13,7 @@ import { computeTotals, guessMapping, normalizeRow, type ColumnMapping, type Imp
 import { MAX_IMPORT_ROWS, parseSpreadsheet, rowsFromSheet, type ParsedSheet } from "./spreadsheet.server";
 import { duplicateProblems, grantArgsForRow, pendingDuplicateProblems, type ExistingGrant, type PendingDraft } from "./validate";
 import { pdfText } from "./pdf.server";
-import { FREE_LIMITS, extractGrants, resolveModel } from "./llm.server";
+import { FREE_LIMITS, extractGrants, resolveModel, type ExtractionResult } from "./llm.server";
 
 // Onboarding by upload. Every row becomes a DRAFT (pending_changes, tool import_grant) in the
 // company's approval inbox, linked to the uploaded file; nothing is written to the cap table until
@@ -306,13 +306,22 @@ export async function pdfRows(db: TenantDb, src: ImportSource) {
       );
   }
   const result = await extractGrants(text, resolved);
-  const rows = result.grants.map((g, i) =>
+  const rows = rowsFromExtraction(result.grants);
+  const checked = await checkRows(db, rows, null, null, sha256Hex(src.bytes));
+  return { pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
+}
+
+/** Extracted grants -> import rows. The type comes from the label as written when there is one. */
+export function rowsFromExtraction(grants: ExtractionResult["grants"]): ImportRow[] {
+  return grants.map((g, i) =>
     normalizeRow(i + 1, (f) => {
       const map: Record<ImportField, unknown> = {
         email: g.holder_email,
         full_name: g.holder_name,
         shares: g.shares,
-        equity_type: g.equity_type,
+        // The label as written decides, through the same alias table as spreadsheets: the model's
+        // three-way enum cannot say "ABSA" or "BSA AIR" and would turn them into a BSA.
+        equity_type: g.instrument_label?.trim() ? g.instrument_label : g.equity_type,
         grant_date: g.grant_date,
         strike_price: g.strike_price,
         vesting_start_date: g.vesting_start_date,
@@ -326,8 +335,6 @@ export async function pdfRows(db: TenantDb, src: ImportSource) {
       return map[f];
     }, { equityType: null })
   );
-  const checked = await checkRows(db, rows, null, null, sha256Hex(src.bytes));
-  return { pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
 }
 
 /** Rows typed or corrected by an admin in the review screen: re-validated here, never trusted. */
