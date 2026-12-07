@@ -24,7 +24,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (22)
+### Tools (25)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -50,6 +50,9 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `attach_document` | write | Upload a file (base64, max 3 MB inline). **Applies directly**, see below |
 | `import_grant` | write | One holder + grant in one change (adds the holder if new). **Always a draft**, whatever the mode |
 | `import_cap_table` | write | A whole .xlsx / .csv / PDF: stores the file, one `import_grant` draft per row, totals. **Always drafts** |
+| `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
+| `get_rules` | read | US or France equity rules from opencaptable.dev |
+| `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
 
 Every write needs a `reason` and either `source_document` (text reference) or `document_id`
 (a file uploaded with `attach_document`, preferred: the change then points to the real file).
@@ -126,6 +129,26 @@ See [ADR-0005](adr/0005-pending-exercise.md).
 `funding_rounds[].date` takes `YYYY-MM-DD`, `YYYY-MM`, `YYYY` or `null`. Record only what the
 document says. A `funding_rounds` fact replaces the whole list: always send every round.
 
+### Knowledge base tools
+
+Three read tools answer background questions from the public knowledge base on
+[opencaptable.dev](https://opencaptable.dev). Results are not legal or tax advice.
+
+| Tool | Arguments | Calls |
+|---|---|---|
+| `search_knowledge` | `q` (required), `geo` (`US`, `France`, `Europe`, `Global`), `audience` (`employee`, `founder`, `both`), `format`, `limit` (default 10, max 50) | `GET {KB_URL}/api/kb/resources` |
+| `get_rules` | `geo` (`US` or `France`, required), `topic` | `GET {KB_URL}/api/kb/rules` |
+| `get_benchmarks` | `metric` (part of the name, sent as `q`), `geo` | `GET {KB_URL}/api/kb/benchmarks` |
+
+- Every result has `source` (the request URL), `table`, `count`, `caveats` and `items`. Pass the
+  caveats on to the user.
+- They never read company data and never touch the database. Only the tool's own arguments go to
+  the site. They still need a token with the `read` scope, and they skip the approval inbox.
+- Responses are cached for an hour. A request times out after 5 seconds.
+- Site down or slow: the tool returns an error the agent can read (`unavailable`, HTTP 503 on the
+  REST mirror). Nothing else breaks.
+- `KB_URL` sets the site, default `https://opencaptable.dev`.
+
 ### Brief to give a reconciliation agent
 
 > Connect to the equity MCP server. Run `get_cap_table`. For every warning, find the signed
@@ -181,6 +204,7 @@ document says. A `funding_rounds` fact replaces the whole list: always send ever
 | `SUPABASE_SERVICE_ROLE_KEY` | server routes, agent tools, token CLI. **Never give it to an agent.** |
 | `NEXT_PUBLIC_APP_URL` | CSRF allow-list, MCP instructions, admin page |
 | `NEXT_PUBLIC_COMPANY_NAME`, `NEXT_PUBLIC_CURRENCY` | MCP server title and instructions |
+| `KB_URL` | Knowledge base tools. Default `https://opencaptable.dev` |
 
 Full list: `.env.local.example`.
 

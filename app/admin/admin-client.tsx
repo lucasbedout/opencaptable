@@ -378,7 +378,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
             </div>
             <div className="flex items-center gap-2">
               <ThemeToggle />
-              <Link href="/help">
+              <Link href={brand.helpUrl}>
                 <Button variant="outline">
                   <HelpCircle className="h-4 w-4 mr-2" />
                   Help Center

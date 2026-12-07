@@ -2,6 +2,7 @@ import "server-only";
 import { appConfig } from "@/lib/app-config";
 import type { Brand } from "@/components/company-brand";
 import { isHostedMode, type CompanyContext } from "@/lib/tenant";
+import { helpBaseUrl } from "@/lib/public-help";
 
 /**
  * Name and currency shown for the active company. Hosted: the company's own row. Self-host: the
@@ -17,5 +18,6 @@ export function brandFor(ctx: Pick<CompanyContext, "company">): Brand {
     locale: cfg.locale,
     logoPath: isHostedMode() ? "" : cfg.logoPath,
     appUrl: cfg.appUrl,
+    helpUrl: helpBaseUrl(),
   };
 }

@@ -70,6 +70,10 @@ One Markdown file per article in `content/help/<topic>/<slug>.md`, with `title`,
 icon. Write `{{company}}` or `{{short}}` for the company name. Use illustrative numbers only: the
 real ones are on each person's dashboard. `pnpm test` checks every article loads.
 
+Hosted mode serves no help center: `/help` and `/help/...` redirect (308) to the public one at
+`PUBLIC_HELP_URL` (default `https://opencaptable.dev/help`), and in-app help links point there.
+Self-host keeps the in-app help center.
+
 ## Configuration
 
 Self-host: everything that names the company is an environment variable (`lib/app-config.ts`):
