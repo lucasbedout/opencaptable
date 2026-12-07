@@ -9,7 +9,7 @@ import { verifiedCompanyLabel } from "@/lib/confirm-label.server";
 import { isHostedMode } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Continue", robots: { index: false, follow: false }, referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Continue", robots: { index: false, follow: false }, referrer: "same-origin" };
 
 type Params = { token_hash?: string; type?: string; next?: string; company?: string; sig?: string };
 
