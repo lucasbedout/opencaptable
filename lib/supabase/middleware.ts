@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { helpRedirectTarget } from "@/lib/public-help";
+import { csrfAllowed } from "@/lib/csrf";
 
 // Allowed origins for CSRF protection
 const getAllowedOrigins = () => {
@@ -48,11 +49,15 @@ export async function updateSession(request: NextRequest) {
   const method = request.method;
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
     const origin = request.headers.get("origin");
-    const allowedOrigins = getAllowedOrigins();
-
-    // Exact origin match. (A prefix match let "https://equity.example.com.evil.com"
-    // through.) Same-origin requests without an Origin header are allowed.
-    if (origin && !allowedOrigins.includes(origin)) {
+    // Exact origin match (a prefix match let "https://equity.example.com.evil.com" through), or a
+    // same-origin request per the browser's own Sec-Fetch-Site header. See lib/csrf.ts.
+    if (!csrfAllowed(origin, request.headers.get("sec-fetch-site"), getAllowedOrigins())) {
+      // A refused form post (a page navigation) gets a readable page, not raw JSON.
+      if (request.headers.get("sec-fetch-mode") === "navigate") {
+        const url = new URL("/login", request.url);
+        url.searchParams.set("error", "This request was blocked for your safety. Open your sign-in link again.");
+        return NextResponse.redirect(url, 303);
+      }
       return NextResponse.json(
         { error: "CSRF validation failed" },
         { status: 403 }
