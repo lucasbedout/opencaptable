@@ -68,6 +68,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | OCF (Open Cap Format) import / export | `lib/ocf/*`, `lib/import/ocf.server.ts`, `/api/admin/export/ocf` ([docs/ocf.md](docs/ocf.md)) |
 | Instrument labels (BSPCE, BSA, ABSA, BSA AIR, shares...) -> kinds | `lib/instruments.ts` (explicit alias table, tested; never substring-match a type) |
 | Shareholder register (accounts, classes, pools, movements, dated cap table) | `lib/register/*` (`ledger.ts` derives every figure; `register_post()` is the only writer), `/api/admin/register/*`, `/api/register/me`, ADR-0007 |
+| Register import (Equify or spreadsheet export) | `lib/register/import/*` (`plan.ts` decides what is written), `/api/admin/register/import`, `register_import_publish()`, docs/register-import.md. Headers in `layout.ts` are assumptions, not a verified Equify layout. Tests use `synthetic-workbook.ts` only. |
 | Signup, onboarding, cap-table import | `app/signup`, `app/onboarding`, `lib/import/*`, `import_cap_table` in `lib/agent/tools.ts` |
 | DB schema | add a migration in `supabase/migrations/`, then `pnpm db:push` |
 | RLS policies | a migration (see `20261205000000_baseline.sql` for the pattern) |

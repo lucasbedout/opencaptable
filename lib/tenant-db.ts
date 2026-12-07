@@ -32,6 +32,10 @@ export const TENANT_TABLES = [
   "pool_authorizations",
   "register_operations",
   "register_lines",
+  "register_import_mappings",
+  "register_import_batches",
+  "register_import_files",
+  "register_import_rows",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
 
@@ -39,7 +43,7 @@ export type TenantTable = (typeof TENANT_TABLES)[number];
  * Database functions server code may call, always for this company only: tenantDb passes its own
  * company as p_company (a caller cannot name another one). Each runs as one transaction.
  */
-export const TENANT_RPCS = ["register_post", "register_complete_exercise", "register_withdraw_exercise"] as const;
+export const TENANT_RPCS = ["register_post", "register_complete_exercise", "register_withdraw_exercise", "register_import_publish"] as const;
 export type TenantRpc = (typeof TENANT_RPCS)[number];
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -142,6 +146,11 @@ export function tenantDb(companyId: string) {
             throw new TenantError("tenantDb: only staged uploads can be removed");
         }
         return client.storage.from(bucket).remove(paths);
+      },
+      /** Remove objects: only temporary staging copies (equity documents are never deleted). */
+      removeStaging: (paths: string[]) => {
+        if (paths.some((p) => !p.startsWith(`${companyId}/import-staging/`))) throw new TenantError("tenantDb: only import staging copies can be removed");
+        return client.storage.from("register-import-staging").remove(paths.map(bucketPath));
       },
       /**
        * Signed download URL for a document row read through this tenantDb (so it belongs to the

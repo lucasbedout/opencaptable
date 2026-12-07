@@ -13,6 +13,8 @@ NARROW = {
   "security_classes": {"kind": "InstrumentKind", "category": '"share" | "right"'},
   "register_operations": {"kind": '"issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"', "status": '"pending" | "posted" | "withdrawn"', "rounding": '"down" | "up" | "nearest"'},
   "register_lines": {"pool_effect": '"grant" | "return" | "forfeit" | "exercise"'},
+  "register_import_batches": {"status": '"staged" | "published" | "abandoned"'},
+  "register_import_rows": {"role": '"accounts" | "classes" | "pools" | "movements" | "cap_table"'},
 }
 out=[]; table=None; block=None
 for line in open(src):
