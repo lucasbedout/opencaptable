@@ -186,3 +186,30 @@ Undo a bad change: `update_grant` / `cancel_grant` / a newer `company_facts` row
 
 `20261205000000_baseline.sql` is the full schema. A new database runs every file in
 `supabase/migrations/` in order (`pnpm db:push`, or `supabase start` locally).
+
+## Monitoring
+
+No third-party service: errors stay in our own database.
+
+- **Server errors** (pages, route handlers, server actions) are caught by `instrumentation.ts`
+  (`onRequestError`). **Browser errors** shown by an error screen are sent to `POST /api/errors`
+  (rate-limited, 8 KB max).
+- Both land in `public.app_errors` (service role only, RLS on, no policies), scrubbed first: emails,
+  agent tokens, API keys, JWTs and sign-in tokens in URLs are removed (`lib/monitoring.ts`).
+- Errors are grouped by a fingerprint (message and route with ids and numbers removed). The **first
+  occurrence of a fingerprint in 24 hours sends an alert**:
+  - email through Resend when `RESEND_API_KEY` and `ALERT_EMAIL` are set (`ALERT_FROM` optional,
+    default `OpenCaptable alerts <alerts@mail.opencaptable.dev>`);
+  - a JSON `{ "text": ... }` POST to `ALERT_WEBHOOK_URL` (a Slack incoming webhook works as is).
+- **Uptime:** `GET /api/health` answers 200 `{ ok, db, ms, release }` when the app and the database
+  respond, 503 otherwise. Point any uptime checker at it every minute.
+
+Read recent errors:
+
+```sql
+select fingerprint, count(*) as n, max(created_at) as last_seen, min(message) as message, min(path) as path
+from public.app_errors
+where created_at > now() - interval '7 days'
+group by fingerprint
+order by last_seen desc;
+```

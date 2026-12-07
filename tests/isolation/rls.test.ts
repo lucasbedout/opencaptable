@@ -120,6 +120,10 @@ describe("RLS reads: nobody sees another company's rows", () => {
     });
   }
 
+  it("error monitoring (app_errors) is service-only: no persona and not anon can read it", async () => {
+    for (const p of [...PERSONAS, "anon" as const]) expect(await rows(p, "app_errors")).toHaveLength(0);
+  });
+
   it("anon sees nothing in any table", async () => {
     for (const t of ["companies", "company_members", "profiles", "allocations", "company_facts", "documents", "pending_changes"]) {
       expect(await rows("anon", t)).toHaveLength(0);
