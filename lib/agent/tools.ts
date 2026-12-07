@@ -43,15 +43,10 @@ import {
 import { DOCUMENT_FOLDERS, FOLDER_HINTS } from "@/lib/documents";
 import type { AgentIdentity, AgentScope } from "./auth";
 
-export class ToolError extends Error {
-  constructor(
-    message: string,
-    public code: "invalid_input" | "not_found" | "conflict" | "forbidden" | "internal" = "invalid_input",
-    public details?: unknown
-  ) {
-    super(message);
-  }
-}
+import { ToolError } from "./tool-error";
+import { KNOWLEDGE_TOOLS } from "./knowledge";
+
+export { ToolError } from "./tool-error";
 
 export interface ToolContext {
   agent: AgentIdentity;
@@ -95,6 +90,11 @@ export interface ToolDef {
   description: string;
   scope: AgentScope;
   destructive?: boolean;
+  /**
+   * Reads the public knowledge base on opencaptable.dev, not company data. Runs outside
+   * runInTenant (no database client exists while it runs) and never goes to the approval inbox.
+   */
+  external?: boolean;
   inputSchema: Record<string, unknown>;
   handler: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
 }
@@ -1671,6 +1671,8 @@ export const TOOLS: ToolDef[] = [
       }
     },
   },
+  // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
+  ...KNOWLEDGE_TOOLS,
 ];
 
 function describeDocument(d: DbDocument) {
@@ -1755,6 +1757,11 @@ export async function runTool(name: string, args: unknown, ctx: ToolContext): Pr
   const known = Object.keys((tool.inputSchema.properties as Record<string, unknown> | undefined) ?? {});
   const unknown = Object.keys(a).filter((k) => !known.includes(k));
   if (unknown.length) throw new ToolError(`Unknown argument(s) for ${name}: ${unknown.join(", ")}`);
+  // Knowledge base tools read a public API, never company data: no tenant scope, no approval.
+  if (tool.external) {
+    if (tool.scope !== "read") throw new ToolError(`${name} is misconfigured`, "internal");
+    return tool.handler(a, ctx);
+  }
   return runInTenant(ctx.agent.companyId, async () => {
     // Approval mode: equity writes become pending changes. Uploading a file is not an equity
     // change (a new file is visible to admins only), so it applies directly. Imports always draft.

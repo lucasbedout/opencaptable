@@ -132,7 +132,9 @@ Use a NEW Supabase project for hosted mode, never the self-host one of a company
    `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL=https://app.opencaptable.dev`,
    `HOSTED_MODE=true`, `AI_GATEWAY_API_KEY`, `SECRETS_ENCRYPTION_KEY` (`openssl rand -base64 32`),
    `NEXT_PUBLIC_COMPANY_NAME="Open Cap Table"`. Leave `ADMIN_EMAILS` and
-   `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` empty.
+   `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` empty. Optional: `PUBLIC_HELP_URL` (where `/help` redirects,
+   default `https://opencaptable.dev/help`) and `KB_URL` (knowledge base for the MCP tools, default
+   `https://opencaptable.dev`).
 8. Check: `pg_policies` lists only membership-based SELECT policies; `role_table_grants` shows no
    INSERT/UPDATE/DELETE for `anon` / `authenticated` on public tables.
 

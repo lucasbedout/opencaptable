@@ -12,35 +12,39 @@ import {
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useBrand } from "@/components/company-brand";
+import { helpLink } from "@/lib/public-help";
 
 const quickLinks = [
   {
     icon: Shield,
     title: "BSPCE & BSA",
     description: "Understand your equity type",
-    href: "/help/the-basics/bspce-explained",
+    href: "the-basics/bspce-explained",
     color: "bg-allo-primary",
   },
   {
     icon: Clock,
     title: "Vesting",
     description: "How you earn shares over time",
-    href: "/help/the-basics/vesting-explained",
+    href: "the-basics/vesting-explained",
     color: "bg-allo-tertiary",
   },
   {
     icon: DollarSign,
     title: "Strike Price",
     description: "What you pay to exercise",
-    href: "/help/the-basics/strike-price",
+    href: "the-basics/strike-price",
     color: "bg-allo-gold",
   },
 ];
 
 export function EducationSection({ equityType }: { equityType: "BSPCE" | "BSA" | "SO" }) {
+  // Article paths are relative to the help center root (in-app /help, or the public site when hosted).
+  const { helpUrl } = useBrand();
   const primaryLink = equityType === "BSPCE"
-    ? "/help/the-basics/bspce-explained"
-    : "/help/the-basics/bsa-explained";
+    ? "the-basics/bspce-explained"
+    : "the-basics/bsa-explained";
 
   return (
     <motion.div
@@ -66,7 +70,7 @@ export function EducationSection({ equityType }: { equityType: "BSPCE" | "BSA" |
                   </p>
                 </div>
               </div>
-              <Link href="/help">
+              <Link href={helpUrl}>
                 <Button variant="gradient" size="sm">
                   <Sparkles className="h-3.5 w-3.5 mr-1.5" />
                   Help Center
@@ -85,7 +89,7 @@ export function EducationSection({ equityType }: { equityType: "BSPCE" | "BSA" |
               {quickLinks.map((link, index) => (
                 <Link
                   key={link.title}
-                  href={link.href}
+                  href={helpLink(helpUrl, link.href)}
                   className="group"
                 >
                   <motion.div
@@ -124,7 +128,7 @@ export function EducationSection({ equityType }: { equityType: "BSPCE" | "BSA" |
                   </p>
                 </div>
               </div>
-              <Link href={primaryLink}>
+              <Link href={helpLink(helpUrl, primaryLink)}>
                 <Button variant="outline" size="sm">
                   Read about {equityType}
                   <ArrowRight className="h-3.5 w-3.5 ml-1.5" />

@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { helpRedirectTarget } from "@/lib/public-help";
 
 // Allowed origins for CSRF protection
 const getAllowedOrigins = () => {
@@ -38,6 +39,10 @@ export async function updateSession(request: NextRequest) {
   if (AGENT_PATHS.some((p) => path === p || path.startsWith(p))) {
     return NextResponse.next({ request });
   }
+
+  // Hosted: the help center lives on the public site. Redirect before any session work.
+  const helpTarget = helpRedirectTarget(path, request.nextUrl.search);
+  if (helpTarget) return NextResponse.redirect(helpTarget, 308);
 
   // CSRF Protection for mutation requests
   const method = request.method;

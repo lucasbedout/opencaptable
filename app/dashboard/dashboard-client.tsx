@@ -268,7 +268,7 @@ export function DashboardClient({ user, profile, urlShares, urlGranted, urlType,
             </div>
             <div className="flex items-center gap-1">
               <ThemeToggle />
-              <Link href="/help">
+              <Link href={brand.helpUrl}>
                 <Button variant="ghost" size="sm">
                   <HelpCircle className="h-3.5 w-3.5 mr-1.5" />
                   Help

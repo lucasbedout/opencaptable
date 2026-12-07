@@ -41,6 +41,7 @@ ${writes}
 - Never delete: use cancel_grant for duplicates or grants that do not exist; use update_grant to correct a grant.
 - Legacy rows (verifiedAt null) were imported by hand and may be wrong; their grant_date holds the vesting start date. Reconcile them against the documents and fix them with update_grant (set both grant_date and vesting_start_date).
 - Exercises and lapses: record_exercise (totals per grant). A commitment to exercise, before the proof is on file, is set_pending_exercise; recording the exercise clears it. A holder whose login exists without a profile is repaired by upsert_holder; change_holder_email moves a holder to a new email.
+- Background questions (tax rules, benchmarks, guides): search_knowledge, get_rules and get_benchmarks read the public knowledge base on opencaptable.dev. They see no company data. Their results are not legal or tax advice: always pass on the caveats.
 - Dates are YYYY-MM-DD (funding round dates may be YYYY-MM, YYYY or null). Money is ${currency}.`;
 }
 
@@ -90,7 +91,7 @@ async function handle(msg: JsonRpcRequest, agentIn: AgentIdentity, brand: Brand)
             readOnlyHint: t.scope === "read",
             destructiveHint: t.destructive === true,
             idempotentHint: t.scope === "read",
-            openWorldHint: false,
+            openWorldHint: t.external === true,
           },
         })),
       });

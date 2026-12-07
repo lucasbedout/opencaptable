@@ -16,10 +16,8 @@ import type { DbCompany, DbMember, MemberRole } from "@/lib/database.types";
 
 export const ACTIVE_COMPANY_COOKIE = "oct_company";
 
-/** HOSTED_MODE=true: many companies, self-serve signup, roles from memberships only. */
-export function isHostedMode(): boolean {
-  return /^(1|true|yes)$/i.test((process.env.HOSTED_MODE ?? "").trim());
-}
+// Lives in lib/public-help.ts so the middleware can read it without server-only imports.
+export { isHostedMode } from "@/lib/public-help";
 
 export type Membership = Pick<DbMember, "company_id" | "user_id" | "role" | "email" | "full_name"> & {
   company: Pick<DbCompany, "id" | "name" | "short_name" | "currency" | "country" | "require_mfa" | "plan">;
