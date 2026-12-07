@@ -96,7 +96,20 @@ A register, separate from the grant tables and added in steps:
      a row, once.
    - Holders download their own statement through their own session (RLS). It leaves out
      descriptions and source references, which can name a counterparty.
-5. **Privacy and recovery**: a later step, described in its own section.
+5. **Privacy and recovery** (docs/privacy.md "Personal data in the register", docs/recovery.md):
+   - **Access:** register routes are invite-only. A signed-in person with no membership gets
+     `no_company` everywhere. Admin routes need the second factor when the company requires it.
+     Importing or creating an account never creates a login.
+   - **Import staging:** it expires on its own schedule, through a daily cron
+     (`/api/cron/register-import-purge`, `CRON_SECRET`). Kept originals are documents and do not
+     expire with it.
+   - **AI and logs:** no register module reaches an AI SDK, and register logs carry no values.
+     Both are checked statically (`lib/register/privacy.test.ts`).
+   - **Backup:** a backup is a data dump plus the buckets (`bin/storage-backup.mjs`, a SHA-256
+     per object). Supabase's database backups do not hold Storage files.
+   - **Restore drill:** `bin/restore-drill.sh` restores both into a wiped local stack. It then
+     checks numbers, balances before and after each operation, counters, document hashes and
+     who reads what.
 
 Kinds come from the explicit alias table in `lib/instruments.ts`, the same one the grant importer
 uses, so a label never becomes a different instrument by substring.

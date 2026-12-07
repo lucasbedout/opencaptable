@@ -111,8 +111,17 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 | `tests/isolation/register-movements.test.ts` | Register movements: a party reads only its own side of an operation, other companies and anon read nothing, no session can post or rewrite, the service role cannot rewrite or delete posted operations, admin routes stay in the company |
 | `tests/isolation/register-ledger.test.ts` | The register on the database: the acceptance scenario (issue, BSA AIR, split, conversion; 230 issued, 250 fully diluted; each holder before and after each event), transfer, backdated entries, corrections, pending and completed exercise (exactly once), pools, retries, gapless numbers under concurrency, no partial posting |
 | `tests/isolation/register-reports.test.ts` | Register reports and evidence: admin downloads in both formats with no names in file names, other companies' accounts refused, holders and admins without MFA refused, a holder's statement holds only their own account, evidence only inside its company and at an unaltered file, links never edited or deleted, a tampered or missing file found by the hash check, valuations append-only and admin-only |
+| `tests/isolation/register-privacy.test.ts` | Register access is invite-only (a signed-in person in no company gets `no_company` on every register route and reads no register table or bucket, even with a forged company cookie); every admin register route needs MFA; importing holders with emails creates no login or membership; the staging cron needs its secret and purges every company while keeping published originals intact |
 | `tests/isolation/register-import.test.ts` | Register import with synthetic workbooks: acceptance scenario through the importer, original kept with a matching hash, duplicate file refused, a second export adds nothing, a failure midway writes nothing, stale review refused, concurrent publishes post once, open problems block, staging encrypted per company and purged at expiry, staged data admin-only (RLS, API, bucket) |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
+
+## Backup and restore
+
+See [`docs/recovery.md`](recovery.md). In short:
+- The database dump and the bucket backup (`node bin/storage-backup.mjs backup <dir>`) go
+  together, encrypted, in the project's region.
+- After any restore, run **Verify document hashes** (Admin → Register → Evidence).
+- `bin/restore-drill.sh` rehearses the whole procedure on the local stack. It wipes it.
 
 ## Regenerate types
 
@@ -142,7 +151,9 @@ Use a NEW Supabase project for hosted mode, never the self-host one of a company
 7. Vercel env (Production): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL=https://app.opencaptable.dev`,
    `HOSTED_MODE=true`, `AI_GATEWAY_API_KEY`, `SECRETS_ENCRYPTION_KEY` (`openssl rand -base64 32`),
-   `NEXT_PUBLIC_COMPANY_NAME="Open Cap Table"`. Leave `ADMIN_EMAILS` and
+   `NEXT_PUBLIC_COMPANY_NAME="Open Cap Table"`, `CRON_SECRET` (`openssl rand -hex 32`, for the
+   daily register staging expiry in `vercel.json`). Scope every secret to **Production** only:
+   preview deployments must never reach production data (docs/privacy.md). Leave `ADMIN_EMAILS` and
    `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` empty. Optional: `PUBLIC_HELP_URL` (where `/help` redirects,
    default `https://opencaptable.dev/help`) and `KB_URL` (knowledge base for the MCP tools, default
    `https://opencaptable.dev`).

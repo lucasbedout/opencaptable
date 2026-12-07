@@ -75,6 +75,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Instrument labels (BSPCE, BSA, ABSA, BSA AIR, shares...) -> kinds | `lib/instruments.ts` (explicit alias table, tested; never substring-match a type) |
 | Shareholder register (accounts, classes, pools, movements, dated cap table) | `lib/register/*` (`ledger.ts` derives every figure; `register_post()` is the only writer), `/api/admin/register/*`, `/api/register/me`, ADR-0007 |
 | Register reports and evidence | `lib/register/reports.ts` (pure, French labels), `export.server.ts` (xlsx/pdf), `reports.server.ts` (evidence, hash check, valuations), `/api/admin/register/reports`, `/api/admin/register/evidence`, `/api/register/me/statement` |
+| Register privacy and recovery | docs/privacy.md "Personal data in the register", docs/recovery.md, `bin/storage-backup.mjs`, `bin/restore-drill.sh` (wipes the LOCAL stack), `lib/register/privacy.test.ts` (no AI, no values in logs), `/api/cron/register-import-purge` |
 | Register import (Equify or spreadsheet export) | `lib/register/import/*` (`plan.ts` decides what is written), `/api/admin/register/import`, `register_import_publish()`, docs/register-import.md. Headers in `layout.ts` are assumptions, not a verified Equify layout. Tests use `synthetic-workbook.ts` only. |
 | Signup, onboarding, cap-table import | `app/signup`, `app/onboarding`, `lib/import/*`, `import_cap_table` in `lib/agent/tools.ts` |
 | DB schema | add a migration in `supabase/migrations/`, then `pnpm db:push` |

@@ -45,6 +45,7 @@ const eslintConfig = defineConfig([
       "lib/staging-cleanup.server.ts", // daily cleanup: lists company ids, then works through tenantDb per company
       "lib/encrypt-existing.server.ts", // encryption backfill: lists company ids, then works through tenantDb per company
       "lib/webhooks/due.server.ts", // webhook cron: ids of companies with due deliveries (then tenantDb per company)
+      "lib/register/import/expiry.server.ts", // ids of companies with expired import staging
       "lib/**/*.test.ts",
     ],
     rules: {
