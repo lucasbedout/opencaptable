@@ -80,15 +80,15 @@ the legal questions: the operator, with counsel or their DPO, does.
 
 - **In transit:** HTTPS between browser, app and Supabase (TLS).
 - **At rest:** Supabase encrypts its disks and backups (provider-managed keys).
-- **Import staging** is also encrypted by the app: AES-256-GCM, with a key derived per company
-  (HKDF) from `SECRETS_ENCRYPTION_KEY`. A copy read from another company's path, or with
-  another batch's metadata, fails to decrypt.
-- **The register itself, kept originals and evidence** are not encrypted by the app. They rely
-  on Supabase's at-rest encryption, RLS and the private buckets. The app needs to read them to
-  derive balances and reports.
-- **`SECRETS_ENCRYPTION_KEY`** lives only in the server environment. Rotating it makes live
-  staging unreadable: abandon and stage again. It does not affect anything published.
-- **Backups made with `bin/storage-backup.mjs` are in clear.** Encrypt them (docs/recovery.md).
+- **Against the operator:** every register value (identity, address, birth date, quantities,
+  prices, ratios, descriptions, staged import records, evidence notes) is encrypted by the app with
+  the company's key derived from `DATA_ENCRYPTION_KEY` ([encryption.md](encryption.md)). The
+  Supabase dashboard, the SQL editor and a dump show ids, account numbers, kinds, dates and
+  ciphertext. The import's staging copy is a Storage object encrypted the same way.
+- **Staged import records** are deleted in the transaction that publishes them, when the batch is
+  abandoned, or by the daily expiry.
+- **Backups made with `bin/storage-backup.mjs`** hold the objects as stored (ciphertext); the
+  database dump holds ciphertext too. Losing `DATA_ENCRYPTION_KEY` loses the register.
 
 ### Processors and regions (operator's choices)
 
@@ -133,7 +133,8 @@ the legal questions: the operator, with counsel or their DPO, does.
 | After the legal retention period | **Not automated.** The operator sets the period with counsel. The life of the company, plus the limitation periods after the last movement, is common practice; this repository does not assert a figure. Pseudonymizing an account then means overwriting its identity fields and the matching `equity_audit_log` rows, as a reviewed database migration run by maintainers. It also means archiving or replacing its documents. Keep quantities and operation numbers, so the register stays consistent. |
 
 Import staging is not kept with the register:
-- Encrypted copies and staged rows expire after 14 days.
+- Encrypted copies expire after 14 days; staged rows are deleted when the batch is published or
+  abandoned, else at the same expiry.
 - A daily cron (`/api/cron/register-import-purge`, `vercel.json`, needs `CRON_SECRET`) removes
   them in every company.
 - The original of a published import is kept as a document, under the retention above.

@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { pdfText } from "@/lib/import/pdf.server";
 import { ACME, GLOBEX, PEOPLE, anonClient, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
-import { actor, db, newCompany, scenarioSetup } from "./register-helpers";
+import { actor, db, encInsert, newCompany, scenarioSetup } from "./register-helpers";
 
 const tag = randomUUID().slice(0, 6);
 const ids = { bruno: "", chloe: "", ao: "", issue: "", transfer: "", doc: "", globexDoc: "", globexAo: "", globexOp: "", evidence: "" };
@@ -21,9 +21,7 @@ async function linked(company: string, userId: string, name: string) {
   const svc = serviceClient();
   const { data } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("user_id", userId).maybeSingle();
   if (data) return data.id as string;
-  const r = await svc.from("shareholder_accounts").insert({ company_id: company, kind: "individual", display_name: name, user_id: userId, created_by: "test" }).select("id").single();
-  if (r.error) throw r.error;
-  return r.data.id as string;
+  return encInsert(company, "shareholder_accounts", { kind: "individual", display_name: name, user_id: userId, created_by: "test" });
 }
 
 /** PDF text with wrapped cells joined back (a cell wraps at word boundaries). */
@@ -104,12 +102,16 @@ describe("admin report downloads", () => {
 });
 
 describe("holder statement", () => {
-  it("gives a holder their own account, without the counterparty or company totals", async () => {
-    const r = await download(`/api/register/me/statement?format=pdf&date=2024-12-31`, cookies.bruno);
+  it("gives a holder their own account, without the counterparty or company totals, with class names only", async () => {
+    // Inscribed today, effective in 2024: by effective date.
+    const r = await download(`/api/register/me/statement?format=pdf&date=2024-12-31&basis=effective`, cookies.bruno);
     expect(r.status).toBe(200);
     const text = await pdfFlat(r);
     expect(text).toContain("Bruno");
-    expect(text).toContain(`RP-AO-${tag}`);
+    expect(text).toContain("AO (test)");
+    // Decision 7: no class code, description, price or approver for a holder.
+    expect(text).not.toContain(`RP-AO-${tag}`);
+    expect(text).not.toContain(actor.actor);
     expect(text).not.toContain("Chloé");
     expect(text).not.toContain("Titres émis");
     expect(text).not.toContain("Globex");
@@ -147,7 +149,7 @@ describe("evidence", () => {
   it("the database refuses a link to another company's record or document, a wrong hash, an edit or a delete", async () => {
     const svc = serviceClient();
     const { data: doc } = await svc.from("documents").select("sha256").eq("id", ids.doc).single();
-    const base = { company_id: ACME, entity: "operation", entity_id: ids.issue, document_id: ids.doc, role: "supporting", sha256_at_link: doc!.sha256, created_by: "test" };
+    const base = { id: randomUUID(), company_id: ACME, entity: "operation", entity_id: ids.issue, document_id: ids.doc, role: "supporting", sha256_at_link: doc!.sha256, created_by: "test" };
     expect((await svc.from("register_evidence").insert({ ...base, entity_id: ids.globexOp })).error?.message).toContain("is not in this company");
     expect((await svc.from("register_evidence").insert({ ...base, document_id: ids.globexDoc })).error).not.toBeNull();
     expect((await svc.from("register_evidence").insert({ ...base, sha256_at_link: "0".repeat(64) })).error?.message).toContain("recorded hash");
@@ -230,7 +232,7 @@ describe("valuations", () => {
     const list = await listValuations(d);
     expect(list.map((v) => [v.id, v.replaced])).toEqual([[v1.id, true], [v2.id, false]]);
     const svc = serviceClient();
-    expect((await svc.from("register_valuations").update({ price_per_unit: 9 }).eq("id", v1.id)).error).not.toBeNull();
+    expect((await svc.from("register_valuations").update({ price_per_unit: "9" }).eq("id", v1.id)).error).not.toBeNull();
     expect((await svc.from("register_valuations").delete().eq("id", v1.id)).error).not.toBeNull();
   });
 

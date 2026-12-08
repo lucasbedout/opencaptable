@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ACME, GLOBEX, PEOPLE, anonClient, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
-import { actor, db } from "./register-helpers";
+import { actor, db, encInsert } from "./register-helpers";
+import { codecFrom } from "@/lib/field-codec.server";
 
 const tag = randomUUID().slice(0, 6);
 const ids = { bruno: "", chloe: "", zoe: "", globexHelene: "", ao: "", globexAo: "", issue: "", transfer: "", pendingExercise: "", bspce: "" };
@@ -15,9 +16,7 @@ async function linked(company: string, userId: string, name: string) {
   const svc = serviceClient();
   const { data } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("user_id", userId).maybeSingle();
   if (data) return data.id as string;
-  const r = await svc.from("shareholder_accounts").insert({ company_id: company, kind: "individual", display_name: name, user_id: userId, created_by: "test" }).select("id").single();
-  if (r.error) throw r.error;
-  return r.data.id as string;
+  return encInsert(company, "shareholder_accounts", { kind: "individual", display_name: name, user_id: userId, created_by: "test" });
 }
 
 beforeAll(async () => {
@@ -49,9 +48,10 @@ beforeAll(async () => {
   cookies.globexAdmin = await sessionCookie(s[6], GLOBEX);
 });
 
+/** A session's read of an operation's lines, decrypted as the app does (codecFrom). */
 const lines = async (client: SupabaseClient, opId: string) => {
-  const { data } = await client.from("register_lines").select("account_id, quantity").eq("operation_id", opId);
-  return (data ?? []).map((l) => [l.account_id, Number(l.quantity)]);
+  const { data } = await codecFrom(client, ACME).from("register_lines").select("account_id, quantity").eq("operation_id", opId);
+  return ((data ?? []) as { account_id: string; quantity: number }[]).map((l) => [l.account_id, Number(l.quantity)]);
 };
 
 describe("RLS: operations and lines", () => {
@@ -81,11 +81,13 @@ describe("RLS: operations and lines", () => {
   });
   it("no session can post, complete, update or delete", async () => {
     for (const client of [c.acmeAdmin, c.bruno, c.anon]) {
-      const rpc = await client.rpc("register_post", { p_company: ACME, p_op: { kind: "issuance" }, p_lines: [] });
+      const rpc = await client.rpc("register_post_operation", { p_company: ACME, p_version: null, p_op: { id: randomUUID(), kind: "issuance" }, p_lines: [] });
       expect(rpc.error).not.toBeNull();
-      const done = await client.rpc("register_complete_exercise", { p_company: ACME, p_operation: ids.pendingExercise, p_approved_by: "x" });
+      const done = await client.rpc("register_complete_exercise", { p_company: ACME, p_version: null, p_operation: ids.pendingExercise, p_approved_by: "x", p_effective_date: null, p_inscription_date: "2024-04-01" });
       expect(done.error).not.toBeNull();
-      const ins = await client.from("register_lines").insert({ company_id: ACME, operation_id: ids.issue, line_no: 99, account_id: ids.bruno, security_class_id: ids.ao, quantity: 1 });
+      const auth = await client.rpc("register_add_authorization", { p_company: ACME, p_version: null, p_row: {} });
+      expect(auth.error).not.toBeNull();
+      const ins = await client.from("register_lines").insert({ id: randomUUID(), company_id: ACME, operation_id: ids.issue, line_no: 99, account_id: ids.bruno, security_class_id: ids.ao, quantity: "1" });
       expect(ins.error).not.toBeNull();
       const del = await client.from("register_operations").delete().eq("id", ids.issue).select("id");
       expect(del.error !== null || (del.data ?? []).length === 0).toBe(true);
@@ -93,9 +95,12 @@ describe("RLS: operations and lines", () => {
   });
   it("even the service role cannot rewrite or delete a posted operation or a line", async () => {
     const svc = serviceClient();
-    expect((await svc.from("register_operations").update({ effective_date: "2020-01-01" }).eq("id", ids.issue)).error?.message).toMatch(/final/);
+    expect((await svc.from("register_operations").update({ effective_date: "2020-01-01" }).eq("id", ids.issue)).error?.message).toMatch(/register functions/);
     expect((await svc.from("register_operations").delete().eq("id", ids.issue)).error?.message).toMatch(/never deleted/);
-    expect((await svc.from("register_lines").update({ quantity: 1 }).eq("operation_id", ids.issue)).error).not.toBeNull();
+    expect((await svc.from("register_lines").update({ quantity: "1" }).eq("operation_id", ids.issue)).error).not.toBeNull();
+    // A direct insert, outside the writer (no lock, no version, no number), is refused too.
+    const direct = await svc.from("register_operations").insert({ id: randomUUID(), company_id: ACME, kind: "issuance", effective_date: "2024-01-01", status: "pending", approved_by: "x", created_by: "x" });
+    expect(direct.error?.message).toMatch(/register functions/);
   });
   it("a line cannot point at another company's account or class", async () => {
     const globex = await db(GLOBEX);
@@ -111,7 +116,8 @@ describe("RLS: operations and lines", () => {
 
 describe("API", () => {
   it("a holder's register shows their holdings on a date, in the active company only", async () => {
-    const r = await appFetch("/api/register/me?date=2024-12-31", { cookie: cookies.bruno });
+    // Posted today, effective in 2024: by effective date on 2024-12-31 (decision 6).
+    const r = await appFetch("/api/register/me?date=2024-12-31&basis=effective", { cookie: cookies.bruno });
     expect(r.status).toBe(200);
     const body = await r.json();
     // Earlier runs leave holdings in their own classes: look at this run's classes only.
@@ -120,12 +126,15 @@ describe("API", () => {
     expect(body.holdings.every((h: { account_id: string }) => h.account_id === ids.bruno)).toBe(true);
     expect(JSON.stringify(body)).not.toContain(ids.chloe);
     // Zoé belongs to both companies; her account is in Acme: with Globex active she sees nothing.
-    const z = await (await appFetch("/api/register/me?date=2024-12-31", { cookie: cookies.zoe })).json();
+    const z = await (await appFetch("/api/register/me?date=2024-12-31&basis=effective", { cookie: cookies.zoe })).json();
     expect(z.accounts).toEqual([]);
+    // By inscription date (the default), nothing was inscribed yet on 2024-12-31.
+    const byInscription = await (await appFetch("/api/register/me?date=2024-12-31", { cookie: cookies.bruno })).json();
+    expect(byInscription.holdings.filter((h: { security_class_id: string }) => h.security_class_id === ids.ao)).toEqual([]);
   });
   it("a pending exercise does not show in the holder's holdings", async () => {
     const zoeAcme = await sessionCookie(await signIn(PEOPLE.zoe.email), ACME);
-    const z = await (await appFetch("/api/register/me?date=2024-12-31", { cookie: zoeAcme })).json();
+    const z = await (await appFetch("/api/register/me?date=2024-12-31&basis=effective", { cookie: zoeAcme })).json();
     expect(z.holdings.filter((x: { security_class_id: string }) => [ids.ao, ids.bspce].includes(x.security_class_id))).toEqual([
       { account_id: ids.zoe, security_class_id: ids.bspce, quantity: 3 },
     ]);
@@ -150,15 +159,27 @@ describe("API", () => {
       cookie: cookies.acmeAdmin,
       body: JSON.stringify({ action: "post", operation: { kind: "transfer", effective_date: "2024-06-01", from_account_id: ids.chloe, to_account_id: ids.bruno, security_class_id: ids.ao, quantity: 5 } }),
     });
-    expect(r.status).toBe(200);
-    const { result } = await r.json();
+    // Effective in 2024, inscribed today: a backdated entry needs its reason (decision 6).
+    expect(r.status).toBe(409);
+    expect((await r.json()).code).toBe("backdated_needs_reason");
+    const withReason = await appFetch("/api/admin/register/operations", {
+      method: "POST",
+      cookie: cookies.acmeAdmin,
+      body: JSON.stringify({ action: "post", reason: "Transfer order of 2024-06-01 (fictional)", operation: { kind: "transfer", effective_date: "2024-06-01", from_account_id: ids.chloe, to_account_id: ids.bruno, security_class_id: ids.ao, quantity: 5 } }),
+    });
+    expect(withReason.status).toBe(200);
+    const { result } = await withReason.json();
     const { data } = await serviceClient().from("register_operations").select("approved_by, created_by, changed_via").eq("id", result.id).single();
     expect(data).toEqual({ approved_by: "admin:alice@acme.test", created_by: "admin:alice@acme.test", changed_via: "admin-ui" });
     const tooMuch = await appFetch("/api/admin/register/operations", {
       method: "POST",
       cookie: cookies.acmeAdmin,
-      body: JSON.stringify({ action: "post", operation: { kind: "transfer", effective_date: "2024-06-02", from_account_id: ids.chloe, to_account_id: ids.bruno, security_class_id: ids.ao, quantity: 1000 } }),
+      body: JSON.stringify({ action: "post", reason: "fictional", operation: { kind: "transfer", effective_date: "2024-06-02", from_account_id: ids.chloe, to_account_id: ids.bruno, security_class_id: ids.ao, quantity: 1000 } }),
     });
     expect(tooMuch.status).toBe(409);
+    const body = await tooMuch.json();
+    expect(body.code).toBe("negative_balance");
+    // The admin who asked sees the details; nothing of it is stored.
+    expect(body.error).toMatch(/negative balance: account \d+ would hold -\d+/);
   });
 });

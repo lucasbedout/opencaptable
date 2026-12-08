@@ -135,3 +135,44 @@ uses, so a label never becomes a different instrument by substring.
 - Accounts hold personal data (names, birth dates, addresses). They follow the same access rules
   as memberships and are listed in docs/privacy.md.
 - The audit log copies account rows before and after each change, like memberships today.
+
+## Amendment: the register under field encryption (2026-12-08)
+
+The hosted app encrypts cap-table data against the database operator
+([encryption.md](../encryption.md)). For the register:
+
+1. **Rules in the app.** Every value column is encrypted (AAD `table.column.id`, app ids); only ids,
+   company, account / line / operation numbers, kinds, dates, status, `pool_effect`, FKs and
+   authors stay readable. `register_post` and its checks are replaced by `validatePosting`
+   (`lib/register/validate.ts`): every rule above, in memory, once per posting or once for a whole
+   import (O(n log n)). Thin SQL writers lock `register_counters`, check `ledger_version`
+   (conflict: re-read, re-validate, retry up to 3 times), number, insert, bump the version. Value
+   CHECKs moved to zod. Unique values use blind indexes (`*_key`).
+2. **Source of truth.** Once a company has a posted operation, pool size, pool usage and fully
+   diluted come from the register (Company tab, agent tools), labelled so; entered facts are a
+   fallback and a mismatch is a warning. A register line may be linked to a grant
+   (`register_grant_links`, never automatic); the admin sees grants with no issuance and BSPCE /
+   BSA issuances with no grant.
+3. **Terms.** An exercise uses the right's terms in force on its date; another ratio needs
+   `adjustment` and a reason. A split of an underlying class writes new dated terms for its rights
+   (`security_class_terms`: ratio x split ratio, price / split ratio), as L228-98 and following
+   require. As a result the acceptance scenario's fully diluted count is 270, not 250 (the 2:1
+   split doubles what each pool BSPCE gives).
+4. **Re-import.** A known source id with different content is a conflict with field-level
+   differences: keep, or correct (a correction operation, an account update, or a reversed and
+   re-added authorization) with a reason. Identical records stay "already".
+5. **Staging.** Staged records are encrypted and deleted when the batch is published (same
+   transaction) or abandoned; expiry runs daily; purge errors are checked and logged by code.
+6. **Dates.** Every posted operation has an `inscription_date` (written in the account; ownership
+   passes then, L228-1; today for a live operation, the source's date for an import, else the
+   effective date flagged `inscription_date_inferred`) and an `effective_date`. Effective may not
+   be later than inscription; a live backdated entry needs a reason. Holdings on a date use the
+   inscription date unless `basis=effective`; reports show both dates. History is checked for
+   negative positions in both orders.
+7. **Holder privacy.** Column grants: a session reads only number, kind, status, dates, quantity
+   and class name (and its own account's number, kind and name). Descriptions, prices, ratios,
+   source ids and approvers are not readable by holders.
+8. **Errors.** SQL errors carry codes (`OC001`, `OC403`, `OC404`, `OC409`, `OC400`) and generic
+   messages; `last_error` stores a code; details are built by the app for the admin who asked.
+9. **Pagination.** `/api/register/me` and the admin operations list are paged; every other read
+   goes page by page past 1,000 rows.

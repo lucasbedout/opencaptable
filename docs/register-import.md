@@ -61,12 +61,20 @@ JSON. Adding a new source therefore needs no code.
    open. In approval mode it becomes one pending change, and an admin applies it under Drafted
    changes; in live mode it runs at once. It then:
    - stages the payload: an encrypted copy in the private `register-import-staging` bucket
-     (AES-256-GCM, key derived per company from `SECRETS_ENCRYPTION_KEY`), and one row per
-     record. The same payload (same SHA-256, decisions aside) is refused while its batch is live;
-   - publishes with `register_import_publish()`. It writes accounts, classes, pools,
-     authorizations and every movement, each through `register_post`, which numbers it and
-     checks every rule, in **one database transaction**. If one movement fails, nothing is
-     written, and the reason stays on the batch. A retry or a concurrent call gets the first
+     (encrypted with the company's data key, `DATA_ENCRYPTION_KEY`, like every document), and one
+     encrypted row per record. The same payload (same SHA-256, decisions aside) is refused while its batch is live;
+   - validates the whole plan in memory with the register's rules (`validatePostings`), encrypts
+     every value, and publishes with `register_import_publish()`: accounts, classes, pools,
+     authorizations, every movement and its lines, numbered in order, in **one database
+     transaction**, at the register version it validated against (if another posting landed
+     meanwhile it validates again, 3 times at most). The staged rows are deleted in the same
+     transaction. If anything fails, nothing is written, and an error code stays on the batch.
+   - a record whose source id is already in the register is compared field by field: identical
+     records are "already"; a different one is a **conflict** (`conflict:<source id>`) with the
+     differences, decided `{"action":"keep"}` or `{"action":"correct","reason":"..."}` (a
+     correction operation, an account update, or a corrected authorization).
+   - `inscription_date` on a movement is when it was written in the account; without it, the
+     movement's date is used and flagged. A retry or a concurrent call gets the first
      result. Each operation keeps the source's number and its place in the payload in
      `source_document` (`demo no. 1 · register-import.json › movements[0] · document: ...`);
    - keeps the payload as an admin-only `import_source` document (`register-import.json`),

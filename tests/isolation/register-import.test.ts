@@ -44,15 +44,21 @@ describe("acceptance through the importer", () => {
     expect(await count(company, "register_operations")).toBe(0);
   });
 
-  it("publishes everything at once: numbers 1-4, each holder right before and after each event, 230 / 250", async () => {
+  it("publishes everything at once: numbers 1-4, each holder right before and after each event, 230 / 270", async () => {
     const { publishBatch } = await imp();
     const d = await db(company);
+    expect(await count(company, "register_import_rows")).toBeGreaterThan(0);
     const res = await publishBatch(d, batch, actor);
-    expect(res).toMatchObject({ created: { accounts: 2, classes: 4, pools: 1, authorizations: 1, operations: 4, operations_already_posted: 0 }, first_operation: 1, last_operation: 4, duplicate: false });
+    expect(res).toMatchObject({ created: { accounts: 2, classes: 4, pools: 1, authorizations: 1, operations: 4, corrections: 0 }, first_operation: 1, last_operation: 4, duplicate: false });
+    // Decision 5: the staged records (personal data) are gone with the publish.
+    expect(await count(company, "register_import_rows")).toBe(0);
     const data = await loadLedger(d);
-    const { data: ops } = await serviceClient().from("register_operations").select("id, operation_number, source_id").eq("company_id", company).order("operation_number");
-    const { data: accts } = await serviceClient().from("shareholder_accounts").select("id, source_id, display_name").eq("company_id", company);
-    const { data: cls } = await serviceClient().from("security_classes").select("id, code").eq("company_id", company);
+    // Source ids and codes are encrypted: read them through the app's client.
+    const { data: ops } = await d.from("register_operations").select("id, operation_number, source_id, inscription_date, inscription_date_inferred").order("operation_number");
+    const { data: accts } = await d.from("shareholder_accounts").select("id, source_id, display_name");
+    const { data: cls } = await d.from("security_classes").select("id, code");
+    // Imported without inscription dates: the movement's date, flagged (decision 6).
+    expect(ops!.every((o) => o.inscription_date && o.inscription_date_inferred)).toBe(true);
     const A = accts!.find((x) => x.source_id === "demo:holder:H-001")!.id;
     const B = accts!.find((x) => x.source_id === "demo:holder:H-002")!.id;
     const c = Object.fromEntries(cls!.map((x) => [x.code, x.id]));
@@ -67,7 +73,8 @@ describe("acceptance through the importer", () => {
     expect([at({ before: o3 }), at({ after: o3 })]).toEqual([[100, 1, 0], [200, 1, 0]]);
     expect([at({ before: o4 }), at({ after: o4 })]).toEqual([[200, 1, 0], [200, 0, 30]]);
     const t = capTable(data, { asOf: "2024-12-31" });
-    expect([t.issued_shares, t.fully_diluted]).toEqual([230, 250]);
+    // 270: the 2:1 split adjusted the BSPCE's parity (decision 3).
+    expect([t.issued_shares, t.fully_diluted]).toEqual([230, 270]);
     expect(t.classes.find((x) => x.code === "AO")?.nominal_value).toBe(0.5);
   });
 
@@ -102,24 +109,18 @@ describe("acceptance through the importer", () => {
 describe("publishing is all or nothing", () => {
   it("a failure midway writes nothing and leaves no gap in the numbers", async () => {
     const company = await newCompany("Import Midway SAS");
-    const { stagePayload, reviewBatch, publishPayload, publishBatch } = await imp();
+    const { stagePayload, reviewBatch, encryptedPlan, publishBatch } = await imp();
     const d = await db(company);
     const batch = (await stagePayload(d, payload(), actor)).batch_id;
     const r = await reviewBatch(d, batch);
-    const plan = publishPayload(r.batch, r.plan!, ["register-import.json"]);
-    // A fifth movement the database refuses (more shares than the holder has), after four good ones.
-    const ao = plan.classes.find((c) => c.data.code === "AO")!.ref;
-    plan.operations.push({
-      source_id: "demo:op:BAD",
-      where: "register-import.json › movements[98]",
-      op: { kind: "transfer", effective_date: "2024-06-01", source_id: "demo:op:BAD" },
-      lines: [
-        { account_id: "@a:demo:holder:H-002", security_class_id: ao, quantity: -1000 },
-        { account_id: "@a:demo:holder:H-001", security_class_id: ao, quantity: 1000 },
-      ],
-    });
-    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_plan: plan, p_actor: actor.actor, p_via: "test" });
-    expect(error?.message).toMatch(/movement demo:op:BAD \(register-import\.json › movements\[98\]\): negative balance/);
+    const plan = encryptedPlan(d, r.batch, r.plan!, ["register-import.json"], actor);
+    // A fifth operation the database refuses (a line on an account that does not exist), after
+    // four good ones: the transaction is rolled back whole.
+    const bad = randomUUID();
+    plan.operations.push({ ...plan.operations[0], id: bad, source_id: null, source_key: null });
+    plan.lines.push({ ...plan.lines[0], id: randomUUID(), operation_id: bad, account_id: randomUUID() });
+    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_version: r.version, p_plan: plan, p_actor: actor.actor, p_via: "test" });
+    expect(error?.code).toBe("23503");
     for (const t of ["shareholder_accounts", "security_classes", "share_pools", "pool_authorizations", "register_operations", "register_lines"]) expect(await count(company, t)).toBe(0);
     const { data: b } = await serviceClient().from("register_import_batches").select("status").eq("id", batch).single();
     expect(b!.status).toBe("staged");
@@ -128,15 +129,19 @@ describe("publishing is all or nothing", () => {
     expect([res.first_operation, res.last_operation]).toEqual([1, 4]);
   });
 
-  it("a plan built before the last decision is refused", async () => {
+  it("a plan built before the last decision is refused, and one built on an older register version too", async () => {
     const company = await newCompany("Import Stale SAS");
-    const { stagePayload, reviewBatch, publishPayload, decide } = await imp();
+    const { stagePayload, reviewBatch, encryptedPlan, decide } = await imp();
     const d = await db(company);
     const batch = (await stagePayload(d, payload(), actor)).batch_id;
     const r = await reviewBatch(d, batch);
     await decide(d, batch, "row:0:movements:999", { action: "exclude" }, actor);
-    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_plan: publishPayload(r.batch, r.plan!, ["x"]), p_actor: actor.actor, p_via: "test" });
+    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_version: r.version, p_plan: encryptedPlan(d, r.batch, r.plan!, ["x"], actor), p_actor: actor.actor, p_via: "test" });
     expect(error?.message).toMatch(/changed since this review/);
+    expect(await count(company, "register_operations")).toBe(0);
+    const r2 = await reviewBatch(d, batch);
+    const { error: e2 } = await d.rpc("register_import_publish", { p_batch: batch, p_version: r2.version + 1, p_plan: encryptedPlan(d, r2.batch, r2.plan!, ["x"], actor), p_actor: actor.actor, p_via: "test" });
+    expect(e2?.code).toBe("OC001");
     expect(await count(company, "register_operations")).toBe(0);
   });
 
@@ -177,35 +182,37 @@ describe("staging data: encrypted, expiring, admins only", () => {
     batch = (await stagePayload(await db(company), payload(), actor)).batch_id;
   });
 
-  it("the staging copy is encrypted with a key of this company", async () => {
-    const { data: f } = await serviceClient().from("register_import_files").select("staging_path, file_index").eq("batch_id", batch).single();
+  it("the staging copy is encrypted with the company's data key (tenantDb.storage), and so are the staged rows", async () => {
+    const { data: f } = await serviceClient().from("register_import_files").select("staging_path, file_name").eq("batch_id", batch).single();
+    expect(String(f!.file_name)).toMatch(/^enc:v1:/);
     const { data: blob } = await serviceClient().storage.from("register-import-staging").download(f!.staging_path!);
     const bytes = new Uint8Array(await blob!.arrayBuffer());
-    expect(Buffer.from(bytes.subarray(0, 4)).toString()).toBe("OCT1"); // not readable JSON
+    expect(Buffer.from(bytes.subarray(0, 7)).toString()).toBe("OCTENC1"); // not readable JSON
     expect(Buffer.from(bytes).toString()).not.toContain("Fictive");
-    const { decryptBytes } = await import("@/lib/secrets.server");
-    const aad = `register-import:${batch}:${f!.file_index}`;
-    expect(JSON.parse(Buffer.from(decryptBytes(bytes, company, "register-import-staging", aad)).toString()).source).toBe("demo");
-    expect(() => decryptBytes(bytes, GLOBEX, "register-import-staging", aad)).toThrow();
+    const mine = await (await db(company)).storage.download("register-import-staging", f!.staging_path!);
+    expect(JSON.parse(Buffer.from(await mine.data!.arrayBuffer()).toString()).source).toBe("demo");
+    const { decryptBytes } = await import("@/lib/field-crypto.server");
+    expect(() => decryptBytes(GLOBEX, bytes, `storage.register-import-staging.${f!.staging_path}`)).toThrow();
+    const { data: rows } = await serviceClient().from("register_import_rows").select("source_id, data, issues").eq("batch_id", batch);
+    expect(rows!.length).toBeGreaterThan(0);
+    for (const r of rows!) for (const v of [r.source_id, r.data, r.issues]) expect(String(v)).toMatch(/^enc:v1:/);
+    expect(JSON.stringify(rows)).not.toMatch(/Fictive|H-001|Imaginaire/);
   });
 
-  it("staged rows never change, except to be purged", async () => {
-    const { error } = await serviceClient().from("register_import_rows").update({ data: { display_name: "x" } }).eq("batch_id", batch);
-    expect(error?.message).toMatch(/never changes/);
-    const del = await serviceClient().from("register_import_rows").delete().eq("batch_id", batch);
-    expect(del.error).not.toBeNull();
+  it("staged rows never change; they are deleted (publish, abandon, expiry)", async () => {
+    const { error } = await serviceClient().from("register_import_rows").update({ data: "x" }).eq("batch_id", batch);
+    expect(error).not.toBeNull();
   });
 
-  it("past expiry, the encrypted copy is removed and the rows emptied; the references stay", async () => {
+  it("past expiry, the staging copy is removed and the rows deleted; the batch keeps its record", async () => {
     const { purgeExpiredStaging } = await imp();
     const svc = serviceClient();
     await svc.from("register_import_batches").update({ staging_expires_at: "2020-01-01T00:00:00Z" }).eq("id", batch);
     const { data: f } = await svc.from("register_import_files").select("staging_path").eq("batch_id", batch).single();
-    await purgeExpiredStaging(await db(company));
+    expect(await purgeExpiredStaging(await db(company))).toEqual({ purged: 1, failed: 0 });
     const dl = await svc.storage.from("register-import-staging").download(f!.staging_path!);
     expect(dl.error).not.toBeNull();
-    const { data: rows } = await svc.from("register_import_rows").select("sheet, row_number, data, purged_at").eq("batch_id", batch).limit(3);
-    expect(rows!.every((r) => JSON.stringify(r.data) === "{}" && r.purged_at && r.row_number > 0)).toBe(true);
+    expect(await count(company, "register_import_rows")).toBe(0);
     const { data: b } = await svc.from("register_import_batches").select("status, purged_at").eq("id", batch).single();
     expect(b).toMatchObject({ status: "abandoned" });
     expect(b!.purged_at).not.toBeNull();
@@ -234,9 +241,9 @@ describe("who sees an import", () => {
         expect(data ?? []).toEqual([]);
       }
     }
-    const ins = await c.acmeAdmin.from("register_import_batches").insert({ company_id: ACME, created_by: "x" });
+    const ins = await c.acmeAdmin.from("register_import_batches").insert({ id: randomUUID(), company_id: ACME, created_by: "x", resolutions: {}, sheets: [] });
     expect(ins.error).not.toBeNull();
-    const rpc = await c.acmeAdmin.rpc("register_import_publish", { p_company: ACME, p_batch: batch, p_plan: {}, p_actor: "x", p_via: "x" });
+    const rpc = await c.acmeAdmin.rpc("register_import_publish", { p_company: ACME, p_batch: batch, p_version: 0, p_plan: {}, p_actor: "x", p_via: "x" });
     expect(rpc.error).not.toBeNull();
   });
 
@@ -255,6 +262,9 @@ describe("who sees an import", () => {
     await abandonBatch(await db(ACME), batch, actor);
     const { data } = await serviceClient().from("register_import_files").select("released_at").eq("batch_id", batch).single();
     expect(data!.released_at).not.toBeNull();
+    // Abandoned: its staged records are deleted at once (they do not wait for the expiry).
+    const { count: left } = await serviceClient().from("register_import_rows").select("id", { count: "exact", head: true }).eq("batch_id", batch);
+    expect(left).toBe(0);
   });
 });
 
@@ -299,7 +309,7 @@ describe("agent tools: check_register_import and import_register", () => {
   it("check: a dry run that writes nothing, with problems by key and the register after", async () => {
     const ok = await mcp(t.approval, "check_register_import", p());
     expect(ok.isError).toBe(false);
-    expect(ok.json).toMatchObject({ ready: true, blocking: 0, to_create: { accounts: 2, classes: 4, pools: 1, operations: 4 }, register_after: { issued_shares: 230, fully_diluted: 250 } });
+    expect(ok.json).toMatchObject({ ready: true, blocking: 0, to_create: { accounts: 2, classes: 4, pools: 1, operations: 4 }, register_after: { issued_shares: 230, fully_diluted: 270 } });
     expect(ok.json.differences).toEqual([]);
     const bad = await mcp(t.approval, "check_register_import", syntheticPayload({ unknownInstrument: true }));
     expect(bad.json.ready).toBe(false);
@@ -324,8 +334,9 @@ describe("agent tools: check_register_import and import_register", () => {
     expect(r.isError).toBe(false);
     expect(r.json.status).toBe("pending_approval");
     expect(await count(company, "register_operations")).toBe(0);
-    const { data: change } = await serviceClient().from("pending_changes").select("company_id, summary").eq("id", r.json.change_id).single();
-    expect(change).toEqual({ company_id: company, summary: "Import into the register (demo): 2 holders, 4 classes, 1 pools, 4 movements" });
+    // The draft's summary is encrypted: read through the app's client.
+    const { data: change } = await (await db(company)).from("pending_changes").select("company_id, summary").eq("id", r.json.change_id).single();
+    expect(change).toEqual({ company_id: company, summary: "Import into the register (demo): 2 holders, 4 classes, 1 pools, 4 movements, 0 corrections" });
     const { applyChange } = await import("@/lib/agent/approvals");
     const applied = await applyChange(company, r.json.change_id, "admin:register-test@fictional.test");
     expect(applied.status).toBe("applied");
@@ -345,7 +356,7 @@ describe("agent tools: check_register_import and import_register", () => {
     expect(r.isError).toBe(false);
     expect(r.json).toMatchObject({ published: true, to_create: { accounts: 0, operations: 1 }, publish: { first_operation: 5, last_operation: 5 } });
     const reg = await mcp(t.live, "get_register", { as_of: "2024-12-31" });
-    expect(reg.json).toMatchObject({ issued_shares: 230, fully_diluted: 250 });
+    expect(reg.json).toMatchObject({ issued_shares: 230, fully_diluted: 270 });
     expect(reg.json.holdings).toEqual(expect.arrayContaining([expect.objectContaining({ source_id: "demo:holder:H-001", class: "AO", quantity: 150 })]));
     const ops = await appFetch("/api/agent/list_register_operations", { bearer: t.live, method: "POST", body: JSON.stringify({ from_number: 4 }) });
     expect(((await ops.json()) as { result: { operations: { number: number }[] } }).result.operations.map((o) => o.number)).toEqual([4, 5]);

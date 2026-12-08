@@ -21,7 +21,8 @@ const ADMIN_POSTS = ["/api/admin/register/setup", "/api/admin/register/operation
 const HOLDER_GETS = ["/api/register/me", "/api/register/me/statement?format=pdf"];
 const TABLES = [
   "shareholder_accounts", "security_classes", "share_pools", "pool_authorizations", "register_operations", "register_lines",
-  "register_import_batches", "register_import_files", "register_import_rows", "register_import_mappings", "register_evidence", "register_valuations",
+  "register_import_batches", "register_import_files", "register_import_rows", "register_evidence", "register_valuations",
+  "security_class_terms", "register_grant_links", "register_counters",
 ];
 
 const tag = randomUUID().slice(0, 8);
@@ -89,8 +90,11 @@ describe("no login is ever created for a holder", () => {
     const { batch_id } = await stagePayload(d, RegisterPayload.parse(syntheticPayload({ label: `no invite ${tag}` })), actor);
     await publishBatch(d, batch_id, actor);
     const svc = serviceClient();
-    const { data: accounts } = await svc.from("shareholder_accounts").select("email, user_id").eq("company_id", company);
+    // Emails are encrypted: read through the app's client.
+    const { data: accounts } = await d.from("shareholder_accounts").select("email, user_id");
     expect(accounts!.some((a) => a.email === "ana@example.invalid")).toBe(true);
+    const { data: raw } = await svc.from("shareholder_accounts").select("email").eq("company_id", company);
+    expect(JSON.stringify(raw)).not.toContain("ana@example.invalid");
     expect(accounts!.every((a) => a.user_id === null)).toBe(true);
     expect((await svc.from("company_members").select("user_id").eq("company_id", company)).data).toEqual([]);
     const { data: users } = await svc.auth.admin.listUsers({ perPage: 1000 });

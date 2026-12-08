@@ -25,23 +25,24 @@ export async function snapshot(company: string, people: DrillPeople) {
   const d = await db(company);
   const svc = serviceClient();
   const data = await loadLedger(d);
-  const { data: accounts } = await svc.from("shareholder_accounts").select("id, account_number, source_id, display_name, user_id").eq("company_id", company).order("account_number");
-  const { data: classes } = await svc.from("security_classes").select("id, code").eq("company_id", company);
+  // Register values are encrypted: read through the app's company-scoped client.
+  const { data: accounts } = await d.from("shareholder_accounts").select("id, account_number, source_id, display_name, user_id").order("account_number");
+  const { data: classes } = await d.from("security_classes").select("id, code");
   const acct = new Map((accounts ?? []).map((a) => [a.id, a.source_id ?? `#${a.account_number}`]));
   const code = new Map((classes ?? []).map((c) => [c.id, c.code]));
-  const { data: ops } = await svc
+  const { data: ops } = await d
     .from("register_operations")
     .select("id, operation_number, kind, status, effective_date, source_id, corrects_operation_id")
-    .eq("company_id", company)
     .eq("status", "posted")
     .order("operation_number");
   const final = capTable(data, { asOf: "9999-12-31" });
 
   // Documents: recorded hash and the hash of the bytes the bucket holds now.
-  const { data: docs } = await svc.from("documents").select("id, title, sha256, storage_path").eq("company_id", company).order("id");
+  const { data: docs } = await d.from("documents").select("id, company_id, title, sha256, storage_path").order("id");
   const documents = [];
   for (const doc of docs ?? []) {
-    const { data: blob } = await svc.storage.from("equity-documents").download(doc.storage_path);
+    // Stored encrypted: the hash is of the decrypted bytes.
+    const { data: blob } = await d.storage.downloadForRow("equity-documents", doc);
     const stored = blob ? createHash("sha256").update(new Uint8Array(await blob.arrayBuffer())).digest("hex") : null;
     documents.push({ id: doc.id, title: doc.title, recorded: doc.sha256, stored });
   }

@@ -6,10 +6,25 @@ import { SERVICE_KEY, SUPABASE_URL, serviceClient } from "./helpers";
 // tenantDb() builds its client from these, as in the app.
 process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE_URL;
 process.env.SUPABASE_SERVICE_ROLE_KEY = SERVICE_KEY;
-// Staged import files are encrypted: a fixed key, for this local test process only.
-process.env.SECRETS_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString("base64");
+// Register values are encrypted with DATA_ENCRYPTION_KEY: the tests write through the same codec as
+// the app, so they must run with the app's key (docs/runbook.md "Isolation tests"). Without one, a
+// fixed key for this local process only (the app-facing suites then need OCT_TEST_ENCRYPTION=off).
+process.env.DATA_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString("base64");
 
-export const actor = { actor: "admin:register-test@fictional.test", via: "test" };
+export const actor = { actor: "admin:register-test@fictional.test", via: "test", reason: "Recorded from the paper register (fictional)" };
+
+/** Insert one register row as the app does (company-scoped client: id, blind indexes, encryption). */
+export async function encInsert(companyId: string, table: string, row: Record<string, unknown>): Promise<string> {
+  const d = await db(companyId);
+  const { company_id: _c, ...rest } = row;
+  void _c;
+  const { data, error } = await (d.from(table as never) as unknown as { insert: (r: unknown) => { select: (c: string) => { single: () => Promise<{ data: { id: string } | null; error: { message: string } | null }> } } })
+    .insert(rest)
+    .select("id")
+    .single();
+  if (error || !data) throw new Error(`${table}: ${error?.message}`);
+  return data.id;
+}
 
 export async function newCompany(label: string): Promise<string> {
   const { data, error } = await serviceClient()

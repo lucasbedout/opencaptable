@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ACME, GLOBEX, PEOPLE, anonClient, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
+import { actor, db, encInsert } from "./register-helpers";
 
 const tag = randomUUID().slice(0, 8);
 const ids = {
@@ -31,10 +32,9 @@ async function linkedAccount(company: string, userId: string, name: string) {
   return insert("shareholder_accounts", { company_id: company, kind: "individual", display_name: name, user_id: userId, created_by: "test:isolation" });
 }
 
+/** Rows are written as the app writes them (encrypted, app ids): see register-helpers. */
 async function insert(table: string, row: Record<string, unknown>) {
-  const { data, error } = await serviceClient().from(table).insert(row).select("id").single();
-  if (error) throw new Error(`${table}: ${error.message}`);
-  return data.id as string;
+  return encInsert(row.company_id as string, table, row);
 }
 
 beforeAll(async () => {
@@ -54,7 +54,9 @@ beforeAll(async () => {
     exercise_ratio_numerator: 1, exercise_ratio_denominator: 1, created_on: "2024-01-01", created_by: "test:isolation",
   });
   ids.acmePool = await insert("share_pools", { company_id: ACME, name: `Plan ${tag}`, security_class_id: ids.acmeRight, created_by: "test:isolation" });
-  await insert("pool_authorizations", { company_id: ACME, pool_id: ids.acmePool, quantity: 20, authorized_on: "2024-01-01", created_by: "test:isolation" });
+  // Authorizations go through the register writer (validated, versioned).
+  const { addAuthorization } = await import("@/lib/register/setup.server");
+  await addAuthorization(await db(ACME), { pool_id: ids.acmePool, quantity: 20, authorized_on: "2024-01-01" }, actor);
 
   c.anon = anonClient();
   const [acmeHolder, acmeAdmin, acmeAdminNoMfa, globexHolder, globexAdmin, chloe] = await Promise.all([
@@ -105,15 +107,33 @@ describe("RLS: shareholder accounts", () => {
 });
 
 describe("RLS: classes and pools", () => {
-  it("members read their own company's classes, pools and authorizations only", async () => {
-    for (const table of ["security_classes", "share_pools", "pool_authorizations"]) {
-      const acme = (await idsOf(c.acmeHolder, table))!;
-      const globex = (await idsOf(c.globexHolder, table))!;
-      expect(acme.length, table).toBeGreaterThan(0);
-      expect(acme.some((id) => globex.includes(id)), table).toBe(false);
-    }
-    expect(await idsOf(c.globexHolder, "security_classes")).not.toContain(ids.acmeClass);
+  it("members read their own company's class names only; pools and authorizations are admin data", async () => {
+    const acme = (await idsOf(c.acmeHolder, "security_classes"))!;
+    const globex = (await idsOf(c.globexHolder, "security_classes"))!;
+    expect(acme.length).toBeGreaterThan(0);
+    expect(acme.some((id) => globex.includes(id))).toBe(false);
+    expect(globex).not.toContain(ids.acmeClass);
     expect((await idsOf(c.anon, "security_classes")) ?? []).toEqual([]);
+    for (const table of ["share_pools", "pool_authorizations"]) {
+      expect((await idsOf(c.acmeHolder, table)) ?? [], table).toEqual([]);
+      const admin = (await idsOf(c.acmeAdmin, table))!;
+      expect(admin.length, table).toBeGreaterThan(0);
+      expect((await idsOf(c.globexAdmin, table))!.some((id) => admin.includes(id)), table).toBe(false);
+    }
+  });
+  it("column grants: a session reads only id, name, kind and category of a class, and the account's number, kind and name", async () => {
+    for (const client of [c.acmeHolder, c.acmeAdmin]) {
+      expect((await client.from("security_classes").select("id, name, kind, category").limit(1)).error).toBeNull();
+      for (const col of ["code", "nominal_value", "exercise_price", "characteristics", "source_id", "*"])
+        expect((await client.from("security_classes").select(col).limit(1)).error, col).not.toBeNull();
+      expect((await client.from("shareholder_accounts").select("id, account_number, kind, display_name").limit(1)).error).toBeNull();
+      for (const col of ["address", "birth_date", "email", "note", "source_id", "*"])
+        expect((await client.from("shareholder_accounts").select(col).limit(1)).error, col).not.toBeNull();
+    }
+  });
+  it("what a session reads of a class name or an account name is ciphertext (the app decrypts it)", async () => {
+    const { data } = await c.acmeHolder.from("shareholder_accounts").select("display_name").eq("id", ids.acmeBrunoAccount).single();
+    expect(String(data!.display_name)).toMatch(/^enc:v1:/);
   });
 });
 
@@ -131,21 +151,25 @@ describe("writes", () => {
   it("even the service role cannot delete an account or rewrite a pool authorization", async () => {
     const del = await serviceClient().from("shareholder_accounts").delete().eq("id", ids.acmeEntityAccount);
     expect(del.error?.message).toMatch(/never deleted/);
-    const upd = await serviceClient().from("pool_authorizations").update({ quantity: 999 }).eq("pool_id", ids.acmePool);
+    const upd = await serviceClient().from("pool_authorizations").update({ quantity: "999" }).eq("pool_id", ids.acmePool);
     expect(upd.error).not.toBeNull();
   });
   it("composite keys refuse a link to another company's member, class or pool", async () => {
     const svc = serviceClient();
+    const key = () => randomUUID().replace(/-/g, "").repeat(2);
     const crossMember = await svc.from("shareholder_accounts").insert({
-      company_id: ACME, kind: "individual", display_name: "x", user_id: PEOPLE.helene.id, created_by: "test",
+      id: randomUUID(), company_id: ACME, kind: "individual", display_name: "x", user_id: PEOPLE.helene.id, created_by: "test",
     });
-    expect(crossMember.error).not.toBeNull();
-    const crossClass = await svc.from("share_pools").insert({ company_id: GLOBEX, name: `x-${tag}`, security_class_id: ids.acmeRight, created_by: "test" });
-    expect(crossClass.error).not.toBeNull();
-    const crossPool = await svc.from("pool_authorizations").insert({ company_id: GLOBEX, pool_id: ids.acmePool, quantity: 1, authorized_on: "2024-01-01", created_by: "test" });
+    expect(crossMember.error?.code).toBe("23503");
+    const crossClass = await svc.from("share_pools").insert({ id: randomUUID(), company_id: GLOBEX, name: `x-${tag}`, name_key: key(), security_class_id: ids.acmeRight, created_by: "test" });
+    expect(crossClass.error?.code).toBe("23503");
+    // Authorizations are written only by the register writer, which pins the company.
+    const crossPool = await svc.from("pool_authorizations").insert({ id: randomUUID(), company_id: GLOBEX, pool_id: ids.acmePool, quantity: "1", authorized_on: "2024-01-01", created_by: "test" });
     expect(crossPool.error).not.toBeNull();
+    const viaWriter = await svc.rpc("register_add_authorization", { p_company: GLOBEX, p_version: null, p_row: { id: randomUUID(), pool_id: ids.acmePool, quantity: "1", authorized_on: "2024-01-01", created_by: "test" } });
+    expect(viaWriter.error?.code).toBe("23503");
     const shareAsRight = await svc.from("security_classes").insert({
-      company_id: ACME, code: `BAD-${tag}`, name: "x", kind: "bspce", underlying_class_id: ids.acmeRight, created_on: "2024-01-01", created_by: "test",
+      id: randomUUID(), company_id: ACME, code: `BAD-${tag}`, code_key: key(), name: "x", kind: "bspce", underlying_class_id: ids.acmeRight, created_on: "2024-01-01", created_by: "test",
     });
     expect(shareAsRight.error?.message).toMatch(/share class/);
   });

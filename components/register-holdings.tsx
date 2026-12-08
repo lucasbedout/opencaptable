@@ -10,9 +10,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 type Me = {
   date: string;
   accounts: { id: string; account_number: number; display_name: string }[];
-  classes: { id: string; code: string; name: string }[];
+  classes: { id: string; name: string }[];
   holdings: { account_id: string; security_class_id: string; quantity: number }[];
-  operations: { id: string; operation_number: number; kind: string; effective_date: string; lines: { account_id: string; security_class_id: string; quantity: number }[] }[];
+  operations: { id: string; operation_number: number; kind: string; effective_date: string; inscription_date: string | null; lines: { account_id: string; security_class_id: string; quantity: number }[] }[];
 };
 
 export function RegisterHoldings() {
@@ -28,7 +28,8 @@ export function RegisterHoldings() {
     };
   }, []);
   if (!me || me.accounts.length === 0) return null;
-  const code = Object.fromEntries(me.classes.map((c) => [c.id, `${c.code} (${c.name})`]));
+  // A holder sees class names only (codes, prices and descriptions stay with the admins).
+  const code = Object.fromEntries(me.classes.map((c) => [c.id, c.name]));
   const n = (v: number) => v.toLocaleString("fr-FR");
   return (
     <Card>
@@ -56,8 +57,9 @@ export function RegisterHoldings() {
             <ul className="mt-2 space-y-1">
               {me.operations.map((o) => (
                 <li key={o.id}>
-                  No. {o.operation_number} · {o.effective_date} · {o.kind}:{" "}
-                  {o.lines.map((l) => `${l.quantity > 0 ? "+" : ""}${n(l.quantity)} ${code[l.security_class_id]?.split(" ")[0] ?? ""}`).join(", ")}
+                  No. {o.operation_number} · inscribed {o.inscription_date ?? o.effective_date}
+                  {o.inscription_date && o.inscription_date !== o.effective_date ? ` (effective ${o.effective_date})` : ""} · {o.kind}:{" "}
+                  {o.lines.map((l) => `${l.quantity > 0 ? "+" : ""}${n(l.quantity)} ${code[l.security_class_id] ?? ""}`).join(", ")}
                 </li>
               ))}
             </ul>

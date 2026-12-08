@@ -44,7 +44,7 @@ export async function GET(request: Request) {
       const cut = cutFrom(q);
       if (!cut || !("asOf" in cut)) return NextResponse.json({ error: "date must be YYYY-MM-DD" }, { status: 400 });
       if (!UUID_RE.test(account) || !input.accounts.some((a) => a.id === account)) return NextResponse.json({ error: "account not found" }, { status: 404 });
-      report = accountStatement(input, account, cut.asOf);
+      report = accountStatement(input, account, cut.asOf, cut.basis ?? "inscription");
     } else {
       return NextResponse.json({ error: "type must be cap_table, journal or statement" }, { status: 400 });
     }

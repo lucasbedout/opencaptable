@@ -50,8 +50,8 @@ describe.runIf(PHASE === "seed")("restore drill: before the backup", () => {
     expect(result.created.operations).toBe(4);
 
     // Ana Fictive's account is linked to the drill holder's login, to check permissions after.
-    const { data: ana } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("source_id", "demo:holder:H-001").single();
-    await svc.from("shareholder_accounts").update({ user_id: ids.holder, updated_by: "test", changed_via: "test", change_reason: "Restore drill" }).eq("id", ana!.id);
+    const { data: ana } = await d.from("shareholder_accounts").select("id").eq("source_key", d.blindKey("shareholder_accounts", "source_id", "demo:holder:H-001")).single();
+    await d.from("shareholder_accounts").update({ user_id: ids.holder, updated_by: "test", changed_via: "test", change_reason: "Restore drill" }).eq("id", ana!.id);
 
     const { storeDocument } = await import("@/lib/documents.server");
     const { linkEvidence } = await import("@/lib/register/reports.server");
@@ -67,7 +67,8 @@ describe.runIf(PHASE === "seed")("restore drill: before the backup", () => {
       [3, "split", { "demo:holder:H-001|AO": 100, "demo:holder:H-002|BSA-AIR-24": 1 }, { "demo:holder:H-001|AO": 200, "demo:holder:H-002|BSA-AIR-24": 1 }],
       [4, "conversion", { "demo:holder:H-001|AO": 200, "demo:holder:H-002|BSA-AIR-24": 1 }, { "demo:holder:H-001|AO": 200, "demo:holder:H-002|ADP-A": 30 }],
     ]);
-    expect(s.totals).toMatchObject({ issued: 230, fully_diluted: 250, classes: { AO: 200, "ADP-A": 30 } });
+    // 270: the split adjusted the BSPCE's parity (decision 3).
+    expect(s.totals).toMatchObject({ issued: 230, fully_diluted: 270, classes: { AO: 200, "ADP-A": 30 } });
     expect(s.documents.length).toBe(2); // the signed original and the kept import file
     for (const doc of s.documents) expect(doc.stored).toBe(doc.recorded);
     expect(s.visible.holder).toMatchObject({ shareholder_accounts: 1, register_evidence: 0, register_import_batches: 0 });
@@ -107,13 +108,12 @@ describe.runIf(PHASE === "verify")("restore drill: after the restore", () => {
   it("records the next transaction with the next number", async () => {
     const { company } = saved();
     const d = await db(company);
-    const svc = serviceClient();
-    const { data: accts } = await svc.from("shareholder_accounts").select("id, source_id").eq("company_id", company);
-    const { data: ao } = await svc.from("security_classes").select("id").eq("company_id", company).eq("code", "AO").single();
+    const { data: accts } = await d.from("shareholder_accounts").select("id, source_id");
+    const { data: ao } = await d.from("security_classes").select("id").eq("code_key", d.blindKey("security_classes", "code", "AO")).single();
     const from = accts!.find((a) => a.source_id === "demo:holder:H-001")!.id;
     const to = accts!.find((a) => a.source_id === "demo:holder:H-002")!.id;
     const { postOperation } = await import("@/lib/register/ledger.server");
-    const op = await postOperation(d, { kind: "transfer", effective_date: "2024-06-01", from_account_id: from, to_account_id: to, security_class_id: ao!.id, quantity: 10 }, actor);
+    const op = await postOperation(d, { kind: "transfer", effective_date: "2024-06-01", from_account_id: from, to_account_id: to, security_class_id: ao!.id, quantity: 10 }, { ...actor, reason: "Transfer order of 2024-06-01 (fictional)" });
     expect(op.operation_number).toBe(5);
   });
 });
