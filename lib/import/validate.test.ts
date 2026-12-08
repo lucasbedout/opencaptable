@@ -7,7 +7,7 @@ import { guessMapping, normalizeRow, type ImportField, type ImportRow } from "./
 import { STRIKE_REQUIRED, STRIKE_ZERO, duplicateProblems, grantArgsForRow, pendingDuplicateProblems } from "./validate";
 
 const DOC = { id: "11111111-1111-4111-8111-111111111111", file_name: "captable.csv" };
-const HEADERS = ["Name", "Email", "Shares", "Type", "Grant date", "Strike", "Vesting (months)", "Cliff", "Vesting schedule"];
+const HEADERS = ["Name", "Email", "Shares", "Type", "Grant date", "Strike", "Vesting (months)", "Cliff", "Vesting schedule", "Subscription price"];
 
 function row(line: number, cells: unknown[], defaultType: "BSPCE" | "BSA" | "SO" | null = null): ImportRow {
   const m = guessMapping(HEADERS);
@@ -41,13 +41,13 @@ function termsOf(args: Record<string, unknown>, facts: CompanyFacts) {
 describe("grantArgsForRow: what the preview promises is what gets drafted", () => {
   it("a 24-month BSA is valid: yearly percentages follow the length, not the 4 x 25% default (QA #3)", () => {
     const facts = withTiers();
-    const r = row(5, ["Bob", "bob@acme.test", 1000, "BSA", "2025-03-01", 0.5, 24, 0, ""]);
+    const r = row(5, ["Bob", "bob@acme.test", 1000, "BSA", "2025-03-01", 0.5, 24, 0, "", 0.1]);
     expect(r.problems).toEqual([]);
     const { args, problems } = grantArgsForRow(r, facts, DOC);
     expect(problems).toEqual([]);
     expect(args.vesting_months).toBe(24);
     expect(args.vesting_yearly_pct).toEqual([50, 50]);
-    expect(args.subscription_price).toBe(0);
+    expect(args.subscription_price).toBe(0.1);
     expect(validateVestingTerms(termsOf(args, facts))).toBeNull();
   });
 
@@ -183,5 +183,23 @@ describe("pendingDuplicateProblems (R2-3)", () => {
     expect(m.get(3)).toMatch(/^already drafted: this file was imported before/);
     expect(m.has(4)).toBe(false);
     expect(m.has(5)).toBe(false);
+  });
+});
+
+// R2-5: the spreadsheet import follows the same BSA rule as import_grant (no silent 0).
+import { describe as describeBsa, expect as expectBsa, it as itBsa } from "vitest";
+import { bsaSubscriptionRule } from "@/lib/validation";
+describeBsa("BSA subscription price in the import (R2-5)", () => {
+  itBsa("a BSA row without a subscription price is a problem, not a silent 0", () => {
+    expectBsa(bsaSubscriptionRule("BSA", null)).toHaveProperty("error");
+  });
+  itBsa("an explicit 0 is accepted for a BSA", () => {
+    expectBsa(bsaSubscriptionRule("BSA", 0)).toEqual({ value: 0 });
+  });
+  itBsa("validate.ts applies the rule (no `?? 0` fallback left)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync("lib/import/validate.ts", "utf8");
+    expectBsa(src).toContain("bsaSubscriptionRule(row.equity_type, row.subscription_price)");
+    expectBsa(src).not.toContain("row.subscription_price ?? 0");
   });
 });

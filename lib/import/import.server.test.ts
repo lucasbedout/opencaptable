@@ -99,7 +99,7 @@ function fakeDb(companyId = "00000000-0000-4000-8000-0000000000c1"): TenantDb {
 
 const imp = () => ({ db: fakeDb(), actor: "admin:test@acme.test", via: "onboarding" });
 const csv = (lines: string[]) => new TextEncoder().encode(lines.join("\n"));
-const HEADER = "Name,Email,Shares,Type,Grant date,Strike,Vesting (months),Cliff,Vesting schedule";
+const HEADER = "Name,Email,Shares,Type,Grant date,Strike,Vesting (months),Cliff,Vesting schedule,Subscription price";
 
 beforeEach(() => {
   state.documents = [];
@@ -143,8 +143,8 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
   const FILE = [
     HEADER,
     "Alice,alice@acme.test,3000,BSPCE,2025-01-01,0.5,48,12,10/20/30/40",
-    "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,",
-    "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,",
+    "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,,0.1",
+    "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,,0.1",
     "Chloe,chloe@acme.test,200,SO,2024-01-01,,48,12,",
     "Dan,dan@acme.test,50,BSPCE,2025-01-01,0.5,12,24,",
     "Total,,4250,,,,,,",
@@ -169,11 +169,11 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
     expect(d.drafted.map((x) => x.line)).toEqual([2, 3]);
     expect(d.skipped.map((x) => x.line)).toEqual([4, 5, 6]);
     expect(state.proposed[0]).toMatchObject({ vesting_months: 48, vesting_yearly_pct: [10, 20, 30, 40] });
-    expect(state.proposed[1]).toMatchObject({ vesting_months: 24, vesting_yearly_pct: [50, 50], subscription_price: 0 });
+    expect(state.proposed[1]).toMatchObject({ vesting_months: 24, vesting_yearly_pct: [50, 50], subscription_price: 0.1 });
   });
 
   it("reviewed PDF rows go through the same checks", async () => {
-    const rows = [normalizeRow(1, (f) => ({ email: "x@acme.test", full_name: "X", shares: 10, equity_type: "BSA", grant_date: "2025-01-01", vesting_months: 24, cliff_months: 0 } as Record<string, unknown>)[f], { equityType: null })];
+    const rows = [normalizeRow(1, (f) => ({ email: "x@acme.test", full_name: "X", shares: 10, equity_type: "BSA", grant_date: "2025-01-01", vesting_months: 24, cliff_months: 0, subscription_price: 0.1 } as Record<string, unknown>)[f], { equityType: null })];
     const r = await checkRows(fakeDb(), rows, null, null);
     expect(r.rows[0].problems).toEqual([]);
     expect(r.strikeNote).toBeNull();
@@ -218,7 +218,7 @@ describe("staging: the preview stores no document (QA #17, round 2)", () => {
 });
 
 describe("the same file imported twice (R2-3)", () => {
-  const FILE = [HEADER, "Alice,alice@acme.test,3000,BSPCE,2025-01-01,0.5,48,12,", "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,"];
+  const FILE = [HEADER, "Alice,alice@acme.test,3000,BSPCE,2025-01-01,0.5,48,12,", "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,,0.1"];
 
   async function importOnce(name: string, bytes: Uint8Array) {
     const r = await sheetRows(fakeDb(), { fileName: name, bytes }, {});
@@ -259,7 +259,7 @@ describe("the same file imported twice (R2-3)", () => {
 
   it("reviewed PDF rows are checked against pending drafts too", async () => {
     await importOnce("january.csv", csv(FILE));
-    const rows = [normalizeRow(1, (f) => ({ email: "Bob@acme.test", full_name: "Bob", shares: 1000, equity_type: "BSA", grant_date: "2025-03-01", strike_price: 0.5, vesting_months: 24 } as Record<string, unknown>)[f], { equityType: null })];
+    const rows = [normalizeRow(1, (f) => ({ email: "Bob@acme.test", full_name: "Bob", shares: 1000, equity_type: "BSA", grant_date: "2025-03-01", strike_price: 0.5, vesting_months: 24, subscription_price: 0.1 } as Record<string, unknown>)[f], { equityType: null })];
     const r = await checkRows(fakeDb(), rows, null, null, null);
     expect(r.rows[0].problems[0]).toMatch(/^already drafted/);
   });

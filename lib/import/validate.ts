@@ -4,7 +4,7 @@ import type { CompanyFacts } from "@/lib/company-facts";
 import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defaults";
 import { ALREADY_DRAFTED, type ImportRow } from "./columns";
-import { checkDate, checkShareCount, normalizeName } from "@/lib/validation";
+import { bsaSubscriptionRule, checkDate, checkShareCount, normalizeName } from "@/lib/validation";
 import { COMPANY_DEFAULT_TEMPLATE, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
 import { recordedDefaultVesting } from "@/lib/vesting";
 
@@ -62,7 +62,13 @@ export function grantArgsForRow(
   if (months !== null) args.vesting_months = months;
   const yearly = yearlyPercentagesFor(months, row.yearly_percentages, facts.defaultVesting);
   if (yearly !== undefined) args.vesting_yearly_pct = yearly;
-  if (row.equity_type === "BSA" || row.subscription_price !== null) args.subscription_price = row.subscription_price ?? 0;
+  // R2-5: one rule for agents and the import (lib/validation.ts): a BSA needs its subscription price
+  // (0 only when the file says 0); never a silent 0.
+  if (row.equity_type === "BSA" || row.subscription_price !== null) {
+    const sub = bsaSubscriptionRule(row.equity_type, row.subscription_price);
+    if ("error" in sub) problems.push(sub.error);
+    else args.subscription_price = sub.value;
+  }
 
   // import_grant needs the vesting stated (nothing is defaulted silently). A row without any vesting
   // column follows the company's RECORDED default, named explicitly in the draft; without one the
