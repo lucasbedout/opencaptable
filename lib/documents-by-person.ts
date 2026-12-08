@@ -28,6 +28,8 @@ export interface AccountInput {
   user_id: string | null;
   document_id: string | null;
   archived_at: string | null;
+  /** founder | investor | employee | other, when recorded on the account. */
+  holder_group?: string | null;
 }
 export interface AllocationInput {
   id: string;
@@ -267,8 +269,14 @@ export function buildDocumentsByPerson(input: DocumentsByPersonInput): Documents
   };
 }
 
+const GROUP_TAGS: Record<string, string> = { founder: "Founder", investor: "Investor", employee: "Employee" };
+
 function tagsFor(p: Person): string[] {
   const tags: string[] = [];
+  for (const a of p.accounts) {
+    const tag = a.holder_group ? GROUP_TAGS[a.holder_group] : undefined;
+    if (tag && !tags.includes(tag)) tags.push(tag);
+  }
   if (p.member?.role === "owner") tags.push("Owner");
   else if (p.member?.role === "admin") tags.push("Admin");
   if (p.accounts.some((a) => a.kind === "legal_entity")) tags.push("Legal entity");

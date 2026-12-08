@@ -180,13 +180,14 @@ describe("buildDocumentsByPerson", () => {
     expect(person(buildDocumentsByPerson(input), "daniel@fictional.test").groups).toEqual([]);
   });
 
-  it("tags only what the data has: role, legal entity, archived account", () => {
+  it("tags only what the data has: holder group, role, legal entity, archived account", () => {
     const input = base();
     input.accounts[1].archived_at = "2025-06-01T00:00:00Z";
+    input.accounts[1].holder_group = "investor";
     const out = buildDocumentsByPerson(input);
     expect(person(out, "Alice Martin").tags).toEqual(["Owner"]);
     expect(person(out, "Chloé Dubois").tags).toEqual([]);
-    expect(person(out, "Northwind Ventures").tags).toEqual(["Legal entity", "Archived account"]);
+    expect(person(out, "Northwind Ventures").tags).toEqual(["Investor", "Legal entity", "Archived account"]);
   });
 
   it("merges the chips of a document reached several ways, once each", () => {

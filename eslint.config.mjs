@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Agent worktrees are other checkouts of this repo.
+    ".claude/**",
   ]),
   {
     // The React Compiler (react-hooks v6) rules below flag pre-existing patterns

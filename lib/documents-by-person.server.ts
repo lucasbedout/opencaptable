@@ -39,7 +39,7 @@ export async function loadDocumentsByPerson(ctx: AdminScope): Promise<DocumentsB
   const [members, accounts, allocations, documents, links, evidence, operations, lines] = await Promise.all([
     readAll<MemberInput>((x, y) => d.from("company_members").select("user_id, email, full_name, role").order("user_id").range(x, y)),
     readAll<AccountInput>((x, y) =>
-      d.from("shareholder_accounts").select("id, account_number, display_name, kind, user_id, document_id, archived_at").order("id").range(x, y)
+      d.from("shareholder_accounts").select("id, account_number, display_name, kind, user_id, document_id, archived_at, holder_group").order("id").range(x, y)
     ),
     readAll<AllocationInput>((x, y) =>
       d.from("allocations").select("id, user_id, equity_type, grant_date, grant_reference, cancelled_at").order("id").range(x, y)
