@@ -14,6 +14,7 @@ import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
 import { grantPosition } from "@/lib/allocations";
 import { poolUsage } from "@/lib/company-facts-pool";
+import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -80,8 +81,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "equityType must be BSPCE, BSA, or SO" }, { status: 400 });
   if (status !== undefined && status !== "signed" && status !== "promised")
     return NextResponse.json({ error: "status must be signed or promised" }, { status: 400 });
-  const sharesNum = parseInt(String(shares), 10);
-  if (!Number.isInteger(sharesNum) || sharesNum <= 0) return NextResponse.json({ error: "shares must be a positive integer" }, { status: 400 });
+  // 1 to 2,147,483,647 (int4), no partial parse: a clear 400, never a database failure.
+  const parsedShares = parseShareCount(shares);
+  if ("error" in parsedShares) return NextResponse.json({ error: parsedShares.error }, { status: 400 });
+  const sharesNum = parsedShares.value;
+  const dateError = checkDate(grantDate, "grantDate");
+  if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
 
   const db = auth.ctx.db;
   // The holder must be a member of THIS company (the composite foreign key enforces it too).
@@ -102,7 +107,7 @@ export async function POST(request: Request) {
       strike_price: strike.strike,
       vesting_start_date: grantDate,
       status: (status as "signed" | "promised" | undefined) ?? "signed",
-      grant_reference: typeof grantReference === "string" ? grantReference : null,
+      grant_reference: typeof grantReference === "string" ? normalizeName(grantReference) || null : null,
       updated_by: auth.actor,
       changed_via: "admin-ui",
       change_reason: "Added from admin UI",

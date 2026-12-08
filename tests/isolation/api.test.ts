@@ -264,10 +264,10 @@ describe("Agent tokens are scoped to their company", () => {
     ["record_exercise", () => ({ grant_id: GRANTS.globexHelene, exercised_shares: 1, exercise_date: "2025-12-01", source_document: "iso test", reason: "iso test" })],
     ["set_pending_exercise", () => ({ grant_id: GRANTS.globexHelene, pending_shares: 1, source_document: "iso test", reason: "iso test" })],
     ["set_termination", () => ({ email: PEOPLE.igor.email, termination_date: "2025-12-01", source_document: "iso test", reason: "iso test" })],
-    ["create_grant", () => ({ email: PEOPLE.igor.email, shares: 1, equity_type: "SO", grant_date: "2025-01-01", strike_price: 7, source_document: "iso test", reason: "iso test" })],
+    ["create_grant", () => ({ email: PEOPLE.igor.email, shares: 1, equity_type: "SO", grant_date: "2025-01-01", vesting_template: "standard_4y_1y", strike_price: 7, source_document: "iso test", reason: "iso test" })],
     ["link_document", () => ({ document_id: ids.globexDoc, grant_id: GRANTS.acmeBruno, reason: "iso test" })],
     ["link_document", () => ({ document_id: ids.acmeDoc, grant_id: GRANTS.globexHelene, reason: "iso test" })],
-    ["create_grant", () => ({ email: PEOPLE.bruno.email, shares: 3, equity_type: "BSPCE", grant_date: "2025-01-01", strike_price: 10, document_id: ids.globexDoc, reason: "iso test", allow_duplicate: true })],
+    ["create_grant", () => ({ email: PEOPLE.bruno.email, shares: 3, equity_type: "BSPCE", grant_date: "2025-01-01", vesting_template: "standard_4y_1y", strike_price: 10, document_id: ids.globexDoc, reason: "iso test", allow_duplicate: true })],
   ];
   for (const [tool, args] of CROSS) {
     for (const [label, token] of [["approval", () => tokens.acme], ["live", () => tokens.acmeLive]] as const) {
@@ -286,6 +286,12 @@ describe("Agent tokens are scoped to their company", () => {
     expect(r.json).toEqual([]);
   });
 
+  it("search_documents with include_archived still only sees the token's company", async () => {
+    const r = await mcp(tokens.acme, "search_documents", { include_archived: true, include_superseded: true, limit: 200 });
+    expect(r.isError).toBe(false);
+    expect((r.json as { id: string }[]).map((d) => d.id)).not.toContain(ids.globexDoc);
+  });
+
   it("a company id in tool arguments is refused", async () => {
     for (const token of [tokens.acme, tokens.acmeLive]) {
       const r = await mcp(token, "get_cap_table", { company_id: GLOBEX });
@@ -299,7 +305,7 @@ describe("Agent tokens are scoped to their company", () => {
     const r = await mcp(
       tokens.acme,
       "import_grant",
-      { email, full_name: "Iso Person", shares: 10, equity_type: "BSPCE", grant_date: "2025-02-01", strike_price: 10, source_document: "iso test", reason: "iso test" },
+      { email, full_name: "Iso Person", shares: 10, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y", strike_price: 10, source_document: "iso test", reason: "iso test" },
       { "x-company-id": GLOBEX, "x-company": GLOBEX }
     );
     expect(r.isError).toBe(false);
@@ -309,7 +315,7 @@ describe("Agent tokens are scoped to their company", () => {
   });
 
   it("import_grant is always drafted, even for a live token", async () => {
-    const r = await mcp(tokens.acmeLive, "import_grant", { email: `iso-${randomUUID().slice(0, 8)}@acme.test`, full_name: "Iso Live", shares: 11, equity_type: "BSPCE", grant_date: "2025-02-01", strike_price: 10, source_document: "iso test", reason: "iso test" });
+    const r = await mcp(tokens.acmeLive, "import_grant", { email: `iso-${randomUUID().slice(0, 8)}@acme.test`, full_name: "Iso Live", shares: 11, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y", strike_price: 10, source_document: "iso test", reason: "iso test" });
     expect(r.json.status).toBe("pending_approval");
   });
 

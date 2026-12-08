@@ -44,16 +44,17 @@ const bsa = {
   strike_price: 0.5,
   subscription_price: 0,
   vesting_months: 24,
+  cliff_months: 12,
   document_id: DOC_ID,
   reason: "Imported from captable.csv, line 9",
 };
 
 describe("a 24-month grant with no yearly table (QA #3)", () => {
-  it("import_grant drafts it with an equal yearly split instead of failing on the 4 x 25% default", async () => {
+  it("import_grant drafts it (linear, the default 4 x 25% is not recorded) instead of failing on the 4 x 25% default", async () => {
     const p = await previewTool("import_grant", bsa, { agent });
     const grant = (p.after as { grant: { vesting_months: number; vesting_yearly_pct: number[] } }).grant;
     expect(grant.vesting_months).toBe(24);
-    expect(grant.vesting_yearly_pct).toEqual([50, 50]);
+    expect(grant.vesting_yearly_pct).toEqual([]);
   });
 
   it("an explicit back-loaded table is stored as given", async () => {
@@ -61,8 +62,8 @@ describe("a 24-month grant with no yearly table (QA #3)", () => {
     expect((p.after as { grant: { vesting_yearly_pct: number[] } }).grant.vesting_yearly_pct).toEqual([10, 20, 30, 40]);
   });
 
-  it("a 48-month grant keeps the company default (nothing stored per grant)", async () => {
+  it("a 48-month grant without a recorded company default is stored linear, explicitly (nothing borrowed from the code fallback)", async () => {
     const p = await previewTool("import_grant", { ...bsa, vesting_months: 48 }, { agent });
-    expect((p.after as { grant: { vesting_yearly_pct: number[] | null } }).grant.vesting_yearly_pct).toBeNull();
+    expect((p.after as { grant: { vesting_yearly_pct: number[] | null } }).grant.vesting_yearly_pct).toEqual([]);
   });
 });

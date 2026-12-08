@@ -157,7 +157,7 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
     expect(byLine[3]).toBe(""); // 24-month BSA
     expect(byLine[4]).toMatch(/duplicate of line 3/);
     expect(byLine[5]).toMatch(/already has an active grant of 200 SO/);
-    expect(byLine[6]).toMatch(/cliffMonths cannot exceed totalMonths/);
+    expect(byLine[6]).toMatch(/cliff_months \(24\) cannot exceed vesting_months \(12\)/);
     expect(r.totals.valid).toBe(2);
     expect(r.totals.declaredTotal).toBe(4250);
     expect(r.totals.matches).toBe(false);
@@ -170,7 +170,7 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
   });
 
   it("reviewed PDF rows go through the same checks", async () => {
-    const rows = [normalizeRow(1, (f) => ({ email: "x@acme.test", full_name: "X", shares: 10, equity_type: "BSA", grant_date: "2025-01-01", vesting_months: 24 } as Record<string, unknown>)[f], { equityType: null })];
+    const rows = [normalizeRow(1, (f) => ({ email: "x@acme.test", full_name: "X", shares: 10, equity_type: "BSA", grant_date: "2025-01-01", vesting_months: 24, cliff_months: 0 } as Record<string, unknown>)[f], { equityType: null })];
     const r = await checkRows(fakeDb(), rows, null, null);
     expect(r.rows[0].problems).toEqual([]);
     expect(r.strikeNote).toBeNull();

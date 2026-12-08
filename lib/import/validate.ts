@@ -1,9 +1,11 @@
 // Cap-table import: the checks a row must pass before it is drafted. Pure functions (no I/O), shared by
 // the preview and the draft step so the preview never promises a draft that will fail.
-import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
-import { getStrikePrice, parseDateOnly, resolveTerms } from "@/lib/calculations";
+import type { CompanyFacts } from "@/lib/company-facts";
+import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defaults";
 import type { ImportRow } from "./columns";
+import { checkDate, checkShareCount, normalizeName } from "@/lib/validation";
+import { COMPANY_DEFAULT_TEMPLATE, recordedDefaultVesting, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
 
 export const STRIKE_REQUIRED = "Strike price required: the file has none and no strike tiers are set for this company";
 export const STRIKE_ZERO = "Strike price required: the strike must be greater than 0";
@@ -26,9 +28,20 @@ export function grantArgsForRow(
   }
   // import_grant refuses a strike of 0 (every equity type has an exercise price).
   if (strike !== null && strike <= 0) problems.push(STRIKE_ZERO);
+  // Same bounds as import_grant (lib/validation.ts): never a draft that fails at apply time.
+  if (row.shares !== null) {
+    const e = checkShareCount(row.shares, "shares");
+    if (e) problems.push(e);
+  }
+  for (const [field, v] of [["grant_date", row.grant_date], ["vesting_start_date", row.vesting_start_date]] as const) {
+    if (v) {
+      const e = checkDate(v, field);
+      if (e) problems.push(e);
+    }
+  }
   const args: Record<string, unknown> = {
     email: row.email,
-    full_name: row.full_name,
+    full_name: row.full_name === null ? null : normalizeName(row.full_name),
     shares: row.shares,
     equity_type: row.equity_type,
     grant_date: row.grant_date,
@@ -38,7 +51,7 @@ export function grantArgsForRow(
     reason: `Imported from ${doc.file_name}, line ${row.line}`,
   };
   if (row.vesting_start_date) args.vesting_start_date = row.vesting_start_date;
-  if (row.grant_reference) args.grant_reference = row.grant_reference;
+  if (row.grant_reference) args.grant_reference = normalizeName(row.grant_reference) || null;
   if (row.cliff_months !== null) args.cliff_months = row.cliff_months;
   let months = row.vesting_months !== null && row.vesting_months > 0 ? row.vesting_months : null;
   // A yearly table with no length in the file: one year per entry.
@@ -48,16 +61,24 @@ export function grantArgsForRow(
   if (yearly !== undefined) args.vesting_yearly_pct = yearly;
   if (row.equity_type === "BSA" || row.subscription_price !== null) args.subscription_price = row.subscription_price ?? 0;
 
-  const terms = resolveTerms(
-    {
-      ...(row.cliff_months !== null ? { cliffMonths: row.cliff_months } : {}),
-      ...(months !== null ? { totalMonths: months } : {}),
-      ...(yearly !== undefined ? { yearlyPercentages: yearly } : {}),
-    },
-    facts.defaultVesting
-  );
-  const termsError = validateVestingTerms(terms);
-  if (termsError) problems.push(`vesting terms: ${termsError}`);
+  // import_grant needs the vesting stated (nothing is defaulted silently). A row without any vesting
+  // column follows the company's RECORDED default, named explicitly in the draft; without one the
+  // row cannot be drafted.
+  const ownTerms = row.cliff_months !== null || months !== null || yearly !== undefined;
+  if (!ownTerms) {
+    if (recordedDefaultVesting(facts)) args.vesting_template = COMPANY_DEFAULT_TEMPLATE;
+    else problems.push("Vesting not recorded: add cliff and vesting length columns, or record the company's default vesting first");
+  } else {
+    const v = resolveNewGrantVesting(
+      {
+        cliffMonths: row.cliff_months ?? undefined,
+        totalMonths: months ?? undefined,
+        yearlyPercentages: yearly,
+      },
+      facts
+    );
+    if ("error" in v) problems.push(v.error);
+  }
   return { args, problems };
 }
 

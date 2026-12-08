@@ -63,7 +63,7 @@ describe("grantArgsForRow: what the preview promises is what gets drafted", () =
 
   it("a cliff longer than the vesting is reported in the preview, not lost at draft time", () => {
     const { problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, 12, 24, ""]), withTiers(), DOC);
-    expect(problems.join()).toMatch(/cliffMonths cannot exceed totalMonths/);
+    expect(problems.join()).toMatch(/cliff_months \(24\) cannot exceed vesting_months \(12\)/);
   });
 
   it("a schedule that does not match the vesting length is a problem", () => {
@@ -72,7 +72,7 @@ describe("grantArgsForRow: what the preview promises is what gets drafted", () =
   });
 
   it("a schedule alone sets the vesting length (one year per entry)", () => {
-    const { args, problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, "", "", "20/30/50"]), withTiers(), DOC);
+    const { args, problems } = grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", 1, "", 12, "20/30/50"]), withTiers(), DOC);
     expect(problems).toEqual([]);
     expect(args.vesting_months).toBe(36);
     expect(args.vesting_yearly_pct).toEqual([20, 30, 50]);
@@ -128,7 +128,7 @@ describe("strike price (QA #19, #33)", () => {
   });
 
   it("a strike from the file is kept as is, with or without tiers", () => {
-    expect(grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", "0,75", "", "", ""]), defaultCompanyFacts(), DOC)).toMatchObject({
+    expect(grantArgsForRow(row(2, ["A", "a@acme.test", 10, "BSPCE", "2025-03-01", "0,75", 48, 12, ""]), defaultCompanyFacts(), DOC)).toMatchObject({
       problems: [],
       args: { strike_price: 0.75 },
     });

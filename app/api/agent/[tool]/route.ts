@@ -18,10 +18,17 @@ const STATUS: Record<ToolError["code"], number> = {
   internal: 500,
 };
 
-/** Authenticate and count the request. Returns the agent, or the 401 / 429 response. */
+/** Authenticate and count the request. Returns the agent, or the 401 / 429 / 503 response. */
 async function gate(request: Request) {
   const agent = await authenticateAgent(request, "api");
   const limit = await checkAgentRateLimit(request, "api", agent);
+  if (!limit.ok && limit.unavailable)
+    return {
+      response: NextResponse.json(
+        { error: "unavailable", message: rateLimitMessage(limit), retry_after_seconds: limit.retryAfter },
+        { status: 503, headers: { "Retry-After": String(limit.retryAfter) } }
+      ),
+    };
   if (!limit.ok)
     return {
       response: NextResponse.json(
