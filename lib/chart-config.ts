@@ -8,6 +8,7 @@ export const chartColors = {
     primary: "#009a5c", // chart-1 (chart-positive)
     secondary: "#007149", // chart-seq-4, deeper green for the end of line gradients
     muted: "#c0cbc7", // neutral-30
+    strong: "#516862", // neutral-70 (text-secondary), a neutral series drawn as a line
     grid: "#f3f7f6", // line-subtle (chart-grid)
     text: "#6f8580", // neutral-60 (chart-label)
     background: "#ffffff", // neutral-0
@@ -18,6 +19,7 @@ export const chartColors = {
     primary: "#27a86d", // chart-1 dark
     secondary: "#4cbd88", // chart-seq-4 dark
     muted: "#525554", // neutral-30 dark
+    strong: "#adb2b0", // neutral-70 dark
     grid: "#1e2120", // line-subtle dark
     text: "#9ba09e", // neutral-60 dark
     background: "#0d0f0e", // neutral-0 dark
