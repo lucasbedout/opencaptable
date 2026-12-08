@@ -64,13 +64,15 @@ A register, separate from the grant tables and added in steps:
      issued shares + outstanding rights at their class ratio + pool rights still available at
      their ratio. Rights whose share count is only fixed at conversion (BSA AIR) are listed apart
      as "undetermined" rather than guessed.
-3. **Import** (`20261208100200_register_import.sql`, docs/register-import.md): a register export
-   is staged (encrypted copy, one row per spreadsheet row with file/sheet/row), reviewed against a
-   plan computed by `buildPlan()` (the same function for the review screen and for publishing),
-   and published by `register_import_publish()` in one transaction through `register_post`, or
-   not at all. Source ids make a second import of the same history a no-op; the same file is
-   refused while its batch is live; staging expires separately from the kept original. The
-   recognized headers are assumptions until checked against a real export.
+3. **Import** (`20261208100200_register_import.sql`, docs/register-import.md): an agent sends
+   the register as JSON records (`check_register_import`, then `import_register`). The app knows
+   no product's export format: reading Equify, Carta, a spreadsheet or minutes is the agent's job,
+   so a new source needs no code. The payload is staged (encrypted copy, one row per record with
+   its place in the payload), checked against a plan computed by `buildPlan()` (the same function
+   for the dry run and for publishing), and published by `register_import_publish()` in one
+   transaction through `register_post`, or not at all. Source ids make a second import of the same
+   history a no-op; the same payload is refused while its batch is live; staging expires
+   separately from the kept original.
 4. **Reports and evidence** (`20261208100300_register_evidence.sql`, `lib/register/reports.ts`):
    - Three reports, each in Excel and PDF, built from the same `capTable()` figures as the
      screens: the dated cap table, an account statement, and the chronological *registre des

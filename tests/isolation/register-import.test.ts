@@ -1,16 +1,19 @@
-// Register import on the local database, with SYNTHETIC workbooks only (lib/register/import/
-// synthetic-workbook.ts): stage, review, publish whole or not at all, retries, duplicates, a failure
-// midway, expiry, and who can see staged data.
+// Register import on the local database, with SYNTHETIC payloads only (lib/register/import/
+// synthetic-payload.ts): stage, review, publish whole or not at all, retries, duplicates, a failure
+// midway, expiry, who can see staged data, and the agent tools (check_register_import /
+// import_register) through the running app.
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { capTable, holdingOf, holdings } from "@/lib/register/ledger";
 import { loadLedger } from "@/lib/register/ledger.server";
-import { syntheticWorkbook } from "@/lib/register/import/synthetic-workbook";
-import { ACME, GLOBEX, PEOPLE, anonClient, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
+import { RegisterPayload } from "@/lib/register/import/payload";
+import { syntheticPayload } from "@/lib/register/import/synthetic-payload";
+import { ACME, GLOBEX, PEOPLE, anonClient, appFetch, serviceClient, signIn } from "./helpers";
 import { actor, db, newCompany } from "./register-helpers";
 
 const imp = () => import("@/lib/register/import/import.server");
-const file = async (o: Parameters<typeof syntheticWorkbook>[0] = {}, name = "export-fictif.xlsx") => ({ name, bytes: await syntheticWorkbook(o) });
+const payload = (o: Parameters<typeof syntheticPayload>[0] = {}) => RegisterPayload.parse(syntheticPayload(o));
 
 async function count(company: string, table: string) {
   const { count: n } = await serviceClient().from(table).select("id", { count: "exact", head: true }).eq("company_id", company);
@@ -20,24 +23,21 @@ async function count(company: string, table: string) {
 describe("acceptance through the importer", () => {
   let company: string;
   let batch: string;
-  // The exact bytes staged first (exceljs stamps the time into a workbook, so a rebuilt one differs).
-  let first: { name: string; bytes: Uint8Array };
   beforeAll(async () => {
     company = await newCompany("Import Acceptance SAS");
-    first = await file();
   });
 
-  it("stages a synthetic export with every row's file, sheet and row", async () => {
-    const { stageBatch, reviewBatch } = await imp();
+  it("stages a synthetic payload with every record's place in it", async () => {
+    const { stagePayload, reviewBatch } = await imp();
     const d = await db(company);
-    batch = (await stageBatch(d, { files: [first] }, actor)).batch_id;
+    batch = (await stagePayload(d, payload(), actor)).batch_id;
     const r = await reviewBatch(d, batch);
     expect(r.plan!.problems).toEqual([]);
     expect(r.plan!.operations.map((o) => o.op.source_document)).toEqual([
-      "equify no. 1 · export-fictif.xlsx › Mouvements › row 2 · document: PV AGE 01/02/2024 (fictif)",
-      "equify no. 2 · export-fictif.xlsx › Mouvements › row 3 · document: Contrat BSA AIR (fictif)",
-      "equify no. 3 · export-fictif.xlsx › Mouvements › row 4 · document: PV AGE 01/04/2024 (fictif)",
-      "equify no. 4 · export-fictif.xlsx › Mouvements › row 5 · document: PV conversion (fictif)",
+      "demo no. 1 · register-import.json › movements[0] · document: PV AGE 01/02/2024 (fictif)",
+      "demo no. 2 · register-import.json › movements[1] · document: Contrat BSA AIR (fictif)",
+      "demo no. 3 · register-import.json › movements[2] · document: PV AGE 01/04/2024 (fictif)",
+      "demo no. 4 · register-import.json › movements[3] · document: PV conversion (fictif)",
     ]);
     // Nothing is in the register until it is published.
     expect(await count(company, "shareholder_accounts")).toBe(0);
@@ -53,8 +53,8 @@ describe("acceptance through the importer", () => {
     const { data: ops } = await serviceClient().from("register_operations").select("id, operation_number, source_id").eq("company_id", company).order("operation_number");
     const { data: accts } = await serviceClient().from("shareholder_accounts").select("id, source_id, display_name").eq("company_id", company);
     const { data: cls } = await serviceClient().from("security_classes").select("id, code").eq("company_id", company);
-    const A = accts!.find((x) => x.source_id === "equify:holder:H-001")!.id;
-    const B = accts!.find((x) => x.source_id === "equify:holder:H-002")!.id;
+    const A = accts!.find((x) => x.source_id === "demo:holder:H-001")!.id;
+    const B = accts!.find((x) => x.source_id === "demo:holder:H-002")!.id;
     const c = Object.fromEntries(cls!.map((x) => [x.code, x.id]));
     const at = (cut: Parameters<typeof holdings>[1]) => {
       const h = holdings(data, cut);
@@ -77,16 +77,17 @@ describe("acceptance through the importer", () => {
     expect(doc).toEqual({ sha256: f!.sha256, folder: "import_source" });
   });
 
-  it("refuses the same file again", async () => {
-    const { stageBatch } = await imp();
-    await expect(stageBatch(await db(company), { files: [{ ...first, name: "renamed.xlsx" }] }, actor)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already in import batch/) });
+  it("refuses the same payload again, whatever the decisions sent with it", async () => {
+    const { stagePayload } = await imp();
+    const again = payload({ decisions: { "row:0:movements:9": { action: "exclude" } } });
+    await expect(stagePayload(await db(company), again, actor)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already in import batch/) });
   });
 
   it("another export of the same history adds nothing: same balances, numbers and hashes", async () => {
-    const { stageBatch, reviewBatch, publishBatch } = await imp();
+    const { stagePayload, reviewBatch, publishBatch } = await imp();
     const d = await db(company);
     const before = capTable(await loadLedger(d), { asOf: "2024-12-31" });
-    const again = (await stageBatch(d, { files: [await file({ note: "second export (fictional)" }, "export-fictif-2.xlsx")] }, actor)).batch_id;
+    const again = (await stagePayload(d, payload({ label: "second export (fictional)" }), actor)).batch_id;
     const r = await reviewBatch(d, again);
     expect(r.plan!.already).toEqual({ accounts: 2, classes: 4, pools: 0, authorizations: 1, operations: 4 });
     expect(r.plan!.operations).toEqual([]);
@@ -101,24 +102,24 @@ describe("acceptance through the importer", () => {
 describe("publishing is all or nothing", () => {
   it("a failure midway writes nothing and leaves no gap in the numbers", async () => {
     const company = await newCompany("Import Midway SAS");
-    const { stageBatch, reviewBatch, publishPayload, publishBatch } = await imp();
+    const { stagePayload, reviewBatch, publishPayload, publishBatch } = await imp();
     const d = await db(company);
-    const batch = (await stageBatch(d, { files: [await file()] }, actor)).batch_id;
+    const batch = (await stagePayload(d, payload(), actor)).batch_id;
     const r = await reviewBatch(d, batch);
-    const payload = publishPayload(r.batch, r.plan!, ["export-fictif.xlsx"]);
+    const plan = publishPayload(r.batch, r.plan!, ["register-import.json"]);
     // A fifth movement the database refuses (more shares than the holder has), after four good ones.
-    const ao = payload.classes.find((c) => c.data.code === "AO")!.ref;
-    payload.operations.push({
-      source_id: "equify:op:BAD",
-      where: "export-fictif.xlsx › Mouvements › row 99",
-      op: { kind: "transfer", effective_date: "2024-06-01", source_id: "equify:op:BAD" },
+    const ao = plan.classes.find((c) => c.data.code === "AO")!.ref;
+    plan.operations.push({
+      source_id: "demo:op:BAD",
+      where: "register-import.json › movements[98]",
+      op: { kind: "transfer", effective_date: "2024-06-01", source_id: "demo:op:BAD" },
       lines: [
-        { account_id: "@a:equify:holder:H-002", security_class_id: ao, quantity: -1000 },
-        { account_id: "@a:equify:holder:H-001", security_class_id: ao, quantity: 1000 },
+        { account_id: "@a:demo:holder:H-002", security_class_id: ao, quantity: -1000 },
+        { account_id: "@a:demo:holder:H-001", security_class_id: ao, quantity: 1000 },
       ],
     });
-    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_plan: payload, p_actor: actor.actor, p_via: "test" });
-    expect(error?.message).toMatch(/movement equify:op:BAD \(export-fictif\.xlsx › Mouvements › row 99\): negative balance/);
+    const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_plan: plan, p_actor: actor.actor, p_via: "test" });
+    expect(error?.message).toMatch(/movement demo:op:BAD \(register-import\.json › movements\[98\]\): negative balance/);
     for (const t of ["shareholder_accounts", "security_classes", "share_pools", "pool_authorizations", "register_operations", "register_lines"]) expect(await count(company, t)).toBe(0);
     const { data: b } = await serviceClient().from("register_import_batches").select("status").eq("id", batch).single();
     expect(b!.status).toBe("staged");
@@ -129,11 +130,11 @@ describe("publishing is all or nothing", () => {
 
   it("a plan built before the last decision is refused", async () => {
     const company = await newCompany("Import Stale SAS");
-    const { stageBatch, reviewBatch, publishPayload, decide } = await imp();
+    const { stagePayload, reviewBatch, publishPayload, decide } = await imp();
     const d = await db(company);
-    const batch = (await stageBatch(d, { files: [await file()] }, actor)).batch_id;
+    const batch = (await stagePayload(d, payload(), actor)).batch_id;
     const r = await reviewBatch(d, batch);
-    await decide(d, batch, "row:0:Mouvements:999", { action: "exclude" }, actor);
+    await decide(d, batch, "row:0:movements:999", { action: "exclude" }, actor);
     const { error } = await d.rpc("register_import_publish", { p_batch: batch, p_plan: publishPayload(r.batch, r.plan!, ["x"]), p_actor: actor.actor, p_via: "test" });
     expect(error?.message).toMatch(/changed since this review/);
     expect(await count(company, "register_operations")).toBe(0);
@@ -141,9 +142,9 @@ describe("publishing is all or nothing", () => {
 
   it("concurrent publishes of one batch post once; the second gets the first's result", async () => {
     const company = await newCompany("Import Concurrent SAS");
-    const { stageBatch, publishBatch } = await imp();
+    const { stagePayload, publishBatch } = await imp();
     const d = await db(company);
-    const batch = (await stageBatch(d, { files: [await file()] }, actor)).batch_id;
+    const batch = (await stagePayload(d, payload(), actor)).batch_id;
     const results = await Promise.all([publishBatch(d, batch, actor), publishBatch(await db(company), batch, actor), publishBatch(await db(company), batch, actor)]);
     expect(results.filter((x) => !x.duplicate)).toHaveLength(1);
     expect(results.every((x) => x.first_operation === 1 && x.last_operation === 4)).toBe(true);
@@ -156,9 +157,9 @@ describe("publishing is all or nothing", () => {
 
   it("open problems block publishing until decided", async () => {
     const company = await newCompany("Import Review SAS");
-    const { stageBatch, publishBatch, decide } = await imp();
+    const { stagePayload, publishBatch, decide } = await imp();
     const d = await db(company);
-    const batch = (await stageBatch(d, { files: [await file({ unknownInstrument: true })] }, actor)).batch_id;
+    const batch = (await stagePayload(d, payload({ unknownInstrument: true }), actor)).batch_id;
     await expect(publishBatch(d, batch, actor)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/1 problem still needs? a decision/) });
     expect(await count(company, "register_operations")).toBe(0);
     await decide(d, batch, "instrument:OC-24", { action: "kind", kind: "bsa" }, actor);
@@ -172,18 +173,19 @@ describe("staging data: encrypted, expiring, admins only", () => {
   let batch: string;
   beforeAll(async () => {
     company = await newCompany("Import Staging SAS");
-    const { stageBatch } = await imp();
-    batch = (await stageBatch(await db(company), { files: [await file()] }, actor)).batch_id;
+    const { stagePayload } = await imp();
+    batch = (await stagePayload(await db(company), payload(), actor)).batch_id;
   });
 
   it("the staging copy is encrypted with a key of this company", async () => {
     const { data: f } = await serviceClient().from("register_import_files").select("staging_path, file_index").eq("batch_id", batch).single();
     const { data: blob } = await serviceClient().storage.from("register-import-staging").download(f!.staging_path!);
     const bytes = new Uint8Array(await blob!.arrayBuffer());
-    expect(Buffer.from(bytes.subarray(0, 4)).toString()).toBe("OCT1"); // not a readable xlsx (PK..)
+    expect(Buffer.from(bytes.subarray(0, 4)).toString()).toBe("OCT1"); // not readable JSON
+    expect(Buffer.from(bytes).toString()).not.toContain("Fictive");
     const { decryptBytes } = await import("@/lib/secrets.server");
     const aad = `register-import:${batch}:${f!.file_index}`;
-    expect(Buffer.from(decryptBytes(bytes, company, "register-import-staging", aad).subarray(0, 2)).toString()).toBe("PK");
+    expect(JSON.parse(Buffer.from(decryptBytes(bytes, company, "register-import-staging", aad)).toString()).source).toBe("demo");
     expect(() => decryptBytes(bytes, GLOBEX, "register-import-staging", aad)).toThrow();
   });
 
@@ -212,32 +214,14 @@ describe("staging data: encrypted, expiring, admins only", () => {
 
 describe("who sees an import", () => {
   const c = {} as Record<"bruno" | "acmeAdmin" | "acmeAdminNoMfa" | "globexAdmin" | "anon", SupabaseClient>;
-  const cookies = {} as Record<"bruno" | "acmeAdmin" | "globexAdmin", string>;
   let batch: string;
   beforeAll(async () => {
     const s = await Promise.all([signIn(PEOPLE.bruno.email), signIn(PEOPLE.alice.email, { mfa: true }), signIn(PEOPLE.alice.email), signIn(PEOPLE.gaston.email, { mfa: true })]);
     [c.bruno, c.acmeAdmin, c.acmeAdminNoMfa, c.globexAdmin] = s.map((x) => x.client);
     c.anon = anonClient();
-    cookies.bruno = await sessionCookie(s[0], ACME);
-    cookies.acmeAdmin = await sessionCookie(s[1], ACME);
-    cookies.globexAdmin = await sessionCookie(s[3], GLOBEX);
-    // Staged through the app, as an Acme admin would (the app's own encryption key).
-    const form = new FormData();
-    form.set("action", "stage");
-    form.append("files", new Blob([new Uint8Array(await syntheticWorkbook({ note: `api ${Date.now()}` }))]), "export-fictif-api.xlsx");
-    const r = await appFetch("/api/admin/register/import", { method: "POST", cookie: cookies.acmeAdmin, body: form });
-    expect(r.status).toBe(200);
-    batch = (await r.json()).batch_id;
-  });
-
-  it("an Acme admin reviews it through the API; Globex's admin and a holder cannot", async () => {
-    const own = await appFetch(`/api/admin/register/import?batch=${batch}`, { cookie: cookies.acmeAdmin });
-    expect(own.status).toBe(200);
-    expect((await own.json()).review.plan.operations.length).toBeGreaterThan(0);
-    expect((await appFetch(`/api/admin/register/import?batch=${batch}`, { cookie: cookies.globexAdmin })).status).toBe(404);
-    expect((await appFetch(`/api/admin/register/import?batch=${batch}`, { cookie: cookies.bruno })).status).toBe(403);
-    const pub = await appFetch("/api/admin/register/import", { method: "POST", cookie: cookies.globexAdmin, body: JSON.stringify({ action: "publish", batch }) });
-    expect(pub.status).toBe(404);
+    // Staged in Acme (never published: Acme's register stays as seeded).
+    const { stagePayload } = await imp();
+    batch = (await stagePayload(await db(ACME), payload({ label: `rls ${randomUUID()}` }), actor)).batch_id;
   });
 
   it("RLS: only the company's admins (with the TOTP step) read staged data; no session writes", async () => {
@@ -264,10 +248,119 @@ describe("who sees an import", () => {
     }
   });
 
-  it("abandoning releases the file for a new upload", async () => {
-    const r = await appFetch("/api/admin/register/import", { method: "POST", cookie: cookies.acmeAdmin, body: JSON.stringify({ action: "abandon", batch }) });
-    expect(r.status).toBe(200);
+  it("another company's scoped client cannot see or abandon the batch; abandoning releases the payload", async () => {
+    const { abandonBatch, reviewBatch } = await imp();
+    await expect(reviewBatch(await db(GLOBEX), batch)).rejects.toMatchObject({ status: 404 });
+    await expect(abandonBatch(await db(GLOBEX), batch, actor)).rejects.toMatchObject({ status: 404 });
+    await abandonBatch(await db(ACME), batch, actor);
     const { data } = await serviceClient().from("register_import_files").select("released_at").eq("batch_id", batch).single();
     expect(data!.released_at).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The agent tools, through the running app (OCT_TEST_APP_URL): MCP and the REST mirror.
+// ---------------------------------------------------------------------------------------------
+async function makeToken(company: string, mode: "approval" | "live") {
+  const token = "eqa_" + randomBytes(32).toString("base64url");
+  const { error } = await serviceClient()
+    .from("agent_tokens")
+    .insert({ company_id: company, name: `reg-${randomUUID().slice(0, 8)}`, token_hash: createHash("sha256").update(token).digest("hex"), scopes: ["read", "write"], mode });
+  if (error) throw error;
+  return token;
+}
+
+let rpcId = 1;
+async function mcp(token: string, name: string, args: Record<string, unknown> = {}) {
+  const r = await appFetch("/api/mcp", { bearer: token, method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
+  const body = await r.json();
+  const text: string = body.result?.content?.[0]?.text ?? JSON.stringify(body);
+  return { status: r.status, isError: body.result?.isError === true, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
+}
+
+describe("agent tools: check_register_import and import_register", () => {
+  let company: string;
+  let other: string;
+  const t = { approval: "", live: "", other: "" };
+  // A payload unique to this run (its hash would otherwise collide with an earlier run's batch).
+  const p = () => syntheticPayload({ label: `agent ${runTag}` });
+  const runTag = randomUUID().slice(0, 8);
+  beforeAll(async () => {
+    [company, other] = [await newCompany("Agent Import SAS"), await newCompany("Agent Other SAS")];
+    [t.approval, t.live, t.other] = [await makeToken(company, "approval"), await makeToken(company, "live"), await makeToken(other, "live")];
+  });
+
+  it("lists the four register tools", async () => {
+    const r = await appFetch("/api/mcp", { bearer: t.approval, method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    const names = ((await r.json()).result.tools as { name: string }[]).map((x) => x.name);
+    expect(names).toEqual(expect.arrayContaining(["get_register", "list_register_operations", "check_register_import", "import_register"]));
+  });
+
+  it("check: a dry run that writes nothing, with problems by key and the register after", async () => {
+    const ok = await mcp(t.approval, "check_register_import", p());
+    expect(ok.isError).toBe(false);
+    expect(ok.json).toMatchObject({ ready: true, blocking: 0, to_create: { accounts: 2, classes: 4, pools: 1, operations: 4 }, register_after: { issued_shares: 230, fully_diluted: 250 } });
+    expect(ok.json.differences).toEqual([]);
+    const bad = await mcp(t.approval, "check_register_import", syntheticPayload({ unknownInstrument: true }));
+    expect(bad.json.ready).toBe(false);
+    expect(bad.json.problems).toEqual([expect.objectContaining({ key: "instrument:OC-24", blocking: true, records: ["classes[4]"] })]);
+    const decided = await mcp(t.approval, "check_register_import", syntheticPayload({ unknownInstrument: true, decisions: { "instrument:OC-24": { action: "kind", kind: "bsa" } } }));
+    expect(decided.json.ready).toBe(true);
+    for (const table of ["register_import_batches", "shareholder_accounts", "register_operations"]) expect(await count(company, table)).toBe(0);
+  });
+
+  it("refuses a malformed payload with the field at fault, and an import with open problems", async () => {
+    const r = await mcp(t.live, "check_register_import", { source: "demo", accounts: [{ display_name: "X", shoe_size: 42 }] });
+    expect(r.isError).toBe(true);
+    expect(r.json.message).toMatch(/^accounts\[0\]: unknown field "shoe_size"/);
+    const open = await mcp(t.live, "import_register", { ...syntheticPayload({ unknownInstrument: true }), reason: "iso test" });
+    expect(open.isError).toBe(true);
+    expect(open.text).toMatch(/instrument:OC-24/);
+    expect(await count(company, "register_operations")).toBe(0);
+  });
+
+  it("approval mode drafts the import; applying it publishes everything once", async () => {
+    const r = await mcp(t.approval, "import_register", { ...p(), reason: "Migration test (fictional)" });
+    expect(r.isError).toBe(false);
+    expect(r.json.status).toBe("pending_approval");
+    expect(await count(company, "register_operations")).toBe(0);
+    const { data: change } = await serviceClient().from("pending_changes").select("company_id, summary").eq("id", r.json.change_id).single();
+    expect(change).toEqual({ company_id: company, summary: "Import into the register (demo): 2 holders, 4 classes, 1 pools, 4 movements" });
+    const { applyChange } = await import("@/lib/agent/approvals");
+    const applied = await applyChange(company, r.json.change_id, "admin:register-test@fictional.test");
+    expect(applied.status).toBe("applied");
+    expect(applied.result).toMatchObject({ published: true, publish: { first_operation: 1, last_operation: 4 } });
+    expect(await count(company, "register_operations")).toBe(4);
+  });
+
+  it("live mode: the same records again add nothing; a later export adds only what is new", async () => {
+    const same = await mcp(t.live, "import_register", { ...p(), reason: "again" });
+    expect(same.json).toMatchObject({ published: true, duplicate: true });
+    const later = syntheticPayload({
+      label: `later ${runTag}`,
+      extraMovements: [{ source_id: "MV-5", number: 5, effective_date: "2024-09-01", type: "transfer", from: "H-001", to: "H-002", class: "AO", quantity: 50, unit_price: 2 }],
+      capTable: [{ holder: "H-001", class: "AO", quantity: 150 }, { holder: "H-002", class: "AO", quantity: 50 }, { holder: "H-002", class: "ADP-A", quantity: 30 }],
+    });
+    const r = await mcp(t.live, "import_register", { ...later, reason: "later export" });
+    expect(r.isError).toBe(false);
+    expect(r.json).toMatchObject({ published: true, to_create: { accounts: 0, operations: 1 }, publish: { first_operation: 5, last_operation: 5 } });
+    const reg = await mcp(t.live, "get_register", { as_of: "2024-12-31" });
+    expect(reg.json).toMatchObject({ issued_shares: 230, fully_diluted: 250 });
+    expect(reg.json.holdings).toEqual(expect.arrayContaining([expect.objectContaining({ source_id: "demo:holder:H-001", class: "AO", quantity: 150 })]));
+    const ops = await appFetch("/api/agent/list_register_operations", { bearer: t.live, method: "POST", body: JSON.stringify({ from_number: 4 }) });
+    expect(((await ops.json()) as { result: { operations: { number: number }[] } }).result.operations.map((o) => o.number)).toEqual([4, 5]);
+  });
+
+  it("another company's token sees none of it and its import lands in its own register", async () => {
+    const reg = await mcp(t.other, "get_register", { as_of: "2024-12-31" });
+    expect(reg.json).toMatchObject({ issued_shares: 0, holdings: [] });
+    expect(reg.text).not.toContain("Fictive");
+    expect((await mcp(t.other, "list_register_operations", {})).json.operations).toEqual([]);
+    const check = await mcp(t.other, "check_register_import", p());
+    expect(check.json.already_in_register).toMatchObject({ accounts: 0, operations: 0 });
+    const r = await mcp(t.other, "import_register", { ...p(), reason: "own import" });
+    expect(r.json).toMatchObject({ published: true, publish: { first_operation: 1, last_operation: 4 } });
+    expect(await count(company, "register_operations")).toBe(5);
+    expect(await count(other, "register_operations")).toBe(4);
   });
 });

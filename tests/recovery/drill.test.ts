@@ -9,7 +9,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { syntheticWorkbook } from "@/lib/register/import/synthetic-workbook";
+import { RegisterPayload } from "@/lib/register/import/payload";
+import { syntheticPayload } from "@/lib/register/import/synthetic-payload";
 import { randomUUID } from "node:crypto";
 import { PASSWORD, serviceClient } from "../isolation/helpers";
 import { actor, db, newCompany } from "../isolation/register-helpers";
@@ -39,16 +40,17 @@ describe.runIf(PHASE === "seed")("restore drill: before the backup", () => {
       if (r.error) throw r.error;
     }
     const d = await db(company);
-    const bytes = await syntheticWorkbook();
-    writeFileSync(join(DIR, "export-fictif.xlsx"), bytes);
-    const { stageBatch, reviewBatch, publishBatch } = await imp();
-    const { batch_id } = await stageBatch(d, { files: [{ name: "export-fictif.xlsx", bytes }] }, actor);
+    // A label unique to this drill: the payload's hash must not collide with an earlier run's.
+    const payload = RegisterPayload.parse(syntheticPayload({ label: `drill ${tag}` }));
+    writeFileSync(join(DIR, "payload.json"), JSON.stringify(payload));
+    const { stagePayload, reviewBatch, publishBatch } = await imp();
+    const { batch_id } = await stagePayload(d, payload, actor);
     expect((await reviewBatch(d, batch_id)).plan!.problems).toEqual([]);
     const result = await publishBatch(d, batch_id, actor);
     expect(result.created.operations).toBe(4);
 
     // Ana Fictive's account is linked to the drill holder's login, to check permissions after.
-    const { data: ana } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("source_id", "equify:holder:H-001").single();
+    const { data: ana } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("source_id", "demo:holder:H-001").single();
     await svc.from("shareholder_accounts").update({ user_id: ids.holder, updated_by: "test", changed_via: "test", change_reason: "Restore drill" }).eq("id", ana!.id);
 
     const { storeDocument } = await import("@/lib/documents.server");
@@ -60,10 +62,10 @@ describe.runIf(PHASE === "seed")("restore drill: before the backup", () => {
     const s = await snapshot(company, people);
     // Each holder before and after each event.
     expect(s.operations.map((o) => [o.number, o.kind, o.before, o.after])).toEqual([
-      [1, "issuance", {}, { "equify:holder:H-001|AO": 100 }],
-      [2, "issuance", { "equify:holder:H-001|AO": 100 }, { "equify:holder:H-001|AO": 100, "equify:holder:H-002|BSA-AIR-24": 1 }],
-      [3, "split", { "equify:holder:H-001|AO": 100, "equify:holder:H-002|BSA-AIR-24": 1 }, { "equify:holder:H-001|AO": 200, "equify:holder:H-002|BSA-AIR-24": 1 }],
-      [4, "conversion", { "equify:holder:H-001|AO": 200, "equify:holder:H-002|BSA-AIR-24": 1 }, { "equify:holder:H-001|AO": 200, "equify:holder:H-002|ADP-A": 30 }],
+      [1, "issuance", {}, { "demo:holder:H-001|AO": 100 }],
+      [2, "issuance", { "demo:holder:H-001|AO": 100 }, { "demo:holder:H-001|AO": 100, "demo:holder:H-002|BSA-AIR-24": 1 }],
+      [3, "split", { "demo:holder:H-001|AO": 100, "demo:holder:H-002|BSA-AIR-24": 1 }, { "demo:holder:H-001|AO": 200, "demo:holder:H-002|BSA-AIR-24": 1 }],
+      [4, "conversion", { "demo:holder:H-001|AO": 200, "demo:holder:H-002|BSA-AIR-24": 1 }, { "demo:holder:H-001|AO": 200, "demo:holder:H-002|ADP-A": 30 }],
     ]);
     expect(s.totals).toMatchObject({ issued: 230, fully_diluted: 250, classes: { AO: 200, "ADP-A": 30 } });
     expect(s.documents.length).toBe(2); // the signed original and the kept import file
@@ -88,13 +90,13 @@ describe.runIf(PHASE === "verify")("restore drill: after the restore", () => {
     expect(await verifyEvidence(await db(company))).toEqual({ checked: before.documents.length, ok: before.documents.length, mismatched: [] });
   });
 
-  it("refuses the same file again, and a fresh export of the same history adds nothing", async () => {
+  it("refuses the same payload again, and a fresh export of the same history adds nothing", async () => {
     const { company, people, snapshot: before } = saved();
     const d = await db(company);
-    const { stageBatch, publishBatch } = await imp();
-    const same = new Uint8Array(readFileSync(join(DIR, "export-fictif.xlsx")));
-    await expect(stageBatch(d, { files: [{ name: "export-fictif.xlsx", bytes: same }] }, actor)).rejects.toMatchObject({ status: 409 });
-    const { batch_id } = await stageBatch(d, { files: [{ name: "export-fictif-2.xlsx", bytes: await syntheticWorkbook() }] }, actor);
+    const { stagePayload, publishBatch } = await imp();
+    const same = RegisterPayload.parse(JSON.parse(readFileSync(join(DIR, "payload.json"), "utf8")));
+    await expect(stagePayload(d, same, actor)).rejects.toMatchObject({ status: 409 });
+    const { batch_id } = await stagePayload(d, { ...same, label: `${same.label} (second export)` }, actor);
     const r = await publishBatch(d, batch_id, actor);
     expect(r.created.operations ?? 0).toBe(0);
     const after = await snapshot(company, people);
@@ -108,8 +110,8 @@ describe.runIf(PHASE === "verify")("restore drill: after the restore", () => {
     const svc = serviceClient();
     const { data: accts } = await svc.from("shareholder_accounts").select("id, source_id").eq("company_id", company);
     const { data: ao } = await svc.from("security_classes").select("id").eq("company_id", company).eq("code", "AO").single();
-    const from = accts!.find((a) => a.source_id === "equify:holder:H-001")!.id;
-    const to = accts!.find((a) => a.source_id === "equify:holder:H-002")!.id;
+    const from = accts!.find((a) => a.source_id === "demo:holder:H-001")!.id;
+    const to = accts!.find((a) => a.source_id === "demo:holder:H-002")!.id;
     const { postOperation } = await import("@/lib/register/ledger.server");
     const op = await postOperation(d, { kind: "transfer", effective_date: "2024-06-01", from_account_id: from, to_account_id: to, security_class_id: ao!.id, quantity: 10 }, actor);
     expect(op.operation_number).toBe(5);
