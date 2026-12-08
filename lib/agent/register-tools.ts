@@ -110,7 +110,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           holdings: t.holdings
             .filter((h) => h.quantity !== 0)
             .map((h) => ({ account_number: acct.get(h.account_id)?.account_number, holder: acct.get(h.account_id)?.display_name, source_id: acct.get(h.account_id)?.source_id ?? null, class: code.get(h.security_class_id), quantity: h.quantity })),
-          pools: t.pools.map((p) => ({ name: p.name, authorized: p.authorized, granted: p.granted, available: p.available })),
+          pools: t.pools.map((p) => ({ name: p.name, authorized: p.authorized, granted: p.granted, lapsed: p.lapsed, available: p.available })),
         };
       },
     },
