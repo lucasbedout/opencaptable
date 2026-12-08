@@ -36,7 +36,8 @@ import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
 import { formatDateOnly, todayLocalDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
-import { STRIKE_PRICE_REQUIRED, strikeTiersConfigured, tierStrikeFor } from "@/lib/vesting-defaults";
+import { strikeTiersConfigured, tierStrikeFor } from "@/lib/vesting-defaults";
+import { strikeInputError } from "@/lib/strike-input";
 
 interface AdminClientProps {
   user: User;
@@ -105,6 +106,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   const [deletingAllocationId, setDeletingAllocationId] = useState<string | null>(null);
   // True once the admin typed a strike: a later grant date change no longer overwrites it.
   const [strikeEdited, setStrikeEdited] = useState(false);
+  // Show the strike error once the admin typed a strike or tried to submit.
+  const [strikeTouched, setStrikeTouched] = useState(false);
+  const allocationStrikeError = strikeTouched ? strikeInputError(newAllocation.strikePrice, newAllocation.grantDate, facts) : null;
   const hasStrikeTiers = strikeTiersConfigured(facts);
 
   // Add member form state
@@ -259,10 +263,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
     e.preventDefault();
     if (!newAllocation.userId || !newAllocation.grantDate || !newAllocation.shares) return;
     const strikeValue = parseFloat(newAllocation.strikePrice);
-    if (!(strikeValue > 0) && tierStrikeFor(newAllocation.grantDate, facts) === null) {
-      alert(STRIKE_PRICE_REQUIRED);
-      return;
-    }
+    // Same rule as the server: a typed strike must be > 0, an empty one needs a strike tier.
+    setStrikeTouched(true);
+    if (strikeInputError(newAllocation.strikePrice, newAllocation.grantDate, facts)) return;
 
     setAddingAllocation(true);
     try {
@@ -291,6 +294,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           grantReference: "",
         });
         setStrikeEdited(false);
+        setStrikeTouched(false);
         setShowAddForm(false);
         fetchAllocations();
       } else {
@@ -901,11 +905,19 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                           value={newAllocation.strikePrice}
                           onChange={(e) => {
                             setStrikeEdited(e.target.value.trim() !== "");
+                            if (e.target.value.trim() !== "") setStrikeTouched(true);
                             setNewAllocation({ ...newAllocation, strikePrice: e.target.value });
                           }}
-                          className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          aria-invalid={allocationStrikeError ? true : undefined}
+                          aria-describedby={allocationStrikeError ? "allocation-strike-error" : undefined}
+                          className={`mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm ${allocationStrikeError ? "border-destructive" : "border-input"}`}
                           required={!hasStrikeTiers}
                         />
+                        {allocationStrikeError && (
+                          <p id="allocation-strike-error" role="alert" className="mt-1 text-xs text-destructive">
+                            {allocationStrikeError}
+                          </p>
+                        )}
                       </div>
 
                       {/* Status */}

@@ -9,7 +9,7 @@
 // The preview runs every check the draft step runs. A totals mismatch blocks drafting unless the admin
 // ticked "Create anyway" (confirmMismatch: true).
 import { NextResponse } from "next/server";
-import { DocumentError } from "@/lib/documents.server";
+import { DocumentError, sha256Hex } from "@/lib/documents.server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { IMPORT_FIELDS, type ImportField, type ImportTotals } from "@/lib/import/columns";
 import {
@@ -91,7 +91,7 @@ export async function POST(request: Request) {
             )
           : null;
       if (Array.isArray(body.rows)) {
-        const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal);
+        const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal, sha256Hex(src.bytes));
         return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals));
       }
       const r = await sheetRows(db, src, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });

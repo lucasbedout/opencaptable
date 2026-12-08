@@ -25,3 +25,27 @@ describe("can_read_document (latest migration)", () => {
   it("only reads links that were not removed", () => expect(def).toContain("l.removed_at IS NULL"));
   it("keeps the company match on links", () => expect(def).toContain("l.company_id = d.company_id"));
 });
+
+describe("migrations that lift documents_immutable (QA #17)", () => {
+  const files = readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort();
+  it("always re-enable the trigger and never delete", () => {
+    for (const f of files) {
+      const sql = readFileSync(join(DIR, f), "utf8").replace(/--.*$/gm, "");
+      const off = (sql.match(/DISABLE TRIGGER documents_immutable/g) ?? []).length;
+      const on = (sql.match(/ENABLE TRIGGER documents_immutable/g) ?? []).length;
+      expect(on, f).toBe(off);
+      if (off) expect(sql, f).not.toMatch(/DELETE\s+FROM\s+public\.documents/i);
+    }
+  });
+
+  it("the import-source reclassification catches every importer format and import batch sources", () => {
+    const sql = readFileSync(join(DIR, "20261208000300_reclassify_import_sources.sql"), "utf8").replace(/--.*$/gm, "");
+    expect(sql).toContain("SET folder = 'import_source'");
+    expect(sql).toContain("d.folder <> 'import_source'");
+    expect(sql).toContain("d.note = 'Uploaded for a cap-table import'");
+    expect(sql).toContain("d.title = left('Import: ' || d.file_name, 300)");
+    expect(sql).toContain("p.batch_id IS NOT NULL");
+    expect(sql).toContain("p.args ->> 'document_id' = d.id::text");
+    expect(sql).toContain("p.company_id = d.company_id");
+  });
+});

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
 import { createClient } from "@/lib/supabase/server";
 import { getCompanyContext } from "@/lib/tenant";
 import type { DbAllocation } from "@/lib/database.types";
@@ -25,7 +26,7 @@ export async function GET() {
     .eq("user_id", ctx.user.id)
     .is("cancelled_at", null)
     .order("grant_date", { ascending: true });
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("allocations", error);
 
   // Cancelled grants are history only; they never reach the dashboard.
   return NextResponse.json({ allocations: (data as DbAllocation[]).map(dbToApi) });

@@ -7,6 +7,7 @@
 // included: the tab hides them unless the admin ticks "Show system changes". `names` resolves the
 // ids found in reasons, summaries and notes (this company only), so no bare id reaches the screen.
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
 import { requireAdmin } from "@/lib/admin-guard";
 import { brandLocale } from "@/lib/brand.server";
 import { uuidsInText } from "@/lib/id-labels";
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
   let q = db.from("equity_audit_log").select("*").order("id", { ascending: false }).limit(PAGE);
   if (before) q = q.lt("id", before);
   const { data: rows, error } = await q;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin activity", error);
 
   // Decisions in the window this page covers: (oldest entry of a full page, beforeAt).
   const oldest = rows && rows.length === PAGE ? rows[rows.length - 1].created_at : null;

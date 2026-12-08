@@ -7,6 +7,8 @@
 // Every query goes through ctx.db (company-scoped). A login may belong to other companies: it is
 // never deleted here, and nothing about the person's other companies is read or returned.
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
+import { friendlyDbError } from "@/lib/storage-errors";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { allowedEmailDomains, domainsLabel, hasAllowedDomain } from "@/lib/auth-config";
 import { AccountError, ensureLogin, normalizeEmail } from "@/lib/accounts.server";
@@ -25,7 +27,7 @@ export async function GET() {
     auth.ctx.db.from("company_members").select("user_id, email, full_name, role, created_at").order("created_at", { ascending: false }),
     auth.ctx.db.from("allocations").select("user_id, termination_date, cancelled_at").is("cancelled_at", null),
   ]);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin members", error);
   const byUser = new Map<string, { termination_date: string | null; cancelled_at: string | null }[]>();
   for (const g of grants ?? []) byUser.set(g.user_id, [...(byUser.get(g.user_id) ?? []), g]);
   return NextResponse.json({
@@ -65,7 +67,7 @@ export async function PATCH(request: Request) {
     .eq("user_id", memberId)
     .select("user_id, email, full_name, role")
     .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin members", error);
   return NextResponse.json({ member: { id: data.user_id, email: data.email, full_name: data.full_name, role: data.role } });
 }
 
@@ -134,7 +136,10 @@ export async function POST(request: Request) {
     changed_via: "admin-ui",
     change_reason: invite ? `Invited as ${role}` : "Added from admin UI",
   });
-  if (memberError) return NextResponse.json({ error: `Could not add the member: ${memberError.message}` }, { status: 500 });
+  if (memberError) {
+    console.error("[admin members] add member:", memberError.code, memberError.message);
+    return NextResponse.json({ error: `Could not add the member: ${friendlyDbError(memberError).message}` }, { status: 500 });
+  }
 
   if (invite) {
     // Email only: the invitee signs in with the magic link, nothing else is sent.
@@ -162,9 +167,10 @@ export async function POST(request: Request) {
     changed_via: "admin-ui",
     change_reason: "Added with new member from admin UI",
   });
+  if (allocError) console.error("[admin members] grant for new member:", allocError.code, allocError.message);
   if (allocError)
     return NextResponse.json(
-      { error: `Member added but the grant failed: ${allocError.message}. Add it manually.`, partialSuccess: true, userId },
+      { error: `Member added but the grant failed: ${friendlyDbError(allocError).message} Add it manually.`, partialSuccess: true, userId },
       { status: 207 }
     );
   return NextResponse.json({ success: true, member: { id: userId, email, fullName, shares, grantReference: grantRef } });
@@ -187,7 +193,7 @@ export async function DELETE(request: Request) {
     .from("allocations")
     .select("id", { count: "exact", head: true })
     .eq("user_id", memberId);
-  if (allocError) return NextResponse.json({ error: allocError.message }, { status: 500 });
+  if (allocError) return dbErrorResponse("admin members", allocError);
   if ((count ?? 0) > 0)
     return NextResponse.json(
       { error: "This member has equity history and cannot be removed. Set a termination date or cancel their grants instead." },
@@ -195,6 +201,9 @@ export async function DELETE(request: Request) {
     );
 
   const { error } = await db.from("company_members").delete().eq("user_id", memberId);
-  if (error) return NextResponse.json({ error: `Could not remove the member: ${error.message}` }, { status: 409 });
+  if (error) {
+    console.error("[admin members] remove member:", error.code, error.message);
+    return NextResponse.json({ error: `Could not remove the member: ${friendlyDbError(error).message}` }, { status: 409 });
+  }
   return NextResponse.json({ success: true });
 }

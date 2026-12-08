@@ -95,7 +95,7 @@ self-service path.
 
 ```bash
 pnpm typecheck && pnpm lint && pnpm test && pnpm build
-pnpm test:isolation   # data access changes: local stack + app on :4022 (runbook "Isolation tests")
+pnpm test:isolation   # data access changes: local stack + app on :3000 (runbook "Isolation tests")
 ```
 For DB/RLS changes, run the local stack (runbook "Local stack") and check the behaviour with the
 Acme seed users before touching production. Evidence before claims.

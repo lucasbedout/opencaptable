@@ -1,5 +1,5 @@
 // App-level isolation: every API route and every MCP / REST agent tool, called as each persona
-// against the running app (OCT_TEST_APP_URL, default http://localhost:4022, HOSTED_MODE=true).
+// against the running app (OCT_TEST_APP_URL, default http://localhost:3000, HOSTED_MODE=true).
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -382,4 +382,16 @@ describe("Agent tokens are scoped to their company", () => {
     expect(body).toContain("Globex");
     expect(body).not.toContain("Acme");
   });
+});
+
+describe("Cron cleanup route (N3)", () => {
+  // The app under test has no CRON_SECRET (503) or another one (401): never 200 without the secret.
+  for (const [p, bearer] of [["anon", undefined], ["acmeAdmin", undefined], ["anon", "not-the-secret"]] as [Persona, string | undefined][]) {
+    it(`${p}${bearer ? " with a wrong bearer" : ""} cannot run the staging cleanup`, async () => {
+      const r = await appFetch("/api/cron/cleanup-staging", { cookie: cookies[p], bearer });
+      expect([401, 503]).toContain(r.status);
+      const body = await r.json();
+      expect(body).not.toHaveProperty("deleted");
+    });
+  }
 });

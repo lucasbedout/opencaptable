@@ -256,6 +256,16 @@ export interface ImportTotals {
   target: number | null;
   /** target matches the sum of valid rows. */
   matches: boolean | null;
+  /** Rows left out because the same grant is already waiting in the approval inbox. */
+  alreadyDrafted: number;
+}
+
+/** Start of the problem text for a row already waiting in the approval inbox (R2-3). */
+export const ALREADY_DRAFTED = "already drafted";
+
+/** Rows left out because they are already pending in the approval inbox. */
+export function countAlreadyDrafted(rows: Pick<ImportRow, "problems">[]): number {
+  return rows.filter((r) => r.problems.some((p) => p.startsWith(ALREADY_DRAFTED))).length;
 }
 
 export function computeTotals(rows: ImportRow[], declaredTotal: number | null, expected: number | null = null): ImportTotals {
@@ -273,14 +283,20 @@ export function computeTotals(rows: ImportRow[], declaredTotal: number | null, e
     declaredTotal,
     target,
     matches: target === null ? null : target === shares,
+    alreadyDrafted: countAlreadyDrafted(rows),
   };
 }
 
-/** "Create 8 drafts (1 row with problems left out)". */
-export function createLabel(totals: Pick<ImportTotals, "valid" | "rows"> | undefined): string {
+/** "Create 8 drafts (1 row with problems left out)", "Create 0 drafts (3 already drafted)". */
+export function createLabel(totals: (Pick<ImportTotals, "valid" | "rows"> & { alreadyDrafted?: number }) | undefined): string {
   const valid = totals?.valid ?? 0;
-  const left = (totals?.rows ?? 0) - valid;
-  return `Create ${valid} draft${valid === 1 ? "" : "s"}${left > 0 ? ` (${left} row${left === 1 ? "" : "s"} with problems left out)` : ""}`;
+  const drafted = totals?.alreadyDrafted ?? 0;
+  const left = (totals?.rows ?? 0) - valid - drafted;
+  const parts = [
+    ...(drafted > 0 ? [`${drafted} already drafted`] : []),
+    ...(left > 0 ? [`${left} row${left === 1 ? "" : "s"} with problems left out`] : []),
+  ];
+  return `Create ${valid} draft${valid === 1 ? "" : "s"}${parts.length ? ` (${parts.join(", ")})` : ""}`;
 }
 
 /** "8 of 9 rows created ..., 1 failed: <reason>": never fewer drafts than rows without saying so. */

@@ -5,6 +5,7 @@ import { Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { llmKeyProblem } from "@/lib/llm-key-format";
 
 interface KeyState {
   provider: "anthropic" | "openai" | "gateway" | null;
@@ -32,6 +33,8 @@ export function LlmKeyCard() {
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    const problem = llmKeyProblem(provider, apiKey);
+    if (problem) return setError(problem);
     setBusy(true);
     setError(null);
     const r = await fetch("/api/admin/llm-key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider, apiKey }) });
@@ -43,7 +46,8 @@ export function LlmKeyCard() {
   };
   const remove = async () => {
     if (!confirm("Remove the company key and go back to the free default?")) return;
-    await fetch("/api/admin/llm-key", { method: "DELETE" });
+    const r = await fetch("/api/admin/llm-key", { method: "DELETE" });
+    if (!r.ok) setError((await r.json().catch(() => ({}))).error ?? "Could not remove the key");
     load();
   };
 
@@ -78,8 +82,8 @@ export function LlmKeyCard() {
               <option value="openai">OpenAI</option>
               <option value="gateway">Vercel AI Gateway</option>
             </select>
-            <Input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API key (stored encrypted, never shown again)" className="w-80" aria-label="API key" />
-            <Button type="submit" size="sm" disabled={busy || apiKey.length < 20}>
+            <Input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider === "anthropic" ? "sk-ant-... (stored encrypted, never shown again)" : provider === "openai" ? "sk-... (stored encrypted, never shown again)" : "vck_... (stored encrypted, never shown again)"} className="w-80" aria-label="API key" />
+            <Button type="submit" size="sm" disabled={busy || apiKey.trim() === ""}>
               Save key
             </Button>
             {state.provider && (

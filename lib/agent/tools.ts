@@ -389,6 +389,35 @@ async function rejectDuplicate(userId: string, equityType: "BSPCE" | "BSA" | "SO
     );
 }
 
+/**
+ * import_grant, defence in depth (R2-3): the same file imported twice must never record one grant
+ * twice. An active grant of this holder with the same type, quantity and grant date that cites the
+ * same source document was created by another draft of that file: refused, even with
+ * allow_duplicate (a genuinely separate grant does not come from the same row of the same file).
+ */
+async function rejectSameFileDuplicate(
+  userId: string,
+  row: { equity_type: "BSPCE" | "BSA" | "SO"; shares: number; grant_date: string; document_id: string | null }
+) {
+  if (!row.document_id) return;
+  const { data, error } = await db()
+    .from("allocations")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("equity_type", row.equity_type)
+    .eq("shares", row.shares)
+    .eq("grant_date", row.grant_date)
+    .eq("document_id", row.document_id)
+    .is("cancelled_at", null);
+  if (error) throw dbFail(error);
+  if ((data ?? []).length > 0)
+    throw new ToolError(
+      "This grant was already recorded from the same import file (same holder, type, quantity and grant date). Reject this draft.",
+      "conflict",
+      { existing: data }
+    );
+}
+
 /** Validate the grant fields of create_grant / import_grant. Returns the row to insert (without user_id). */
 async function grantFromArgs(args: Args, ctx: ToolContext) {
   const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
@@ -1063,6 +1092,7 @@ const TOOL_DEFS: ToolDef[] = [
       const fullName = str(args, "full_name", true);
       const { row, warnings, label } = await grantFromArgs(args, ctx);
       const existing = await findHolder(email);
+      if (existing) await rejectSameFileDuplicate(existing.id, row);
       if (existing && args.allow_duplicate !== true) await rejectDuplicate(existing.id, row.equity_type, row.shares);
       stage(ctx, {
         summary: `${existing ? "" : `Add holder ${fullName} <${email}>, then grant`}${existing ? "Grant" : ""} ${label} to ${existing?.full_name ?? fullName}`,

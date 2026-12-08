@@ -3,7 +3,7 @@ import { resolveTerms, vestedSharesAt, parseDateOnly } from "@/lib/calculations"
 import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
 import { defaultCompanyFacts } from "@/lib/default-facts";
 import { guessMapping, normalizeRow, type ImportField, type ImportRow } from "./columns";
-import { STRIKE_REQUIRED, STRIKE_ZERO, duplicateProblems, grantArgsForRow } from "./validate";
+import { STRIKE_REQUIRED, STRIKE_ZERO, duplicateProblems, grantArgsForRow, pendingDuplicateProblems } from "./validate";
 
 const DOC = { id: "11111111-1111-4111-8111-111111111111", file_name: "captable.csv" };
 const HEADERS = ["Name", "Email", "Shares", "Type", "Grant date", "Strike", "Vesting (months)", "Cliff", "Vesting schedule"];
@@ -162,5 +162,25 @@ describe("strike 0 (QA round 2, #19 / #43)", () => {
     const r = row(2, ["Alice", "alice@acme.test", 1000, "BSPCE", "2025-01-01", 0, "", "", ""]);
     const { problems } = grantArgsForRow(r, defaultCompanyFacts(), { id: "d", file_name: "f.csv" });
     expect(problems).toContain(STRIKE_ZERO);
+  });
+});
+
+describe("pendingDuplicateProblems (R2-3)", () => {
+  const row = (line: number, email: string, shares: number, grant_date = "2025-01-01") =>
+    normalizeRow(line, (f) => ({ email, full_name: "X", shares, equity_type: "BSPCE", grant_date, strike_price: 1 } as Record<string, unknown>)[f], { equityType: null });
+
+  it("flags exact pending grants and same-file grants, nothing else", () => {
+    const m = pendingDuplicateProblems(
+      [row(2, "a@x.test", 100), row(3, "b@x.test", 100, "2025-02-01"), row(4, "c@x.test", 100), row(5, "a@x.test", 101)],
+      [
+        { email: "A@x.test", equity_type: "BSPCE", shares: 100, grant_date: "2025-01-01", sameFile: false },
+        { email: "b@x.test", equity_type: "BSPCE", shares: 100, grant_date: "2024-12-31", sameFile: true },
+        { email: "c@x.test", equity_type: "BSA", shares: 100, grant_date: "2025-01-01", sameFile: true },
+      ]
+    );
+    expect(m.get(2)).toMatch(/^already drafted: the same grant/);
+    expect(m.get(3)).toMatch(/^already drafted: this file was imported before/);
+    expect(m.has(4)).toBe(false);
+    expect(m.has(5)).toBe(false);
   });
 });

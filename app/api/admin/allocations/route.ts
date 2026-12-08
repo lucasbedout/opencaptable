@@ -7,6 +7,7 @@
 //   PATCH { id, status }
 //   DELETE ?id=                 -> cancel (never hard-deleted)
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
 import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { resolveManualStrike } from "@/lib/vesting-defaults";
 import { getCompanyFacts } from "@/lib/company-facts.server";
@@ -26,7 +27,7 @@ export async function GET() {
     db.from("company_members").select("user_id, email, full_name"),
     getCompanyFacts(auth.ctx.companyId),
   ]);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin allocations", error);
   const people = new Map((members ?? []).map((m) => [m.user_id, m]));
   const rows = data as DbAllocation[];
 
@@ -109,7 +110,7 @@ export async function POST(request: Request) {
     })
     .select()
     .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin allocations", error);
   const a = data as DbAllocation;
   return NextResponse.json({
     allocation: {
@@ -144,7 +145,7 @@ export async function DELETE(request: Request) {
     .eq("id", id)
     .is("cancelled_at", null)
     .select("id, shares, equity_type, grant_reference");
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin allocations", error);
   const a = data?.[0];
   if (!a) return NextResponse.json({ error: "Allocation not found" }, { status: 404 });
   return NextResponse.json({
@@ -177,7 +178,7 @@ export async function PATCH(request: Request) {
     })
     .eq("id", id)
     .select();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin allocations", error);
   if (!data?.length) return NextResponse.json({ error: "Allocation not found" }, { status: 404 });
   return NextResponse.json({ allocation: data[0] });
 }

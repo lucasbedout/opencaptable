@@ -3,7 +3,9 @@
 import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
 import { getStrikePrice, parseDateOnly, resolveTerms } from "@/lib/calculations";
 import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defaults";
-import type { ImportRow } from "./columns";
+import { ALREADY_DRAFTED, type ImportRow } from "./columns";
+
+export { ALREADY_DRAFTED };
 
 export const STRIKE_REQUIRED = "Strike price required: the file has none and no strike tiers are set for this company";
 export const STRIKE_ZERO = "Strike price required: the strike must be greater than 0";
@@ -95,6 +97,42 @@ export function duplicateProblems(rows: ImportRow[], existing: ExistingGrant[]):
       out.set(r.line, `duplicate: ${r.email} already has an active grant of ${old.shares} ${old.equity_type} (grant date ${old.grant_date})`);
     }
     if (!prev) seen.set(k, r);
+  }
+  return out;
+}
+
+
+/** A grant already proposed and still pending in the approval inbox. */
+export interface PendingDraft {
+  email: string;
+  equity_type: string;
+  shares: number;
+  grant_date: string;
+  /** Drafted from a file with the same bytes as the one being imported. */
+  sameFile: boolean;
+}
+
+/**
+ * Rows that are already pending in the approval inbox, as problems on the row: the same holder, type,
+ * share count and grant date as a pending draft, or the same holder, type and share count as a draft
+ * made from the same file (same bytes under another name). They are left out of drafting, so the same
+ * file imported twice never yields two drafts of one grant.
+ */
+export function pendingDuplicateProblems(rows: ImportRow[], pending: PendingDraft[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const exact = new Set<string>();
+  const fromFile = new Set<string>();
+  const k3 = (email: string, type: string, shares: number) => `${email.trim().toLowerCase()}|${type}|${shares}`;
+  for (const p of pending) {
+    exact.add(`${k3(p.email, p.equity_type, p.shares)}|${p.grant_date}`);
+    if (p.sameFile) fromFile.add(k3(p.email, p.equity_type, p.shares));
+  }
+  for (const r of rows) {
+    if (!r.email || !r.equity_type || r.shares === null) continue;
+    const k = k3(r.email, r.equity_type, r.shares);
+    if (fromFile.has(k)) out.set(r.line, `${ALREADY_DRAFTED}: this file was imported before and this grant is waiting in the approval inbox`);
+    else if (r.grant_date && exact.has(`${k}|${r.grant_date}`))
+      out.set(r.line, `${ALREADY_DRAFTED}: the same grant (holder, type, quantity, grant date) is waiting in the approval inbox`);
   }
   return out;
 }

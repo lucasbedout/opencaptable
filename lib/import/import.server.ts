@@ -10,7 +10,7 @@ import { ToolError } from "@/lib/agent/tools";
 import { MAX_PENDING_WITH_IMPORT, proposeChange } from "@/lib/agent/approvals";
 import { computeTotals, guessMapping, normalizeRow, type ColumnMapping, type ImportField, type ImportRow, type ImportTotals } from "./columns";
 import { MAX_IMPORT_ROWS, parseSpreadsheet, rowsFromSheet, type ParsedSheet } from "./spreadsheet.server";
-import { duplicateProblems, grantArgsForRow, type ExistingGrant } from "./validate";
+import { duplicateProblems, grantArgsForRow, pendingDuplicateProblems, type ExistingGrant, type PendingDraft } from "./validate";
 import { pdfText } from "./pdf.server";
 import { FREE_LIMITS, extractGrants, resolveModel } from "./llm.server";
 
@@ -82,7 +82,8 @@ export interface ImportSource {
 // admin previews it. It is NOT a document: no documents row, so no holder or admin list ever shows
 // it and no signed URL can be made for it. It becomes a document only when drafts are created.
 // The handle is "<sha256>.<ext>" and is always resolved under the caller's company prefix, so a
-// handle from another company finds nothing (404). Staged objects are never deleted.
+// handle from another company finds nothing (404). A staged object that never became a document is
+// deleted after 30 days by the daily cleanup (lib/staging-cleanup.server.ts); documents never are.
 
 const STAGING_RE = /^([0-9a-f]{64})\.(xlsx|csv|pdf)$/;
 
@@ -183,7 +184,7 @@ export async function sheetRows(
   const parsed = rowsFromSheet(sheet, mapping, { equityType: opts.defaultType ?? null }, opts.expectedTotal ?? null);
   if (parsed.rowCount > MAX_IMPORT_ROWS)
     throw new ImportError(`This file has ${parsed.rowCount} rows, the limit is ${MAX_IMPORT_ROWS} per import: split the file.`);
-  const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null);
+  const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null, sha256Hex(src.bytes));
   return { sheet: sheet.name, mapping, ...checked };
 }
 
@@ -216,16 +217,54 @@ async function existingGrants(db: TenantDb): Promise<ExistingGrant[]> {
 }
 
 /**
- * Every check the draft step runs, applied in the preview: vesting terms, strike, duplicates (in the
- * file and against the company's active grants). A row that would fail carries the reason in
- * `problems` and is not counted as valid, so "Create N drafts" creates N drafts.
+ * Grants already proposed and still pending in this company's approval inbox (import_grant and
+ * create_grant drafts). `sameFile` marks drafts whose source document has these bytes (`fileHash`):
+ * the same file imported again under another name.
  */
-export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: number | null, expectedTotal: number | null) {
+export async function pendingDrafts(db: TenantDb, fileHash: string | null): Promise<PendingDraft[]> {
+  const sameFileDocs = new Set<string>();
+  if (fileHash) {
+    const { data, error } = await db.from("documents").select("id").eq("sha256", fileHash).limit(50);
+    if (error) throw new ImportError("Could not read the stored files.", 500);
+    for (const d of (data ?? []) as { id: string }[]) sameFileDocs.add(d.id);
+  }
+  const { data, error } = await db
+    .from("pending_changes")
+    .select("tool, args, document_id, expires_at")
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(2000);
+  if (error) throw new ImportError("Could not read the approval inbox.", 500);
+  const now = Date.now();
+  const out: PendingDraft[] = [];
+  for (const c of (data ?? []) as { tool: string; args: unknown; document_id: string | null; expires_at: string | null }[]) {
+    if (c.tool !== "import_grant" && c.tool !== "create_grant") continue;
+    if (c.expires_at && Date.parse(c.expires_at) <= now) continue;
+    const a = (c.args && typeof c.args === "object" ? c.args : {}) as Record<string, unknown>;
+    if (typeof a.email !== "string" || typeof a.equity_type !== "string" || typeof a.shares !== "number" || typeof a.grant_date !== "string") continue;
+    const docId = c.document_id ?? (typeof a.document_id === "string" ? a.document_id : null);
+    out.push({ email: a.email, equity_type: a.equity_type, shares: a.shares, grant_date: a.grant_date, sameFile: !!docId && sameFileDocs.has(docId) });
+  }
+  return out;
+}
+
+/**
+ * Every check the draft step runs, applied in the preview: vesting terms, strike, duplicates (in the
+ * file, against the company's active grants, and against drafts already waiting in the approval
+ * inbox, R2-3). A row that would fail carries the reason in `problems` and is not counted as valid, so
+ * "Create N drafts" creates N drafts. `fileHash` (SHA-256 of the file) spots the same file imported
+ * again under another name.
+ */
+export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: number | null, expectedTotal: number | null, fileHash: string | null = null) {
   const facts = await getCompanyFacts(db.companyId);
   const dupes = duplicateProblems(rows, await existingGrants(db));
+  const pending = pendingDuplicateProblems(rows, await pendingDrafts(db, fileHash));
   const placeholder = { id: "00000000-0000-0000-0000-000000000000", file_name: "" };
   const out = rows.map((r) => {
     if (r.problems.length) return r;
+    // Already waiting in the inbox: that is the only thing to say about the row.
+    const waiting = pending.get(r.line);
+    if (waiting) return { ...r, problems: [waiting] };
     const problems = [...grantArgsForRow(r, facts, placeholder).problems];
     const dupe = dupes.get(r.line);
     if (dupe) problems.push(dupe);
@@ -284,7 +323,7 @@ export async function pdfRows(db: TenantDb, src: ImportSource) {
       return map[f];
     }, { equityType: null })
   );
-  const checked = await checkRows(db, rows, null, null);
+  const checked = await checkRows(db, rows, null, null, sha256Hex(src.bytes));
   return { pages, model: result.model, source: resolved.source, notes: result.notes, ...checked };
 }
 

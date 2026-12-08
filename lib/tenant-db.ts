@@ -106,6 +106,21 @@ export function tenantDb(companyId: string) {
         client.storage.from(bucket).upload(bucketPath(path), body, opts),
       download: (bucket: string, path: string) => client.storage.from(bucket).download(bucketPath(path)),
       createSignedUploadUrl: (bucket: string, path: string) => client.storage.from(bucket).createSignedUploadUrl(bucketPath(path)),
+      /** Objects directly under a folder of this company ("<companyId>/<folder>"), one page. */
+      list: (bucket: string, folder: string, opts: { limit: number; offset: number }) =>
+        client.storage.from(bucket).list(bucketPath(folder), { limit: opts.limit, offset: opts.offset, sortBy: { column: "name", order: "asc" } }),
+      /**
+       * Delete staged import uploads (lib/staging-cleanup.server.ts). Only "<companyId>/staging/<file>"
+       * objects: staging bytes are not documents. Any other path throws, so a document's file can
+       * never be deleted through here.
+       */
+      removeStaged: (bucket: string, paths: string[]) => {
+        for (const p of paths) {
+          if (!/^staging\/[^/]+$/.test(bucketPath(p).slice(companyId.length + 1)))
+            throw new TenantError("tenantDb: only staged uploads can be removed");
+        }
+        return client.storage.from(bucket).remove(paths);
+      },
       /**
        * Signed download URL for a document row read through this tenantDb (so it belongs to the
        * company). Files uploaded before multi-company (self-host upgrade) have no prefix; their row

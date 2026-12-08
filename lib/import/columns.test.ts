@@ -102,6 +102,8 @@ describe("preview and result copy (QA #3, #18)", () => {
     expect(createLabel({ valid: 8, rows: 9 })).toBe("Create 8 drafts (1 row with problems left out)");
     expect(createLabel({ valid: 1, rows: 3 })).toBe("Create 1 draft (2 rows with problems left out)");
     expect(createLabel(undefined)).toBe("Create 0 drafts");
+    expect(createLabel({ valid: 0, rows: 3, alreadyDrafted: 3 })).toBe("Create 0 drafts (3 already drafted)");
+    expect(createLabel({ valid: 1, rows: 4, alreadyDrafted: 2 })).toBe("Create 1 draft (2 already drafted, 1 row with problems left out)");
   });
   it("the result says N of M created and why the rest failed", () => {
     expect(draftOutcome({ drafted: [1, 2], skipped: [] })).toBe("2 of 2 rows created as drafts in the approval inbox, linked to your file.");

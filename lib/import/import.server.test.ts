@@ -10,6 +10,7 @@ const { state } = vi.hoisted(() => ({
     allocations: [] as { id: string; user_id: string; equity_type: string; shares: number; grant_date: string; cancelled_at: string | null }[],
     stored: 0,
     proposed: [] as Record<string, unknown>[],
+    pending_changes: [] as Record<string, unknown>[],
   },
 }));
 
@@ -51,6 +52,7 @@ vi.mock("@/lib/agent/approvals", () => ({
   MAX_PENDING_WITH_IMPORT: 500,
   proposeChange: async (_name: string, args: Record<string, unknown>) => {
     state.proposed.push(args);
+    state.pending_changes.push({ status: "pending", tool: "import_grant", args, document_id: args.document_id, expires_at: new Date(Date.now() + 86400000).toISOString() });
     return { status: "pending_approval", change_id: `chg-${state.proposed.length}`, summary: `grant to ${args.email}` };
   },
 }));
@@ -106,6 +108,7 @@ beforeEach(() => {
   state.allocations = [];
   state.stored = 0;
   state.proposed = [];
+  state.pending_changes = [];
 });
 
 describe("storeImportFile (QA #17)", () => {
@@ -211,5 +214,53 @@ describe("staging: the preview stores no document (QA #17, round 2)", () => {
     const r = await sheetRows(fakeDb(), { fileName: "renamed.csv", bytes }, {});
     await draftRows(imp(), { id: again.id, file_name: "renamed.csv" }, r.rows, r.totals);
     expect(state.proposed[0]).toMatchObject({ document_id: first.id, reason: "Imported from renamed.csv, line 2" });
+  });
+});
+
+describe("the same file imported twice (R2-3)", () => {
+  const FILE = [HEADER, "Alice,alice@acme.test,3000,BSPCE,2025-01-01,0.5,48,12,", "Bob,bob@acme.test,1000,BSA,2025-03-01,0.5,24,0,"];
+
+  async function importOnce(name: string, bytes: Uint8Array) {
+    const r = await sheetRows(fakeDb(), { fileName: name, bytes }, {});
+    const doc = await storeImportFile(imp(), name, bytes);
+    return { r, d: await draftRows(imp(), { id: doc.id, file_name: name }, r.rows, r.totals) };
+  }
+
+  it("a second import of the same bytes under another name drafts nothing and says why", async () => {
+    const bytes = csv(FILE);
+    const first = await importOnce("january.csv", bytes);
+    expect(first.d.drafted).toHaveLength(2);
+    expect(first.r.totals.alreadyDrafted).toBe(0);
+
+    const second = await importOnce("january (1).csv", bytes);
+    expect(second.r.totals).toMatchObject({ valid: 0, alreadyDrafted: 2 });
+    expect(second.r.rows.every((x) => x.problems[0].startsWith("already drafted: this file was imported before"))).toBe(true);
+    expect(second.d.drafted).toHaveLength(0);
+    expect(second.d.skipped.map((x) => x.line)).toEqual([2, 3]);
+    expect(state.proposed).toHaveLength(2);
+  });
+
+  it("a different file with a grant already pending (same holder, type, quantity, date) leaves that row out", async () => {
+    await importOnce("january.csv", csv(FILE));
+    const other = csv([HEADER, "Alice,alice@acme.test,3000,BSPCE,2025-01-01,0.5,48,12,", "Chloe,chloe@acme.test,10,SO,2025-01-01,0.5,48,12,"]);
+    const r = await sheetRows(fakeDb(), { fileName: "february.csv", bytes: other }, {});
+    expect(r.rows[0].problems[0]).toMatch(/^already drafted: the same grant/);
+    expect(r.rows[1].problems).toEqual([]);
+    expect(r.totals).toMatchObject({ valid: 1, alreadyDrafted: 1 });
+  });
+
+  it("decided or expired drafts do not block a new import", async () => {
+    await importOnce("january.csv", csv(FILE));
+    state.pending_changes[0].status = "rejected";
+    state.pending_changes[1].expires_at = new Date(Date.now() - 1000).toISOString();
+    const r = await sheetRows(fakeDb(), { fileName: "again.csv", bytes: csv(FILE) }, {});
+    expect(r.totals).toMatchObject({ valid: 2, alreadyDrafted: 0 });
+  });
+
+  it("reviewed PDF rows are checked against pending drafts too", async () => {
+    await importOnce("january.csv", csv(FILE));
+    const rows = [normalizeRow(1, (f) => ({ email: "Bob@acme.test", full_name: "Bob", shares: 1000, equity_type: "BSA", grant_date: "2025-03-01", strike_price: 0.5, vesting_months: 24 } as Record<string, unknown>)[f], { equityType: null })];
+    const r = await checkRows(fakeDb(), rows, null, null, null);
+    expect(r.rows[0].problems[0]).toMatch(/^already drafted/);
   });
 });

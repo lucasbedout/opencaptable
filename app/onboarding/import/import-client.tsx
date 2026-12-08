@@ -197,6 +197,7 @@ function Totals({ totals }: { totals: ImportTotals }) {
         value={totals.matches === null ? "No total to compare" : totals.matches ? "Matches the total" : `Expected ${num(totals.target ?? 0)}`}
         tone={totals.matches === false ? "bad" : totals.matches ? "good" : undefined}
       />
+      {(totals.alreadyDrafted ?? 0) > 0 && <Stat label="Already drafted" value={`${num(totals.alreadyDrafted)} left out`} tone="bad" />}
     </div>
   );
 }
@@ -379,9 +380,15 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
 
 /** A red totals check blocks drafting until the admin ticks "Create anyway". */
 function DraftGate({ totals, confirm, onConfirm }: { totals: ImportTotals; confirm: boolean; onConfirm: (v: boolean) => void }) {
-  const left = totals.rows - totals.valid;
+  const drafted = totals.alreadyDrafted ?? 0;
+  const left = totals.rows - totals.valid - drafted;
   return (
     <div className="space-y-2">
+      {drafted > 0 && (
+        <p className="text-destructive">
+          {drafted} row{drafted === 1 ? " is" : "s are"} already waiting in the approval inbox (same file or same grant) and will not be drafted again.
+        </p>
+      )}
       {left > 0 && (
         <p className="text-destructive">
           {left} row{left === 1 ? "" : "s"} with problems will not be drafted. Fix the file or the mapping to include {left === 1 ? "it" : "them"}.

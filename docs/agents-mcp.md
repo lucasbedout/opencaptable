@@ -107,6 +107,11 @@ lists the drafts, the rows skipped with their problems, and the totals by type c
 "Total" line in the file or `expected_total_shares`. Nothing changes until an admin applies the
 batch in `/admin` → Drafted changes or `/onboarding/import`.
 
+Importing the same file again (same bytes, any name) or a row whose grant is already waiting in the
+inbox (same holder, type, quantity and grant date) drafts nothing for that row: it is skipped with
+"already drafted: ..." and counted in `totals.alreadyDrafted`. When applied, `import_grant` refuses
+a grant already recorded from the same import file, even with `allow_duplicate`.
+
 ### Attribution ("via MCP (Claude)")
 
 At `initialize`, the server records the MCP client's name (`clientInfo.title` or `.name`, e.g.
