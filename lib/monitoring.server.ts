@@ -9,7 +9,7 @@ import { alertText, fingerprint, type ErrorInput } from "./monitoring";
 
 const release = () => process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? null;
 
-async function alert(text: string): Promise<boolean> {
+export async function sendAlert(text: string): Promise<boolean> {
   let sent = false;
   const key = process.env.RESEND_API_KEY?.trim();
   const to = process.env.ALERT_EMAIL?.trim();
@@ -42,7 +42,7 @@ export async function recordError(e: ErrorInput): Promise<void> {
     const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const { count } = await db.from("app_errors").select("id", { count: "exact", head: true }).eq("fingerprint", fp).gte("created_at", since);
     const isNew = (count ?? 0) === 0;
-    const alerted = isNew ? await alert(alertText(e, fp, release())) : false;
+    const alerted = isNew ? await sendAlert(alertText(e, fp, release())) : false;
     await db.from("app_errors").insert({
       source: e.source,
       fingerprint: fp,

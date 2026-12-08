@@ -157,6 +157,7 @@ In the Supabase dashboard:
 | `EXTRA_ALLOWED_ORIGINS` | Optional | Other origins serving the same deployment, comma-separated (CSRF). |
 | `NEXT_PUBLIC_GOOGLE_AUTH` | Hosted | true: show Continue with Google (turn the Google provider on in Supabase first). |
 | `PUBLIC_HELP_URL` | Hosted | Public help center that /help redirects to. Default https://opencaptable.dev/help. |
+| `DB_ALERT_SECRET` | Hosted | Shared with the database (private.ops_config alert_secret): lets it ask the app to email ALERT_EMAIL when someone logs in to the database directly. |
 | `AI_GATEWAY_API_KEY` | Optional | Vercel AI Gateway key for the free default model that reads PDF grant letters. |
 | `RECOVERY_CODE_PEPPER` | Optional | Keys the hashes of authenticator recovery codes. Falls back to SECRETS_ENCRYPTION_KEY. |
 | `ANTHROPIC_API_KEY` | Optional | Help center assistant. |

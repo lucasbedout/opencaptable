@@ -38,6 +38,7 @@ export const ENV_VARS: readonly EnvVar[] = [
   { name: "ANTHROPIC_API_KEY", scope: "optional", description: "Help center assistant." },
   { name: "KB_URL", scope: "optional", description: "Knowledge base for the MCP tools search_knowledge, get_rules, get_benchmarks. Default https://opencaptable.dev." },
   { name: "CRON_SECRET", scope: "optional", description: "Protects /api/cron/* (Vercel Cron sends it). Unset: the daily staging cleanup is off." },
+  { name: "DB_ALERT_SECRET", scope: "hosted", description: "Shared with the database (private.ops_config alert_secret): lets it ask the app to email ALERT_EMAIL when someone logs in to the database directly." },
   { name: "RESEND_API_KEY", scope: "optional", description: "Monitoring: send error alerts by email (with ALERT_EMAIL)." },
   { name: "ALERT_EMAIL", scope: "optional", description: "Monitoring: who receives error alerts, comma-separated." },
   { name: "ALERT_FROM", scope: "optional", description: "Monitoring: sender of error alerts." },
