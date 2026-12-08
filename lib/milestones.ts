@@ -6,5 +6,5 @@ export const MILESTONES = {
   threeYears: { emoji: "🎂", message: "3 years in!" },
   fourYears: { emoji: "🏆", message: "Fully vested!" },
   halfVested: { emoji: "🚀", message: "50% vested!" },
-  bspceThreshold: { emoji: "💰", message: "BSPCE 30% tax rate unlocked!" },
+  bspceThreshold: { emoji: "💰", message: "3 years in: French tax on your BSPCE gain may now be lower (not tax advice)" },
 } as const;

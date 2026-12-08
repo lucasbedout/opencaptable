@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { helpRedirectTarget } from "@/lib/public-help";
 import { csrfAllowed } from "@/lib/csrf";
+import { skipsSessionRefresh } from "@/lib/auth-redirect";
 
 // Allowed origins for CSRF protection
 const getAllowedOrigins = () => {
@@ -38,6 +39,11 @@ const AGENT_PATHS = ["/api/mcp", "/api/agent/"];
 export async function updateSession(request: NextRequest) {
   const path = request.nextUrl.pathname;
   if (AGENT_PATHS.some((p) => path === p || path.startsWith(p))) {
+    return NextResponse.next({ request });
+  }
+  // Sign-out: no session refresh first (it could hang or re-set the cookies /logout clears).
+  // /logout is a GET-only navigation in the UI; a POST still goes through the CSRF check below.
+  if (skipsSessionRefresh(path) && request.method === "GET") {
     return NextResponse.next({ request });
   }
 

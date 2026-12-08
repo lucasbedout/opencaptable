@@ -10,6 +10,7 @@
 
 import type { CompanyFacts, VestingTerms, StrikeTier } from "./company-facts";
 import { pendingExerciseAmount } from "./pending-exercise";
+import { effectiveVesting, type EffectiveVesting } from "./vesting";
 
 export type EquityType = "BSPCE" | "BSA" | "SO";
 
@@ -27,7 +28,7 @@ export interface Allocation {
   subscriptionPrice: number;
   status: "signed" | "promised";
   grantReference?: string;
-  /** Per-grant terms; missing fields fall back to the company default. */
+  /** Per-grant terms; missing fields come from the company's RECORDED default (lib/vesting.ts). */
   vesting?: Partial<VestingTerms>;
   /** Vesting stops at this date (leaver). */
   terminationDate?: Date | null;
@@ -46,9 +47,9 @@ export interface Allocation {
   pendingExerciseDate?: Date | null;
   pendingExerciseNote?: string | null;
   /**
-   * False when nobody recorded how this grant vests: no per-grant terms and no company
-   * default_vesting fact. The grant is still shown, but no vesting is computed or charted for it.
-   * Missing means true (per-grant terms or the company default apply).
+   * False forces "not recorded". Missing: decided by effectiveVesting (own terms, else the
+   * company's recorded default_vesting, else not recorded). A grant whose vesting is not recorded
+   * is still shown, but no vesting is computed or charted for it.
    */
   scheduleRecorded?: boolean;
 }
@@ -72,7 +73,10 @@ export interface AllocationCalculations {
   equityType: EquityType;
   status: "signed" | "promised";
   grantReference?: string;
+  /** Terms used for the math. Meaningless when scheduleRecorded is false: read `vesting`. */
   terms: VestingTerms;
+  /** How this grant vests, with its source, or { recorded: false }. */
+  vesting: EffectiveVesting;
   terminationDate: Date | null;
   strikePrice: string;
   strikePriceValue: number;
@@ -83,6 +87,8 @@ export interface AllocationCalculations {
   vestedValue: number;
   /** shares * (strike + subscription) */
   exerciseCost: number;
+  /** The part of exerciseCost that buys the vested shares. */
+  vestedExerciseCost: number;
   netValue: number;
   vestedShares: number;
   /** Shares exercised (subset of shares). */
@@ -113,6 +119,8 @@ export interface EquityCalculations {
   totalCurrentValue: number;
   totalVestedValue: number;
   totalExerciseCost: number;
+  /** Exercise cost of the vested shares only. */
+  totalVestedExerciseCost: number;
   totalNetValue: number;
   percentageOwnership: number;
   combinedVestingPercentage: number;
@@ -217,12 +225,31 @@ export function strikeTierName(strike: number, tiers: StrikeTier[]): string {
   return tiers.find((t) => Math.abs(t.strikePrice - strike) < 0.005)?.roundName ?? "Custom strike";
 }
 
-export function resolveTerms(partial: Partial<VestingTerms> | undefined, defaults: VestingTerms): VestingTerms {
+/**
+ * Fill used by resolveTerms when the company has no recorded default. Only for completing partial
+ * terms in validation or internal math: it is NEVER shown as a grant's schedule (display goes
+ * through effectiveVesting, which reports "not recorded" instead).
+ */
+const UNRECORDED_FILL: VestingTerms = { cliffMonths: 12, totalMonths: 48, yearlyPercentages: [] };
+
+/** Complete partial terms with the defaults. Null-safe: defaults may be null (not recorded). */
+export function resolveTerms(partial: Partial<VestingTerms> | undefined, defaults: VestingTerms | null | undefined): VestingTerms {
+  const d = defaults ?? UNRECORDED_FILL;
   return {
-    cliffMonths: partial?.cliffMonths ?? defaults.cliffMonths,
-    totalMonths: partial?.totalMonths ?? defaults.totalMonths,
-    yearlyPercentages: partial?.yearlyPercentages ?? defaults.yearlyPercentages,
+    cliffMonths: partial?.cliffMonths ?? d.cliffMonths,
+    totalMonths: partial?.totalMonths ?? d.totalMonths,
+    yearlyPercentages: partial?.yearlyPercentages ?? d.yearlyPercentages ?? [],
   };
+}
+
+/** The effective vesting of an Allocation (its partial terms + the company's recorded default). */
+export function allocationVesting(allocation: Pick<Allocation, "vesting" | "scheduleRecorded">, facts: Pick<CompanyFacts, "defaultVesting">): EffectiveVesting {
+  if (allocation.scheduleRecorded === false) return { recorded: false };
+  const v = allocation.vesting;
+  return effectiveVesting(
+    { cliffMonths: v?.cliffMonths ?? null, vestingMonths: v?.totalMonths ?? null, vestingYearlyPct: v?.yearlyPercentages ?? null },
+    facts
+  );
 }
 
 /**
@@ -285,8 +312,9 @@ export function calculateAllocation(
   facts: CompanyFacts,
   now: Date = todayUTC()
 ): AllocationCalculations {
-  const terms = resolveTerms(allocation.vesting, facts.defaultVesting);
-  const scheduleRecorded = allocation.scheduleRecorded !== false;
+  const vesting = allocationVesting(allocation, facts);
+  const scheduleRecorded = vesting.recorded;
+  const terms = vesting.recorded ? vesting.terms : resolveTerms(allocation.vesting, null);
   const terminationDate = allocation.terminationDate ?? null;
   const effective = terminationDate && terminationDate < now ? terminationDate : now;
   const monthsVested = fullMonthsBetween(allocation.vestingStartDate, effective);
@@ -311,6 +339,9 @@ export function calculateAllocation(
   const exerciseCost =
     exercisedShares * (paidPrice + allocation.subscriptionPrice) +
     (shares - exercisedShares) * (strikePriceValue + allocation.subscriptionPrice);
+  const vestedExerciseCost =
+    exercisedShares * (paidPrice + allocation.subscriptionPrice) +
+    (vestedShares - exercisedShares) * (strikePriceValue + allocation.subscriptionPrice);
 
   return {
     id: allocation.id,
@@ -321,6 +352,7 @@ export function calculateAllocation(
     status: allocation.status,
     grantReference: allocation.grantReference,
     terms,
+    vesting,
     terminationDate,
     strikePrice: strikeTierName(strikePriceValue, facts.strikeTiers),
     strikePriceValue,
@@ -328,6 +360,7 @@ export function calculateAllocation(
     currentValue,
     vestedValue,
     exerciseCost,
+    vestedExerciseCost,
     netValue: currentValue - exerciseCost,
     vestedShares,
     exercisedShares,
@@ -367,6 +400,7 @@ export function calculateEquity(
   const totalCurrentValue = sum((a) => a.currentValue);
   const totalVestedValue = sum((a) => a.vestedValue);
   const totalExerciseCost = sum((a) => a.exerciseCost);
+  const totalVestedExerciseCost = sum((a) => a.vestedExerciseCost);
   const totalNetValue = totalCurrentValue - totalExerciseCost;
   const combinedVestingPercentage = totalShares > 0 ? (totalVestedShares / totalShares) * 100 : 0;
 
@@ -386,6 +420,7 @@ export function calculateEquity(
     totalCurrentValue,
     totalVestedValue,
     totalExerciseCost,
+    totalVestedExerciseCost,
     totalNetValue,
     // No fully diluted count recorded yet: ownership is unknown, show 0 rather than Infinity.
     percentageOwnership: facts.fullyDilutedShares > 0 ? (totalShares / facts.fullyDilutedShares) * 100 : 0,
@@ -439,15 +474,18 @@ export function calculateCombinedVestingScheduleData(
   all: Allocation[],
   facts: CompanyFacts
 ): SchedulePoint[] {
-  // Grants without a recorded schedule have no curve to draw.
-  const allocations = all.filter((a) => a.scheduleRecorded !== false);
+  // Grants without a recorded schedule have no curve to draw. Each grant uses its effective terms.
+  const allocations = all
+    .map((a) => ({ a, v: allocationVesting(a, facts) }))
+    .filter((x) => x.v.recorded)
+    .map(({ a, v }) => ({ ...a, vesting: (v as Extract<EffectiveVesting, { recorded: true }>).terms }));
   if (allocations.length === 0) return [];
   const start = allocations.reduce(
     (min, a) => (a.vestingStartDate < min ? a.vestingStartDate : min),
     allocations[0].vestingStartDate
   );
   const end = allocations.reduce((max, a) => {
-    const e = addMonthsUTC(a.vestingStartDate, resolveTerms(a.vesting, facts.defaultVesting).totalMonths);
+    const e = addMonthsUTC(a.vestingStartDate, resolveTerms(a.vesting, null).totalMonths);
     return e > max ? e : max;
   }, start);
   const span = Math.max(1, fullMonthsBetween(start, end));
@@ -457,7 +495,7 @@ export function calculateCombinedVestingScheduleData(
   for (let month = 0; month <= span; month++) {
     const date = addMonthsUTC(start, month);
     const vested = allocations.reduce(
-      (s, a) => s + vestedSharesAt(a, resolveTerms(a.vesting, facts.defaultVesting), date),
+      (s, a) => s + vestedSharesAt(a, resolveTerms(a.vesting, null), date),
       0
     );
     points.push({

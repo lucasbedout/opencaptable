@@ -2,9 +2,11 @@
 // the company: an id from another company matches nothing and returns 404.
 //   GET                         -> active grants with holder name/email and position today (vested,
 //                                  exercised, remaining), plus pool usage computed from the grants
-//   POST  { userId, grantDate, shares, equityType, strikePrice?, status?, grantReference? }
+//   POST  { userId, grantDate, shares, equityType, strikePrice?, status?, grantReference?, vesting }
 //                               strikePrice: > 0; empty = the strike tier of grantDate, 400 without tiers
-//   PATCH { id, status }
+//                               vesting (required): { template, cliffMonths?, totalMonths?, yearlyPercentages? }
+//                               (lib/vesting-templates.ts; template "no_vesting" = fully vested at grant)
+//   PATCH { id, status } | { id, vesting }   status or vesting change, audited like every admin edit
 //   DELETE ?id=                 -> cancel (never hard-deleted)
 import { NextResponse } from "next/server";
 import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
@@ -14,6 +16,13 @@ import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
 import { grantPosition } from "@/lib/allocations";
 import { poolUsage } from "@/lib/company-facts-pool";
+import { vestingFromRequest } from "@/lib/vesting-templates";
+import type { VestingTerms } from "@/lib/company-facts";
+
+/** Columns that store a grant's vesting terms. */
+function vestingColumns(t: VestingTerms) {
+  return { cliff_months: t.cliffMonths, vesting_months: t.totalMonths, vesting_yearly_pct: t.yearlyPercentages };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +58,7 @@ export async function GET() {
       vestingStartDate: allocation.vesting_start_date ?? allocation.grant_date,
       terminationDate: allocation.termination_date ?? null,
       vestedShares: position.vested,
+      vesting: position.vestingApi,
       exercisedShares: position.exercised,
       lapsedShares: position.lapsed,
       forfeitedShares: position.forfeited,
@@ -61,7 +71,12 @@ export async function GET() {
       user: person ? { id: person.user_id, email: person.email, fullName: person.full_name } : null,
     };
   });
-  return NextResponse.json({ allocations, pool: poolUsage(rows, facts) });
+  return NextResponse.json({
+    allocations,
+    pool: poolUsage(rows, facts),
+    // Admin prompt: "N grants have no vesting: set it".
+    withoutVesting: allocations.filter((a) => !a.vesting.recorded).length,
+  });
 }
 
 export async function POST(request: Request) {
@@ -82,6 +97,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "status must be signed or promised" }, { status: 400 });
   const sharesNum = parseInt(String(shares), 10);
   if (!Number.isInteger(sharesNum) || sharesNum <= 0) return NextResponse.json({ error: "shares must be a positive integer" }, { status: 400 });
+  // Every new grant states its vesting (a template, Custom terms, or No vesting).
+  const vesting = vestingFromRequest(body.vesting);
+  if ("error" in vesting) return NextResponse.json({ error: vesting.error }, { status: 400 });
 
   const db = auth.ctx.db;
   // The holder must be a member of THIS company (the composite foreign key enforces it too).
@@ -101,6 +119,7 @@ export async function POST(request: Request) {
       equity_type: equityType,
       strike_price: strike.strike,
       vesting_start_date: grantDate,
+      ...vestingColumns(vesting.terms),
       status: (status as "signed" | "promised" | undefined) ?? "signed",
       grant_reference: typeof grantReference === "string" ? grantReference : null,
       updated_by: auth.actor,
@@ -156,28 +175,42 @@ export async function DELETE(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
-  let body: { id?: unknown; status?: unknown };
+  let body: { id?: unknown; status?: unknown; vesting?: unknown };
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
   const id = typeof body.id === "string" && UUID_RE.test(body.id) ? body.id : null;
-  if (!id || (body.status !== "signed" && body.status !== "promised"))
-    return NextResponse.json({ error: "id and status (signed | promised) are required" }, { status: 400 });
+  if (!id) return NextResponse.json({ error: "id and status (signed | promised) or vesting are required" }, { status: 400 });
 
+  let patch: Record<string, unknown>;
+  if (body.vesting !== undefined) {
+    const vesting = vestingFromRequest(body.vesting);
+    if ("error" in vesting) return NextResponse.json({ error: vesting.error }, { status: 400 });
+    patch = { ...vestingColumns(vesting.terms), change_reason: `Vesting set to ${vesting.templateId} from admin UI` };
+  } else if (body.status === "signed" || body.status === "promised") {
+    patch = { status: body.status, change_reason: `Status set to ${body.status} from admin UI` };
+  } else {
+    return NextResponse.json({ error: "id and status (signed | promised) or vesting are required" }, { status: 400 });
+  }
+
+  // Same path as every admin edit: ctx.db (pinned to the company), attribution columns for the audit trigger.
   const { data, error } = await auth.ctx.db
     .from("allocations")
     .update({
-      status: body.status,
+      ...patch,
       updated_by: auth.actor,
       changed_via: "admin-ui",
-      change_reason: `Status set to ${body.status} from admin UI`,
       updated_at: new Date().toISOString(),
     })
     .eq("id", id)
+    .is("cancelled_at", null)
     .select();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    console.error("[admin/allocations PATCH]", error.message);
+    return NextResponse.json({ error: "Could not update the grant" }, { status: 500 });
+  }
   if (!data?.length) return NextResponse.json({ error: "Allocation not found" }, { status: 404 });
   return NextResponse.json({ allocation: data[0] });
 }

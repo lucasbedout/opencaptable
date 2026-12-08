@@ -33,6 +33,7 @@ import {
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
 import { STRIKE_PRICE_REQUIRED, yearlyPercentagesFor } from "@/lib/vesting-defaults";
+import { vestingForApi } from "@/lib/vesting";
 import { missingFactsWarning } from "@/lib/missing-facts";
 import { grantName } from "@/lib/id-labels";
 import type { DbAllocation, DbAllocationUpdate, DbDocument, DbMember, Json } from "@/lib/database.types";
@@ -493,9 +494,11 @@ function summarizeHolder(profile: Pick<Holder, "id" | "email" | "full_name">, ro
       return {
         ...g,
         vestedShares: c?.vestedShares ?? 0,
-        effectiveTerms: c?.terms ?? null,
-        cliffDate: c ? toDateOnly(c.cliffDate) : null,
-        vestingEndDate: c ? toDateOnly(c.vestingEndDate) : null,
+        // lib/vesting.ts: recorded terms with their source, or { recorded: false }. Never a code fallback.
+        vesting: vestingForApi(c?.vesting ?? { recorded: false }),
+        effectiveTerms: c?.scheduleRecorded ? c.terms : null,
+        cliffDate: c?.scheduleRecorded ? toDateOnly(c.cliffDate) : null,
+        vestingEndDate: c?.scheduleRecorded ? toDateOnly(c.vestingEndDate) : null,
       };
     }),
   };

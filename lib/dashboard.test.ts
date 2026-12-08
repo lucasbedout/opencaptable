@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { calculateCombinedVestingScheduleData, calculateEquity, parseDateOnly } from "./calculations";
 import { defaultCompanyFacts } from "./default-facts";
+import { factsWithRecordedVesting } from "./test/facts-fixture";
 import type { ApiAllocation } from "./allocations";
 import { emptyStateFor, formatCompactMoney, hasOwnVestingTerms, pickScenario, toDashboardAllocations } from "./dashboard";
 
@@ -40,11 +41,12 @@ function manualRow(overrides: Partial<ApiAllocation> = {}): ApiAllocation {
 
 // A brand-new hosted company: nothing recorded in company_facts (no scenarios, no FD shares).
 const FRESH = defaultCompanyFacts();
+const RECORDED = factsWithRecordedVesting();
 const NOW = parseDateOnly("2026-12-07");
 
 describe("employee dashboard with a manual grant (QA blocker 1)", () => {
   it("null vesting fields + no company default: schedule not recorded, nothing assumed vested", () => {
-    const allocations = toDashboardAllocations([manualRow()], { defaultVestingRecorded: false });
+    const allocations = toDashboardAllocations([manualRow()], FRESH);
     expect(allocations).toHaveLength(1);
     expect(allocations[0].scheduleRecorded).toBe(false);
     const calc = calculateEquity({ allocations }, FRESH, NOW);
@@ -63,9 +65,9 @@ describe("employee dashboard with a manual grant (QA blocker 1)", () => {
   });
 
   it("null vesting fields + recorded company default: the default applies (schema contract)", () => {
-    const allocations = toDashboardAllocations([manualRow()], { defaultVestingRecorded: true });
+    const allocations = toDashboardAllocations([manualRow()], RECORDED);
     expect(allocations[0].scheduleRecorded).toBe(true);
-    const calc = calculateEquity({ allocations }, FRESH, NOW);
+    const calc = calculateEquity({ allocations }, RECORDED, NOW);
     // 33 full months on 12/48 with 25%/year: 25 + 25 + 9/12*25 = 68.75%
     expect(calc.vestedShares).toBe(825);
     expect(calc.anyScheduleRecorded).toBe(true);
@@ -73,25 +75,27 @@ describe("employee dashboard with a manual grant (QA blocker 1)", () => {
 
   it("own terms count as recorded even without a company default", () => {
     expect(hasOwnVestingTerms(manualRow({ vestingMonths: 36 }))).toBe(true);
-    expect(toDashboardAllocations([manualRow({ cliffMonths: 0 })], { defaultVestingRecorded: false })[0].scheduleRecorded).toBe(true);
+    expect(toDashboardAllocations([manualRow({ vestingMonths: 36, cliffMonths: 0 })], FRESH)[0].scheduleRecorded).toBe(true);
+    // A cliff alone does not say how long the grant vests: not recorded (never a made-up length).
+    expect(toDashboardAllocations([manualRow({ cliffMonths: 0 })], FRESH)[0].scheduleRecorded).toBe(false);
   });
 
   it("exercised shares still count as vested when the schedule is unknown", () => {
-    const allocations = toDashboardAllocations([manualRow({ exercisedShares: 200 })], { defaultVestingRecorded: false });
+    const allocations = toDashboardAllocations([manualRow({ exercisedShares: 200 })], FRESH);
     const calc = calculateEquity({ allocations }, FRESH, NOW);
     expect(calc.vestedShares).toBe(200);
     expect(calc.vestingPercentage).toBeCloseTo((200 / 1200) * 100);
   });
 
   it("a terminated grant with an unknown schedule forfeits nothing it cannot compute", () => {
-    const allocations = toDashboardAllocations([manualRow({ terminationDate: "2025-01-01" })], { defaultVestingRecorded: false });
+    const allocations = toDashboardAllocations([manualRow({ terminationDate: "2025-01-01" })], FRESH);
     expect(calculateEquity({ allocations }, FRESH, NOW).totalShares).toBe(1200);
   });
 
   it("tolerates a malformed payload instead of throwing", () => {
-    expect(toDashboardAllocations(null, { defaultVestingRecorded: false })).toEqual([]);
-    expect(toDashboardAllocations({ allocations: [] }, { defaultVestingRecorded: false })).toEqual([]);
-    expect(toDashboardAllocations([null, { id: "x" }], { defaultVestingRecorded: false })).toEqual([]);
+    expect(toDashboardAllocations(null, FRESH)).toEqual([]);
+    expect(toDashboardAllocations({ allocations: [] }, FRESH)).toEqual([]);
+    expect(toDashboardAllocations([null, { id: "x" }], FRESH)).toEqual([]);
   });
 
   it("no projection scenario recorded: pickScenario returns null (FutureProjector crashed on scenarios[-1])", () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveTerms, vestedSharesAt, parseDateOnly } from "@/lib/calculations";
 import { validateVestingTerms, type CompanyFacts } from "@/lib/company-facts";
 import { defaultCompanyFacts } from "@/lib/default-facts";
+import { factsWithRecordedVesting } from "@/lib/test/facts-fixture";
 import { guessMapping, normalizeRow, type ImportField, type ImportRow } from "./columns";
 import { STRIKE_REQUIRED, STRIKE_ZERO, duplicateProblems, grantArgsForRow } from "./validate";
 
@@ -14,14 +15,14 @@ function row(line: number, cells: unknown[], defaultType: "BSPCE" | "BSA" | "SO"
 }
 
 function withTiers(): CompanyFacts {
-  const f = defaultCompanyFacts();
+  const f = factsWithRecordedVesting();
   return {
     ...f,
     strikeTiers: [
       { beforeDate: "2025-06-01", strikePrice: 0.5, roundName: "Seed" },
       { beforeDate: null, strikePrice: 1.2, roundName: "Series A" },
     ],
-    provenance: { strike_tiers: { effectiveDate: "2025-01-01", sourceDocument: "board", createdBy: "admin:test" } },
+    provenance: { ...f.provenance, strike_tiers: { effectiveDate: "2025-01-01", sourceDocument: "board", createdBy: "admin:test" } },
   };
 }
 

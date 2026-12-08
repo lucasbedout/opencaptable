@@ -17,8 +17,8 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 vi.mock("@/lib/company-facts.server", async () => {
-  const { defaultCompanyFacts } = await import("@/lib/default-facts");
-  return { getCompanyFacts: async () => defaultCompanyFacts() };
+  const { factsWithRecordedVesting } = await import("@/lib/test/facts-fixture");
+  return { getCompanyFacts: async () => factsWithRecordedVesting() };
 });
 
 import { previewTool } from "@/lib/agent/approvals";

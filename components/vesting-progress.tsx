@@ -23,6 +23,8 @@ import {
   type Allocation,
 } from "@/lib/calculations";
 import { useCompanyFacts } from "@/components/company-facts-provider";
+import { allocationVesting } from "@/lib/calculations";
+import { describeVestingTerms } from "@/lib/vesting-templates";
 import { getChartColors, chartConfig } from "@/lib/chart-config";
 import { useBrand } from "@/components/company-brand";
 
@@ -36,7 +38,25 @@ interface VestingProgressProps {
 export function VestingProgress({ allocations, monthsEmployed }: VestingProgressProps) {
   const facts = useCompanyFacts();
   const { locale } = useBrand();
-  const VESTING_SCHEDULE = facts.defaultVesting;
+  // The year table shows the schedule of the earliest grant whose vesting is recorded (never a
+  // code default). The chart sums every recorded grant on its own terms.
+  const recorded = [...allocations]
+    .sort((a, b) => a.vestingStartDate.getTime() - b.vestingStartDate.getTime())
+    .map((a) => allocationVesting(a, facts))
+    .filter((v) => v.recorded);
+  const firstTerms = recorded[0]?.recorded ? recorded[0].terms : null;
+  const schedules = new Set(recorded.map((v) => (v.recorded ? describeVestingTerms(v.terms) : "")));
+  // Linear schedules get one equal row per year so the table still reads year by year.
+  const VESTING_SCHEDULE = firstTerms
+    ? {
+        ...firstTerms,
+        yearlyPercentages: firstTerms.yearlyPercentages.length
+          ? firstTerms.yearlyPercentages
+          : firstTerms.totalMonths >= 12 && firstTerms.totalMonths % 12 === 0
+            ? Array.from({ length: firstTerms.totalMonths / 12 }, () => Math.round((100 / (firstTerms.totalMonths / 12)) * 100) / 100)
+            : [],
+      }
+    : { cliffMonths: 0, totalMonths: 0, yearlyPercentages: [] as number[] };
   const { resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -246,14 +266,13 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
           <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-primary/5 p-3 border border-primary/10">
             <Info className="h-4 w-4 text-primary flex-shrink-0 mt-0.5" />
             <div className="text-xs">
-              <p className="font-medium text-foreground">Back-loaded vesting</p>
+              <p className="font-medium text-foreground">{firstTerms ? describeVestingTerms(firstTerms) : "Vesting not recorded"}</p>
               <p className="mt-1 text-muted-foreground">
                 {allocations.length > 1
-                  ? "The chart adds up all your grants, each vesting from its own start date. The table shows the standard schedule: "
-                  : "Standard schedule: "}
-                {VESTING_SCHEDULE.yearlyPercentages
-                  .map((_, i, arr) => `${arr.slice(0, i + 1).reduce((a, b) => a + b, 0)}% at year ${i + 1}`)
-                  .join(", ")}.
+                  ? `The chart adds up your grants whose vesting is recorded, each from its own start date. ${
+                      schedules.size > 1 ? "Your grants have different schedules; the table shows the first one." : "The table shows their schedule."
+                    }`
+                  : "The schedule written in your grant."}
               </p>
             </div>
           </div>

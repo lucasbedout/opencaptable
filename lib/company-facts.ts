@@ -67,7 +67,12 @@ export interface CompanyFacts {
   valuation: number;
   fullyDilutedShares: number;
   esopPoolShares: number;
-  defaultVesting: VestingTerms;
+  /**
+   * The company's recorded default vesting, or null when none is recorded. Never a code fallback:
+   * a grant without its own terms and without this default has no known schedule
+   * (see effectiveVesting in lib/vesting.ts).
+   */
+  defaultVesting: VestingTerms | null;
   strikeTiers: StrikeTier[];
   fundingRounds: FundingRound[];
   projectionScenarios: ProjectionScenario[];
@@ -109,10 +114,11 @@ export function validateVestingTerms(v: unknown): string | null {
   if (!v || typeof v !== "object") return "must be an object {cliffMonths, totalMonths, yearlyPercentages}";
   const t = v as Partial<VestingTerms>;
   if (!isNum(t.cliffMonths) || t.cliffMonths < 0) return "cliffMonths must be a number >= 0";
-  if (!isNum(t.totalMonths) || t.totalMonths <= 0) return "totalMonths must be a number > 0";
+  if (!isNum(t.totalMonths) || t.totalMonths < 0) return "totalMonths must be a number >= 0 (0 = no vesting, fully vested at grant)";
   if (t.cliffMonths > t.totalMonths) return "cliffMonths cannot exceed totalMonths";
   if (!Array.isArray(t.yearlyPercentages) || !t.yearlyPercentages.every(isNum))
     return "yearlyPercentages must be an array of numbers";
+  if (t.totalMonths === 0 && t.yearlyPercentages.length > 0) return "no vesting (totalMonths 0) takes no yearlyPercentages";
   if (t.yearlyPercentages.length > 0) {
     const sum = t.yearlyPercentages.reduce((a, b) => a + b, 0);
     if (Math.abs(sum - 100) > 0.01) return `yearlyPercentages must sum to 100 (got ${sum})`;
@@ -223,7 +229,7 @@ export function factsFromRows(rows: CompanyFactRow[], fallback: CompanyFacts, as
     valuation: pick("valuation", fallback.valuation),
     fullyDilutedShares: pick("fully_diluted_shares", fallback.fullyDilutedShares),
     esopPoolShares: pick("esop_pool_shares", fallback.esopPoolShares),
-    defaultVesting: pick("default_vesting", fallback.defaultVesting),
+    defaultVesting: pick<VestingTerms | null>("default_vesting", fallback.defaultVesting),
     strikeTiers: pick("strike_tiers", fallback.strikeTiers),
     fundingRounds: pick("funding_rounds", fallback.fundingRounds),
     projectionScenarios: pick("projection_scenarios", fallback.projectionScenarios),

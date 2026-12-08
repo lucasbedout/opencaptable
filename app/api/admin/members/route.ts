@@ -1,7 +1,8 @@
 // Members of the active company (owner / admin only, MFA when the company requires it).
 //   GET                                   -> members with role and departure (leaver status + date)
 //   PATCH  { memberId, role }             -> admin | holder (never the owner, never yourself)
-//   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference? } -> add a holder + first grant
+//   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference?, vesting } -> add a holder + first grant
+//          vesting (required): { template, cliffMonths?, totalMonths?, yearlyPercentages? } (lib/vesting-templates.ts)
 //   POST   { action: "invite", email, fullName?, role }                   -> invite by email (admin | holder)
 //   DELETE ?id=<user id>                  -> remove the membership (only without equity history)
 // Every query goes through ctx.db (company-scoped). A login may belong to other companies: it is
@@ -11,6 +12,7 @@ import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { allowedEmailDomains, domainsLabel, hasAllowedDomain } from "@/lib/auth-config";
 import { AccountError, ensureLogin, normalizeEmail } from "@/lib/accounts.server";
 import { resolveManualStrike } from "@/lib/vesting-defaults";
+import { vestingFromRequest } from "@/lib/vesting-templates";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
@@ -109,7 +111,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "fullName, email, shares, and vestingStartDate are required" }, { status: 400 });
     if (!Number.isInteger(shares) || shares <= 0) return NextResponse.json({ error: "Shares must be a positive number" }, { status: 400 });
   }
-  // First grant's strike: checked before the login is created so a refusal leaves nothing behind.
+  // First grant's vesting and strike: checked before the login is created so a refusal leaves nothing behind.
+  const vesting = invite ? null : vestingFromRequest(body.vesting);
+  if (vesting && "error" in vesting) return NextResponse.json({ error: vesting.error }, { status: 400 });
   let strikePrice = 0;
   if (!invite) {
     const facts = await getCompanyFacts(auth.ctx.companyId);
@@ -153,6 +157,9 @@ export async function POST(request: Request) {
     user_id: userId,
     grant_date: vestingStartDate,
     vesting_start_date: vestingStartDate,
+    ...(vesting && "terms" in vesting
+      ? { cliff_months: vesting.terms.cliffMonths, vesting_months: vesting.terms.totalMonths, vesting_yearly_pct: vesting.terms.yearlyPercentages }
+      : {}),
     shares,
     equity_type: "BSA",
     strike_price: strikePrice,

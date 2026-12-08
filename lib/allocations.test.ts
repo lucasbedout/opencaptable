@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { grantPosition, holderDeparture, terminationImpact } from "./allocations";
-import { defaultCompanyFacts } from "./default-facts";
+import { factsWithRecordedVesting } from "./test/facts-fixture";
 import { parseDateOnly } from "./calculations";
 import { grantRow } from "./test/allocation-fixture";
 
 // Default vesting of the fixture facts: 48 months, 12-month cliff, 25% a year (accrues monthly).
-const FACTS = { ...defaultCompanyFacts(), sharePrice: 10 };
+const FACTS = factsWithRecordedVesting({ sharePrice: 10 });
 const NOW = parseDateOnly("2026-01-01");
 
 describe("grantPosition", () => {
@@ -37,7 +37,7 @@ describe("grantPosition", () => {
 });
 
 describe("terminationImpact", () => {
-  const terms = FACTS.defaultVesting;
+  const terms = FACTS.defaultVesting!;
   it("shows what a departure date forfeits", () => {
     expect(terminationImpact(grantRow(), "2025-07-01", terms)).toEqual({
       grantId: grantRow().id,
