@@ -1,5 +1,5 @@
 import "server-only";
-import { clientIp, rateLimit } from "@/lib/rate-limit.server";
+import { clientIp, rateLimitCheck } from "@/lib/rate-limit.server";
 import type { AgentIdentity } from "./auth";
 
 // Rate limits for /api/mcp and /api/agent/*. Postgres fixed-window counters (public.rate_limit_hit,
@@ -8,12 +8,22 @@ import type { AgentIdentity } from "./auth";
 //   - unauthenticated (missing / bad token): ANON_LIMIT per window per client IP, so token guessing
 //     is slow. A bad token still gets its 401 until the IP is over the limit, then 429.
 // Like every limiter in this app it fails closed: if the counter cannot be reached, the call is refused.
+// That refusal is a 503 "service unavailable, retry" (R2-12), not a 429: the caller did nothing wrong.
 
 export const RATE_WINDOW_SECONDS = 60;
 export const AGENT_LIMIT = 60;
 export const ANON_LIMIT = 20;
 
-export type RateLimitDecision = { ok: true } | { ok: false; retryAfter: number; limit: number };
+/** Retry-After (seconds) when the limiter itself is unavailable. */
+export const UNAVAILABLE_RETRY_SECONDS = 5;
+
+export type RateLimitDecision =
+  | { ok: true }
+  | { ok: false; unavailable?: false; retryAfter: number; limit: number }
+  | { ok: false; unavailable: true; retryAfter: number };
+
+/** What the counter answers: true / "allowed" = allowed, false / "limited" = over the limit, "unavailable" = unreachable. */
+export type HitFn = (bucket: string, max: number, windowSeconds: number) => Promise<boolean | "allowed" | "limited" | "unavailable">;
 
 /** Seconds until the current fixed window (aligned on the epoch, like rate_limit_hit) ends. Pure. */
 export function retryAfterSeconds(windowSeconds: number, nowMs: number = Date.now()): number {
@@ -34,15 +44,25 @@ export async function checkAgentRateLimit(
   request: Request,
   channel: "mcp" | "api",
   agent: Pick<AgentIdentity, "id"> | null,
-  hit: (bucket: string, max: number, windowSeconds: number) => Promise<boolean> = rateLimit,
+  hit: HitFn = rateLimitCheck,
   nowMs: number = Date.now()
 ): Promise<RateLimitDecision> {
   const { bucket, limit } = agentBucket(channel, agent, clientIp(request));
-  if (await hit(bucket, limit, RATE_WINDOW_SECONDS)) return { ok: true };
+  let r: Awaited<ReturnType<HitFn>>;
+  try {
+    r = await hit(bucket, limit, RATE_WINDOW_SECONDS);
+  } catch {
+    r = "unavailable";
+  }
+  if (r === true || r === "allowed") return { ok: true };
+  if (r === "unavailable") return { ok: false, unavailable: true, retryAfter: UNAVAILABLE_RETRY_SECONDS };
   return { ok: false, retryAfter: retryAfterSeconds(RATE_WINDOW_SECONDS, nowMs), limit };
 }
 
+export const UNAVAILABLE_MESSAGE = "Service unavailable, retry in a few seconds.";
+
 /** Message shared by both routes. */
-export function rateLimitMessage(d: { retryAfter: number; limit: number }): string {
+export function rateLimitMessage(d: { retryAfter: number; limit?: number; unavailable?: boolean }): string {
+  if (d.unavailable) return UNAVAILABLE_MESSAGE;
   return `Too many requests: at most ${d.limit} per minute. Retry after ${d.retryAfter} seconds.`;
 }

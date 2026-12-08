@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { grantPosition, holderDeparture, terminationImpact } from "./allocations";
-import { defaultCompanyFacts } from "./default-facts";
+import { factsWithRecordedVesting } from "./test/facts-fixture";
 import { parseDateOnly } from "./calculations";
 import { grantRow } from "./test/allocation-fixture";
 
 // Default vesting of the fixture facts: 48 months, 12-month cliff, 25% a year (accrues monthly).
-const FACTS = { ...defaultCompanyFacts(), sharePrice: 10 };
+const FACTS = factsWithRecordedVesting({ sharePrice: 10 });
 const NOW = parseDateOnly("2026-01-01");
 
 describe("grantPosition", () => {
@@ -37,7 +37,7 @@ describe("grantPosition", () => {
 });
 
 describe("terminationImpact", () => {
-  const terms = FACTS.defaultVesting;
+  const terms = FACTS.defaultVesting!;
   it("shows what a departure date forfeits", () => {
     expect(terminationImpact(grantRow(), "2025-07-01", terms)).toEqual({
       grantId: grantRow().id,
@@ -47,6 +47,27 @@ describe("terminationImpact", () => {
       vestedAtTermination: 1800,
       forfeited: 3000,
       forfeitedBefore: 0,
+      vestingRecorded: true,
+    });
+  });
+
+  it("vesting not recorded (no own terms, no recorded default): forfeiture cannot be computed, nothing invented", () => {
+    expect(terminationImpact(grantRow(), "2025-07-01", null)).toMatchObject({
+      vestedAtTermination: null,
+      forfeited: null,
+      forfeitedBefore: 0,
+      vestingRecorded: false,
+    });
+    expect(terminationImpact(grantRow({ termination_date: "2025-07-01" }), null, null)).toMatchObject({
+      vestedAtTermination: 4800,
+      forfeited: 0,
+      forfeitedBefore: null,
+      vestingRecorded: false,
+    });
+    // Own terms are enough.
+    expect(terminationImpact(grantRow({ cliff_months: 0, vesting_months: 24, vesting_yearly_pct: [] }), "2025-01-01", null)).toMatchObject({
+      forfeited: 2400,
+      vestingRecorded: true,
     });
   });
 

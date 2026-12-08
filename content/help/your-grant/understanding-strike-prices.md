@@ -1,44 +1,49 @@
 ---
-title: "Understanding Your Strike Price"
-description: "What your strike price means for your grant"
+title: "Your strike price"
+description: "Where to find your strike price, how it was set, and what it means for your grant"
 order: 2
-tags: ["strike price", "grant", "value"]
+tags: ["strike price", "grant", "exercise cost"]
 ---
 
-Your strike price is locked in when your options are granted. It's the price you'll pay per share when you exercise.
+Your strike price is locked in on your grant date. It is what you pay per share to exercise. Here is how to read it and what it tells you.
 
-## {{short}} Strike Price Tiers
+## Where to find it
 
-> Figures in these examples are illustrative. Your real numbers (strike, share price, grants) are on your [dashboard](/dashboard).
+In your grant letter, next to the number of options and the grant date. If your company uses OpenCaptable, it is also on your dashboard for each grant.
 
-| Grant Date | Strike Price | Pool |
-|------------|--------------|------|
-| Before the 409A | €20 | Tier 1 (before the 409A) |
-| After the 409A | €60 | Tier 2 (after the 409A) |
+## How it was set
 
-## Finding Your Strike Price
+- **US**: at or above the fair market value from the company's latest [409A valuation](/help/the-basics/409a-valuation) on your grant date.
+- **France (BSPCE)**: at or above the price of the last capital increase in the six months before your grant, minus any discount the company can justify. See [BSPCE explained](/help/the-basics/bspce-explained).
 
-Check your **grant letter** or the [Equity Dashboard](/dashboard). The strike price is based on when your options were granted, not when you joined.
+It depends on the **grant date**, not your start date. If the board approved your grant after a new round or a new valuation, your strike price is likely higher than that of colleagues granted earlier. That is normal. Many companies have several strike prices in use at the same time.
 
-## What This Means
+## What it means for you
 
-If you have 500 shares at €20:
+Hypothetical example: 4,000 options at a $1.50 strike price.
 
-**At Seed (€150/share):**
-- Gross value: 500 × €150 = €75,000
-- Exercise cost: 500 × €20 = €10,000
-- Paper gain: **€65,000**
+**Cost to exercise everything:** 4,000 × $1.50 = $6,000
 
-**At hypothetical €1,000/share:**
-- Gross value: 500 × €1,000 = €500,000
-- Exercise cost: 500 × €20 = €10,000
-- Paper gain: **€490,000**
+| Sale price per share | Gross value | Exercise cost | Gain before tax |
+|---------------------|-------------|---------------|-----------------|
+| $1.50 | $6,000 | $6,000 | $0 |
+| $5.00 | $20,000 | $6,000 | $14,000 |
+| $20.00 | $80,000 | $6,000 | $74,000 |
 
-## Strike Price is Fixed
+If the company sells for less than your strike price per common share, your options are "underwater" and worth nothing.
 
-Your strike price **never changes**, even if:
+## It does not change
+
+Your strike price stays the same even if:
+
 - The company raises at a higher valuation
-- A 409A valuation increases
+- A new 409A or valuation comes out higher
 - Years pass
 
-This is what makes options valuable - you're buying at yesterday's price, not today's.
+That is the point of an option: you buy at the grant date price. The exception is a repricing, where the company cancels underwater options and grants new ones at today's lower price. It happens, but it is rare.
+
+## In OpenCaptable
+
+Your dashboard shows the strike price and exercise cost for each grant, and a what-if exit slider to see your gain at different sale prices. The [stock option calculator](https://opencaptable.dev/tools/stock-option-calculator) does the same math for any grant.
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._

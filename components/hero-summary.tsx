@@ -7,6 +7,7 @@ import { EquityCalculations } from "@/lib/calculations";
 import { formatCurrency, formatNumber, formatPercentage } from "@/lib/calculations";
 import { useCompanyFacts } from "@/components/company-facts-provider";
 import { useBrand } from "@/components/company-brand";
+import { returnLabel, valueSummary } from "@/lib/equity-display";
 
 interface HeroSummaryProps {
   calculations: EquityCalculations;
@@ -90,9 +91,12 @@ const StatCard = ({
 export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
   const brand = useBrand();
   const facts = useCompanyFacts();
-  const gainPercentage = calculations.exerciseCost > 0
-    ? ((calculations.totalGain / calculations.exerciseCost) * 100)
-    : 0;
+  // Headline = vested shares only. Unvested shares appear only under "if fully vested".
+  const v = valueSummary(calculations, facts.sharePrice);
+  const none = v.coverage === "none";
+  const priceNote = v.priceKnown ? "" : "Share price not recorded";
+  const vestedReturn = returnLabel(v.vestedGain, v.vestedCost, v.vestedValue);
+  const fullReturn = returnLabel(v.fullGain, v.fullCost, v.fullValue);
 
   return (
     <section>
@@ -110,18 +114,37 @@ export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
       </motion.div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {none ? (
+          <StatCard
+            label="Value if fully vested"
+            value={v.priceKnown ? formatCurrency(v.fullValue) : "-"}
+            subValue={priceNote || `Vesting not recorded · ${formatNumber(totalShares)} shares @ ${formatCurrency(facts.sharePrice)}`}
+            icon={Wallet}
+            delay={0.1}
+            gradient
+          />
+        ) : (
+          <StatCard
+            label="Value of vested shares"
+            value={v.priceKnown ? formatCurrency(v.vestedValue) : "-"}
+            subValue={
+              priceNote ||
+              `${formatNumber(v.vestedShares)} vested @ ${formatCurrency(facts.sharePrice)} · if fully vested ${formatCurrency(v.fullValue)}`
+            }
+            icon={Wallet}
+            delay={0.1}
+            gradient
+          />
+        )}
         <StatCard
-          label="Current Value"
-          value={formatCurrency(calculations.currentValue)}
-          subValue={`${formatNumber(totalShares)} shares @ ${formatCurrency(facts.sharePrice)}`}
-          icon={Wallet}
-          delay={0.1}
-          gradient
-        />
-        <StatCard
-          label="Total Gain"
-          value={formatCurrency(calculations.totalGain)}
-          subValue={`+${formatPercentage(gainPercentage, 0)} return`}
+          label={none ? "Gain if fully vested" : "Gain on vested shares"}
+          value={v.priceKnown ? formatCurrency(none ? v.fullGain : v.vestedGain) : "-"}
+          subValue={
+            !v.priceKnown
+              ? priceNote
+              : (none ? fullReturn : vestedReturn) ??
+                `After ${formatCurrency(none ? v.fullCost : v.vestedCost)} to exercise`
+          }
           icon={TrendingUp}
           delay={0.2}
         />
@@ -134,8 +157,14 @@ export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
         />
         <StatCard
           label="Vested"
-          value={`${formatNumber(calculations.vestedShares)}`}
-          subValue={`${formatPercentage(calculations.vestingPercentage, 0)} of ${formatNumber(totalShares)} shares`}
+          value={none ? "Not recorded" : formatNumber(calculations.vestedShares)}
+          subValue={
+            none
+              ? "Vesting schedule not on file"
+              : v.coverage === "some"
+                ? `of ${formatNumber(totalShares)} shares · ${v.unrecordedGrants} grant${v.unrecordedGrants === 1 ? "" : "s"} without vesting on file`
+                : `${formatPercentage(calculations.vestingPercentage, 0)} of ${formatNumber(totalShares)} shares`
+          }
           icon={Award}
           delay={0.4}
         />

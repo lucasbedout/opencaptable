@@ -11,9 +11,12 @@
 // Nothing is deleted: archiving hides a document from holders and from the default list, the row
 // and the file stay, and the owner can restore it.
 import { NextResponse } from "next/server";
+import { STATUS_FOR_KIND, dbErrorResponse } from "@/lib/api-errors";
+import { friendlyDbError } from "@/lib/storage-errors";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import type { TenantDb } from "@/lib/tenant-db";
 import { DocumentError, createUploadUrl, finalizeUpload, isFolder } from "@/lib/documents.server";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -43,7 +46,12 @@ async function addLink(supabase: TenantDb, documentId: string, target: Target, a
     .insert({ document_id: documentId, ...target, created_by: actor })
     .select("id")
     .single();
-  if (error) throw new DocumentError(error.message, 400);
+  if (error) {
+    // #23: the raw database text is logged, never returned.
+    console.error("[admin documents] link:", error.code, error.message);
+    const f = friendlyDbError(error);
+    throw new DocumentError(f.message, STATUS_FOR_KIND[f.kind]);
+  }
   return data.id;
 }
 
@@ -60,7 +68,7 @@ export async function GET(request: Request) {
   let cq = supabase.from("documents").select("id", { count: "exact", head: true }).not("archived_at", "is", null);
   if (!all) cq = cq.is("superseded_at", null);
   const [{ data: docs, error }, { count: archivedCount }] = await Promise.all([q, cq]);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin documents", error);
   const ids = (docs ?? []).map((d) => d.id);
   const { data: links } = ids.length
     ? await supabase.from("document_links").select("*").in("document_id", ids).is("removed_at", null)
@@ -71,6 +79,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const limited = await limitOr429(`admin-documents:${auth.ctx.companyId}`, 120, 3600);
   if (limited) return limited;
   let body: Record<string, unknown>;
@@ -123,7 +132,7 @@ export async function POST(request: Request) {
           .update({ removed_at: new Date().toISOString(), removed_by: auth.actor })
           .eq("id", linkId)
           .is("removed_at", null);
-        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        if (error) return dbErrorResponse("admin documents", error);
         return NextResponse.json({ ok: true });
       }
       case "archive":
@@ -139,7 +148,7 @@ export async function POST(request: Request) {
           .eq("id", documentId);
         uq = archive ? uq.is("archived_at", null) : uq.not("archived_at", "is", null);
         const { data, error } = await uq.select("id, archived_at");
-        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        if (error) return dbErrorResponse("admin documents", error);
         if (!data?.length)
           return NextResponse.json({ error: archive ? "Document not found or already archived" : "Document not found or not archived" }, { status: 404 });
         return NextResponse.json({ document: data[0] });

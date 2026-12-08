@@ -26,10 +26,12 @@ export function defaultYearlyPercentages(vestingMonths: number): number[] {
 export function yearlyPercentagesFor(
   vestingMonths: number | null | undefined,
   explicit: number[] | null | undefined,
-  companyDefault: Pick<VestingTerms, "yearlyPercentages">
+  companyDefault: Pick<VestingTerms, "yearlyPercentages"> | null | undefined
 ): number[] | undefined {
   if (explicit) return explicit;
   if (vestingMonths === null || vestingMonths === undefined) return undefined;
+  // No recorded company default: store the equal split for this length so the grant is complete.
+  if (!companyDefault) return defaultYearlyPercentages(vestingMonths);
   const d = companyDefault.yearlyPercentages;
   if (d.length === 0 || d.length * 12 === vestingMonths) return undefined;
   return defaultYearlyPercentages(vestingMonths);

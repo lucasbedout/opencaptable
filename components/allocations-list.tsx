@@ -1,5 +1,6 @@
 "use client";
 
+import { describeVestingTerms } from "@/lib/vesting-templates";
 import { motion } from "framer-motion";
 import { Layers } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -122,20 +123,20 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-muted-foreground">
                             {!allocation.scheduleRecorded
-                              ? "Vesting schedule not recorded"
+                              ? "Vesting not recorded"
                               : allocation.isCliffMet
                                 ? "Vesting"
                                 : `Cliff in ${cliffMonths}mo`}
                           </span>
                           <span className="font-medium text-foreground">
-                            {formatPercentage(allocation.vestingPercentage, 1)}
+                            {allocation.scheduleRecorded ? formatPercentage(allocation.vestingPercentage, 1) : "-"}
                           </span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/50">
                           <motion.div
                             className={`h-full ${isFirst ? "bg-primary" : "bg-muted-foreground"}`}
                             initial={{ width: 0 }}
-                            animate={{ width: `${Math.min(allocation.vestingPercentage, 100)}%` }}
+                            animate={{ width: `${allocation.scheduleRecorded ? Math.min(allocation.vestingPercentage, 100) : 0}%` }}
                             transition={{ duration: 0.5, delay: 0.2 + index * 0.1 }}
                           />
                         </div>
@@ -146,13 +147,13 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
                         <div>
                           <p className="text-xs text-muted-foreground">Vested</p>
                           <p className="text-sm font-medium text-success">
-                            {formatNumber(allocation.vestedShares)}
+                            {allocation.scheduleRecorded ? formatNumber(allocation.vestedShares) : "-"}
                           </p>
                         </div>
                         <div>
                           <p className="text-xs text-muted-foreground">Unvested</p>
                           <p className="text-sm font-medium text-muted-foreground">
-                            {formatNumber(allocation.unvestedShares)}
+                            {allocation.scheduleRecorded ? formatNumber(allocation.unvestedShares) : "-"}
                           </p>
                         </div>
                         <div>
@@ -173,7 +174,7 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
           <div className="pt-2 border-t border-border/50">
             <p className="text-xs text-muted-foreground">
               Each grant vests independently from its own start date.{" "}
-              {[...new Set(sortedAllocations.filter((a) => a.scheduleRecorded).map((a) => `${a.terms.totalMonths / 12} years (${a.terms.yearlyPercentages.length ? a.terms.yearlyPercentages.join("/") + "%" : "linear"}) with a ${a.terms.cliffMonths}-month cliff`))].join("; ") || "No vesting schedule recorded yet"}.
+              {[...new Set(sortedAllocations.filter((a) => a.scheduleRecorded).map((a) => describeVestingTerms(a.terms)))].join("; ") || "No vesting schedule recorded yet"}.
             </p>
           </div>
         </CardContent>

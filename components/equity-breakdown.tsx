@@ -8,6 +8,8 @@ import { useCompanyFacts } from "@/components/company-facts-provider";
 import { MILESTONES } from "@/lib/milestones";
 import { formatAmount } from "@/lib/pending-exercise";
 import { useBrand } from "@/components/company-brand";
+import { bspceSeniorityNotice } from "@/lib/equity-display";
+import { todayUTC } from "@/lib/calculations";
 
 interface EquityBreakdownProps {
   data: LegacyEquityData;
@@ -132,6 +134,9 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
     calculations.vestingPercentage,
     calculations.isCliffMet,
     data.equityType
+  ).filter(
+    // Vesting milestones ("Fully vested!", "50% vested!") only when a schedule is recorded.
+    (m) => calculations.anyScheduleRecorded || (m !== MILESTONES.fourYears && m !== MILESTONES.halfVested)
   );
 
   const facts = useCompanyFacts();
@@ -147,9 +152,12 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
   const multiGrant = calculations.allocations.length > 1;
   const pendingExerciseShares = calculations.allocations.reduce((sum, a) => sum + a.pendingExerciseShares, 0);
   const pendingExerciseAmount = calculations.allocations.reduce((sum, a) => sum + a.pendingExerciseAmount, 0);
-  const cumulative = facts.defaultVesting.yearlyPercentages
+  // Year markers: the first recorded grant's own yearly split (never a code default).
+  const cumulative = (firstGrant.scheduleRecorded ? firstGrant.terms.yearlyPercentages : [])
     .map((_, i, arr) => arr.slice(0, i + 1).reduce((a, b) => a + b, 0))
     .slice(0, -1);
+  const vestingKnown = calculations.anyScheduleRecorded;
+  const bspceNotice = bspceSeniorityNotice(calculations.allocations, todayUTC());
 
   return (
     <motion.div
@@ -302,11 +310,18 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
                 Vesting Progress
               </h4>
               <span className="text-sm font-medium text-foreground">
-                {formatPercentage(vestingProgressPercent, 1)}
-                {vestingProgressPercent >= 100 && " 🏆"}
+                {vestingKnown ? (
+                  <>
+                    {formatPercentage(vestingProgressPercent, 1)}
+                    {vestingProgressPercent >= 100 && " 🏆"}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">Vesting not recorded</span>
+                )}
               </span>
             </div>
 
+            {vestingKnown && (
             <div className="relative h-2 w-full overflow-hidden rounded-full bg-secondary">
               <motion.div
                 className="h-full bg-primary"
@@ -321,13 +336,14 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
                 ))}
               </div>
             </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div className="flex items-center gap-2">
                 {!calculations.anyScheduleRecorded ? (
                   <>
                     <AlertCircle className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="text-xs text-muted-foreground">Schedule not recorded</span>
+                    <span className="text-xs text-muted-foreground">Vesting not recorded</span>
                   </>
                 ) : calculations.isCliffMet ? (
                   <>
@@ -356,6 +372,7 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
               </div>
             </div>
 
+            {vestingKnown ? (
             <div className="grid grid-cols-2 gap-3 pt-2">
               <div className="rounded-lg bg-success/10 p-3 border border-success/20">
                 <p className="text-xs text-success font-medium">
@@ -374,18 +391,25 @@ export function EquityBreakdown({ data, calculations }: EquityBreakdownProps) {
                 </p>
               </div>
             </div>
+            ) : (
+              <p className="pt-2 text-xs text-muted-foreground">
+                Your vesting schedule is not on file yet, so no vested or unvested count is shown. Ask the{" "}
+                {brand.companyShortName} team to record it.
+              </p>
+            )}
 
-            {/* BSPCE 3-year reminder */}
-            {data.equityType === "BSPCE" && calculations.monthsEmployed < 36 && (
+            {/* BSPCE 3-year mark: real grant dates, recorded vesting only, no rate figures (they change). */}
+            {bspceNotice && (
               <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3 border border-border">
                 <div className="flex items-center gap-2.5">
                   <span className="text-xl">💰</span>
                   <div>
-                    <p className="text-xs text-foreground font-medium">
-                      BSPCE Tax Advantage
-                    </p>
+                    <p className="text-xs text-foreground font-medium">BSPCE and the 3-year mark</p>
                     <p className="text-xs text-muted-foreground">
-                      {36 - calculations.monthsEmployed} months until 30% tax rate (vs 47.2%)
+                      French tax on a BSPCE gain may be lower once you have 3 years at the company. Counting from your first
+                      BSPCE grant ({formatDateUTC(bspceNotice.since, "long", brand.locale)}), that is{" "}
+                      {formatDateUTC(bspceNotice.reachedOn, "long", brand.locale)} ({bspceNotice.monthsLeft} month
+                      {bspceNotice.monthsLeft === 1 ? "" : "s"}). An earlier start at the company counts. Not tax advice.
                     </p>
                   </div>
                 </div>

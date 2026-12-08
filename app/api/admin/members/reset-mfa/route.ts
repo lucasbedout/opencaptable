@@ -9,6 +9,7 @@
 // factor is per login and would drop for that company too.
 // No email is sent: the app has no transactional mail path (Supabase sends only sign-in links).
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { resetAuthorization } from "@/lib/mfa-recovery";
 import {
@@ -44,7 +45,7 @@ export async function POST(request: Request) {
     .select("user_id, email, full_name, role")
     .eq("user_id", targetId)
     .maybeSingle();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin reset-mfa", error);
 
   try {
     const targetCompanies = target ? (await loginCompanyRoles(targetId)).map((m) => m.companyId) : [];

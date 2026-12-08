@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { ACTIVE_COMPANY_COOKIE } from "@/lib/tenant";
-import { isSessionCookie } from "@/lib/auth-redirect";
+import { isSessionCookie, LOGOUT_REVOKE_TIMEOUT_MS, settleWithin } from "@/lib/auth-redirect";
 
 export const dynamic = "force-dynamic";
 
@@ -12,8 +12,11 @@ async function logout(request: Request) {
   const { origin } = new URL(request.url);
   try {
     const supabase = await createClient();
-    // Local scope: this browser only. Ends the session even if the token already expired.
-    await supabase.auth.signOut({ scope: "local" });
+    // Local scope: this browser only. Revoking the refresh token is a call to Supabase Auth; it is
+    // bounded so a slow or stuck call can never hold the redirect (sign-out used to spin > 45 s).
+    // The cookies are cleared below whatever happens.
+    const outcome = await settleWithin(supabase.auth.signOut({ scope: "local" }), LOGOUT_REVOKE_TIMEOUT_MS);
+    if (outcome === "timeout") console.warn("[logout] session revoke timed out, cookies cleared anyway");
   } catch (e) {
     console.error("[logout]", e);
   }

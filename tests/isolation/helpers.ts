@@ -15,7 +15,7 @@ function env(...names: string[]): string {
 export const SUPABASE_URL = env("OCT_TEST_SUPABASE_URL", "API_URL");
 export const ANON_KEY = env("OCT_TEST_ANON_KEY", "ANON_KEY");
 export const SERVICE_KEY = env("OCT_TEST_SERVICE_KEY", "SERVICE_ROLE_KEY");
-export const APP_URL = process.env.OCT_TEST_APP_URL?.trim() || "http://localhost:4022";
+export const APP_URL = process.env.OCT_TEST_APP_URL?.trim() || "http://localhost:3000";
 
 // Hard stop: this suite signs in as seed users and writes test rows. Never against a remote project.
 for (const u of [SUPABASE_URL, APP_URL]) {

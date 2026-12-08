@@ -14,6 +14,7 @@ import { brandFor } from "@/lib/brand.server";
 import { companyById } from "@/lib/tenant";
 import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
 import { checkAgentRateLimit, rateLimitMessage } from "@/lib/agent/rate-limit";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -36,7 +37,8 @@ function instructions(agent: AgentIdentity, brand: Brand) {
 - This token only sees and changes ${companyName}: the company comes from the token, never from tool arguments.
 - Start with get_cap_table: it lists holders, grants, company facts and data-quality warnings.
 ${writes}
-- At most 60 requests per minute per token. Over that the server answers HTTP 429 with Retry-After.
+- At most 60 requests per minute per token. Over that the server answers HTTP 429 with Retry-After. HTTP 503 with Retry-After means the service is briefly unavailable: retry.
+- A new grant states its vesting: vesting_template (standard_4y_1y_cliff is the most common) or cliff_months + vesting_months. Grants with no recorded vesting report "Vesting not recorded" and no vested figure.
 - Only write what a signed document (or a documented commitment, status "promised") states. Every write needs a reason and either source_document (where to find the document) or document_id.
 - Documents: upload the signed file with attach_document, then pass its document_id to the write so the change points to the real file. In approval mode the upload is a draft too: its document_id works in later drafts right away, and applying them applies the upload first. link_document attaches an existing file. search_documents / get_document read them.
 - Holders see the documents linked to their own grants and profile. Never link a document that concerns other people to a holder.
@@ -126,6 +128,13 @@ export async function POST(request: Request) {
   const agent = await authenticateAgent(request, "mcp");
   // Per token when authenticated, per IP otherwise. One HTTP request counts once (a batch holds at most 20).
   const limit = await checkAgentRateLimit(request, "mcp", agent);
+  if (!limit.ok && limit.unavailable) {
+    // The limiter (database) cannot be reached: a server-side problem, retry later. Not a 429.
+    return NextResponse.json(rpcError(null, -32603, rateLimitMessage(limit), { retry_after_seconds: limit.retryAfter }), {
+      status: 503,
+      headers: { "Retry-After": String(limit.retryAfter) },
+    });
+  }
   if (!limit.ok) {
     return NextResponse.json(rpcError(null, -32029, rateLimitMessage(limit), { retry_after_seconds: limit.retryAfter }), {
       status: 429,
@@ -142,6 +151,7 @@ export async function POST(request: Request) {
   // The company comes from the token only. Every tool call below is pinned to it (runTool).
   const company = await companyById(agent.companyId);
   if (!company) return NextResponse.json(rpcError(null, -32001, "Unauthorized"), { status: 401 });
+  kickWebhooks(agent.companyId);
   const brand = brandFor({ company });
 
   let body: unknown;

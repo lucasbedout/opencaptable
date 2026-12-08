@@ -1,63 +1,79 @@
 ---
 title: "Acquisition"
-description: "What happens when {{short}} is acquired"
+description: "What happens to your options and shares when your company is bought"
 order: 1
-tags: ["acquisition", "exit", "M&A"]
+tags: ["acquisition", "exit", "M&A", "acceleration"]
 ---
 
-An **acquisition** is when another company buys {{short}}. This is a liquidity event where your shares can become cash.
+An **acquisition** is when another company buys yours. For most startup employees, it is the most likely way equity turns into cash.
 
-## Types of Acquisitions
+## Types of deals
 
-### Cash Acquisition
-- Buyer pays cash for all shares
-- You receive cash for your vested shares (minus exercise cost)
-- Clean and simple
+### Cash
 
-### Stock Acquisition
-- Buyer pays with their own stock
-- Your {{short}} shares convert to buyer's shares
-- Liquidity depends on whether buyer is public/private
+- The buyer pays cash for the shares.
+- You receive cash for your vested options, minus the exercise cost.
+- Simple, and taxed right away.
+
+### Stock
+
+- The buyer pays with its own shares.
+- Your shares or options convert into the buyer's.
+- If the buyer is private, you may still have no way to sell.
 
 ### Mixed
-- Combination of cash and stock
-- Common in larger deals
 
-## What Happens to Your Options
+- Part cash, part stock. Common in larger deals.
+- Part of the price is often held back for months (an escrow or earn-out).
 
-| Status | What Happens |
+## What happens to your options
+
+| Status | Usual outcome |
 |--------|--------------|
-| Vested, not exercised | Usually exercised automatically at closing |
-| Vested, exercised | Converted to buyer's stock or cash |
-| Unvested | Depends on deal terms (may vest or convert) |
+| Vested, not exercised | Cashed out at closing (sale price minus strike price), or converted into buyer options |
+| Exercised shares | Paid like any other common share, in cash or buyer stock |
+| Unvested | Depends on the deal and your grant: converted into buyer options that keep vesting, accelerated, or in some cases cancelled |
 
-## Acceleration Clauses
+The deal documents decide. Your grant letter and plan say what the buyer is allowed to do.
 
-Some grants include **acceleration** provisions:
+## Acceleration
 
-- **Single trigger:** All options vest on acquisition
-- **Double trigger:** Options vest if you're terminated after acquisition
-- **No acceleration:** Normal vesting continues with new owner
+Some grants include **acceleration**, which makes unvested equity vest early:
 
-Check your grant agreement for your specific terms.
+- **Single trigger**: vests on the sale itself.
+- **Double trigger**: vests if the sale happens **and** you are let go (or your role shrinks) within a set period after it. More common.
+- **None**: you keep vesting on the original schedule with the buyer, if the buyer takes over the plan.
 
-## Example: Cash Acquisition
+Check your grant letter for the exact terms.
 
-{{short}} is acquired for €500M (€2,500 per share):
+## Hypothetical example: cash deal
 
-| Your Situation | Amount |
+Say a company is acquired and, after investors' [liquidation preferences](/help/exit-scenarios/liquidation), common shares receive $12.00 each.
+
+| Your situation | Amount |
 |----------------|--------|
-| Vested shares | 300 |
-| Share price | €2,500 |
-| Gross proceeds | €750,000 |
-| Exercise cost (€20 × 300) | €6,000 |
-| **Net proceeds** | **€744,000** |
+| Vested options | 3,000 |
+| Price per common share | $12.00 |
+| Gross proceeds | $36,000 |
+| Exercise cost (3,000 × $1.00) | $3,000 |
+| **Net proceeds before tax** | **$33,000** |
 
-(Before taxes)
+The headline price in the press is not the price per common share. Preferences, debt, fees and escrow come out first.
 
 ## Timeline
 
-1. **Announcement** - Deal is announced
-2. **Due diligence** - Buyer reviews {{short}}
-3. **Shareholder vote** - Approval required
-4. **Closing** - Transaction completes, you get paid
+1. **Letter of intent**: buyer and company agree on terms.
+2. **Due diligence**: the buyer checks the company, including the cap table.
+3. **Approval**: board and shareholders approve.
+4. **Closing**: the deal completes and payments go out.
+5. **Escrow release**: any held-back money is paid months later, if no claims come up.
+
+## Tax
+
+How you are taxed depends on your country, your instrument and when you exercised. In the US, a cash-out of options is usually taxed as ordinary income; shares held more than a year can get long-term capital gains rates. In France, BSPCE gains follow the split described in [BSPCE explained](/help/the-basics/bspce-explained). See [tax considerations](/help/administrative/tax-considerations).
+
+## In OpenCaptable
+
+The what-if exit slider on your dashboard shows what your grants could be worth at different sale prices.
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._

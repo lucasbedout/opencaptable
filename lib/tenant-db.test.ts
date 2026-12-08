@@ -24,6 +24,8 @@ vi.mock("@/lib/supabase/admin", () => ({
         download: async (...a: unknown[]) => (storageCalls.push({ op: "download", args: a }), { data: null, error: null }),
         createSignedUploadUrl: async (...a: unknown[]) => (storageCalls.push({ op: "upload-url", args: a }), { data: null, error: null }),
         createSignedUrl: async (...a: unknown[]) => (storageCalls.push({ op: "signed", args: a }), { data: null, error: null }),
+        list: async (...a: unknown[]) => (storageCalls.push({ op: "list", args: a }), { data: [], error: null }),
+        remove: async (...a: unknown[]) => (storageCalls.push({ op: "remove", args: a }), { data: [], error: null }),
       }),
     },
   }),
@@ -82,5 +84,22 @@ describe("tenantDb", () => {
     expect(() => db.storage.signedUrlForRow("b", { company_id: B, storage_path: "x" }, 60, "x")).toThrow(TenantError);
     await db.storage.download("b", `${A}/grant_letters/x.pdf`);
     expect(storageCalls.at(-1)).toEqual({ op: "download", args: [`${A}/grant_letters/x.pdf`] });
+  });
+
+  it("removes staged uploads of this company only, never a document's file (N3)", async () => {
+    const db = tenantDb(A);
+    const sha = "a".repeat(64);
+    await db.storage.removeStaged("b", [`${A}/staging/${sha}.csv`]);
+    expect(storageCalls.at(-1)).toEqual({ op: "remove", args: [[`${A}/staging/${sha}.csv`]] });
+    for (const bad of [
+      `${B}/staging/${sha}.csv`,
+      `${A}/import_source/1/x.csv`,
+      `${A}/register/1/x.csv`,
+      `${A}/staging/sub/x.csv`,
+      `${A}/staging/../register/x.csv`,
+      `${A}/staging/`,
+    ])
+      expect(() => db.storage.removeStaged("b", [`${A}/staging/${sha}.csv`, bad]), bad).toThrow(TenantError);
+    expect(() => db.storage.list("b", `${B}/staging`, { limit: 10, offset: 0 })).toThrow(TenantError);
   });
 });

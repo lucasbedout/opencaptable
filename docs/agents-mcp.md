@@ -15,7 +15,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | What | How |
 |---|---|
 | MCP endpoint | `<NEXT_PUBLIC_APP_URL>/api/mcp` (Streamable HTTP, bearer token) |
-| REST mirror | `GET /api/agent/tools`, `POST /api/agent/<tool_name>` with JSON args |
+| REST mirror | `GET /api/agent/tools`, `POST /api/agent/<tool_name>` with JSON args. Spec: `GET /api/openapi.json` |
 | Connect Claude Code | `claude mcp add --transport http equity <NEXT_PUBLIC_APP_URL>/api/mcp --header "Authorization: Bearer <token>"` |
 | First call | ask the agent to run `get_cap_table` and walk through the warnings |
 | New token (approval mode) | Owner: `/admin` → Company → Connected agents → Create token. Or `node --env-file=.env.prod bin/agent-token.mjs create <name> read write [--company <uuid>]` |
@@ -24,22 +24,24 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (25)
+### Tools (28)
 
 | Tool | Scope | What it does |
 |---|---|---|
-| `get_cap_table` | read | Facts in effect, every holder + grants + vesting, pool usage, data-quality warnings |
-| `get_holder` | read | One holder by email, all grants including cancelled, per-grant vesting |
-| `list_holders` | read | All profiles with active share counts |
-| `get_company_facts` | read | Facts in effect with provenance; `include_history` for every row |
+| `get_cap_table` | read | Facts in effect, every holder + grants + vesting, pool usage (same math as the admin screen), data-quality warnings |
+| `get_holder` | read | One holder by email, all grants including cancelled, per-grant figures and vesting |
+| `list_holders` | read | All profiles with the same share figures as `get_holder` |
+| `get_company_facts` | read | Facts in effect with provenance; `default_vesting` says "not recorded" when none is; `include_history` for every row |
 | `get_audit_log` | read | Writes (before/after, `via`, `approved_by`, `document_id`) and drafts (status, proposer, client, decider), newest first. `include_drafts: false` for writes only |
-| `search_documents` | read | Find documents by text, folder, grant or holder |
+| `search_documents` | read | Find documents by text, folder, grant or holder. Archived documents only with `include_archived: true` |
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
 | `get_change` | read | One proposed change: preview, status, the admin's note, the result |
+| `list_webhooks` | read | The company's outbound webhooks (URL, events, health) and the last 20 deliveries. Never a secret. Admins manage webhooks in /admin, see [webhooks.md](webhooks.md) |
+| `export_ocf` | read | The cap table as an OCF 1.2.0 package (manifest + files as JSON). Audited. See [ocf.md](ocf.md) |
 | `upsert_holder` | write | Add a holder to this company (login created if needed, no email sent) or rename them here |
 | `change_holder_email` | write | Move a holder to a new email; grants stay attached. Refused if the person belongs to another company |
-| `create_grant` | write | Record a grant from a signed or promised document |
+| `create_grant` | write | Record a grant from a signed or promised document. Vesting required: `vesting_template` or the terms |
 | `update_grant` | write | Correct or amend fields; previous values stay in the audit log |
 | `cancel_grant` | write | Soft-cancel (duplicates, never signed, forfeited) |
 | `set_termination` | write | Holder left: vesting stops, unvested shares forfeited |
@@ -53,6 +55,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
+| `export_cap_table` | read | The cap table as CSV text or JSON rows: one row per grant (`view: "grants"`) or per member (`view: "holders"`). Audited. See [REST API and OpenAPI](#rest-api-and-openapi) |
 
 The count above is checked by a test (`lib/agent/qa-fixes.test.ts`): add a row here when you add a tool.
 
@@ -65,13 +68,109 @@ drafts nothing. Fields already at the requested value are dropped from the chang
 `vesting_months` changes and the grant's yearly percentages no longer fit the new length, they
 fall back to the company default, or to linear when the default does not fit either.
 
+### REST API and OpenAPI
+
+Every MCP tool is also a REST endpoint: `POST /api/agent/<tool_name>` with the arguments as a JSON
+body and the same bearer token. The answer is `{"result": ...}`, or `{error, message}` with a status
+code.
+
+`GET /api/openapi.json` describes all of it as an OpenAPI 3.1 document: one operation per tool
+(request body = the tool's `inputSchema`, scope in the description and in `x-scope`), the error
+responses, the CSV exports, `/api/health`, and the public knowledge base on its own server
+(`https://opencaptable.dev/api/kb`). It is public, needs no token, holds no company data, and is
+generated at runtime from the tool definitions, so it always matches the server. Load it in any
+OpenAPI client (Swagger UI, Postman, an SDK generator) or give it to an agent.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_input` | Bad or unknown argument, body not JSON |
+| 401 | `unauthorized` | Missing, malformed, unknown or revoked token |
+| 403 | `forbidden` | The token lacks the scope (`read` or `write`) |
+| 404 | `not_found` | Unknown tool, or an id that is not in the token's company |
+| 409 | `conflict` | Duplicate or conflicting change |
+| 429 | `rate_limited` | Over 60 calls a minute. `Retry-After` header and `retry_after_seconds` |
+| 500 | `internal` | Unexpected error (logged on the server) |
+| 503 | `unavailable` | Database, storage or knowledge base down. `Retry-After` header |
+
+```bash
+APP=https://app.opencaptable.dev          # or your own NEXT_PUBLIC_APP_URL
+TOKEN=eqa_...                              # from /admin > Company > Connected agents
+
+# The spec (no token needed)
+curl -s $APP/api/openapi.json | jq '.paths | keys'
+
+# Tools this token may call
+curl -s -H "Authorization: Bearer $TOKEN" $APP/api/agent/tools | jq '.tools[].name'
+
+# Run a tool
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"email": "someone@example.com"}' $APP/api/agent/get_holder
+
+# The cap table as a CSV file (read scope)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"format": "csv"}' $APP/api/agent/export_cap_table | jq -r .result.csv > cap-table.csv
+```
+
+### Cap table export (CSV)
+
+- Admins: `/admin` → People & grants → **Export CSV** downloads
+  `<short-name>-cap-table-YYYY-MM-DD.csv` (`GET /api/admin/export/cap-table.csv`), one row per
+  active grant: holder name, email, type, grant reference, shares, grant date, vesting start, cliff
+  months, vesting months, yearly %, strike price, subscription price (BSA), vested today, exercised,
+  forfeited or lapsed, remaining, status, departure date. **Holders CSV**
+  (`GET /api/admin/export/holders.csv`) gives one row per member with the totals of their active
+  grants. Owner or admin only, with MFA when the company requires it.
+- Agents: `export_cap_table` (read scope) returns the same rows, `format: "csv"` (the file as text
+  in `result.csv`) or `"json"` (`result.rows`), `view: "grants"` or `"holders"`.
+- The figures are the ones the admin grants table shows (`grantPosition` in `lib/allocations.ts`).
+  Cliff, length and yearly % are the grant's own recorded terms: empty when the grant records none.
+- Format: UTF-8 with BOM (Excel shows accents right), comma separated, CRLF, RFC 4180 quoting. A
+  text cell starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`, so a name
+  can never run as a spreadsheet formula.
+- Every export is written to the audit log (`entity: "exports"`, who, when, which export, how many
+  rows) and shows in `/admin` → Activity. If that entry cannot be written, the export is refused
+  (503): no unaudited copy leaves the app.
+- A French "registre des mouvements de titres" export is not offered: the data model records grants
+  of BSPCE, BSA and options and their exercise, not share issues and transfers between
+  shareholders, which that register lists.
+
 ### Rate limits
 
 `/api/mcp` and `/api/agent/*` allow 60 requests per minute per token, and 20 per minute per IP for
 calls without a valid token. Over the limit the answer is HTTP 429 with `Retry-After` (seconds) and
 a JSON body (JSON-RPC error `-32029` on `/api/mcp`, `{"error": "rate_limited"}` on the REST mirror).
 The counters live in Postgres (`rate_limit_hit`), so they hold across serverless instances. If the
-counter cannot be reached the call is refused (fail closed).
+counter cannot be reached (database down) the call is refused (fail closed) with HTTP 503 and
+`Retry-After: 5` (JSON-RPC error `-32603` "Service unavailable, retry in a few seconds.", or
+`{"error": "unavailable"}` on the REST mirror), never a 429.
+
+### Figures, vesting and bounds
+
+- Share figures per grant come from one helper (`lib/agent/holder-figures.ts`, built on the admin
+  screen's `grantPosition`): granted, vested, exercised, lapsed, forfeited, remaining, held. The pool
+  is `lib/company-facts-pool.ts`, the same function the admin screen uses: granted minus lapsed minus
+  leavers' forfeited unvested shares; exercised shares stay used. `get_cap_table`, `get_holder`,
+  `list_holders` and the admin screen agree.
+- Vesting is never invented. A grant vests by its own terms or by the company's recorded
+  `default_vesting` fact. Without either, tools report `vesting: "not recorded"` and `vested: null`.
+- `create_grant` / `import_grant` require the vesting: `vesting_template` (the admin form templates
+  of `lib/vesting-templates.ts`: `standard_4y_1y_cliff`, `backloaded_4y_10_20_30_40`, `3y_1y_cliff`,
+  `no_vesting` = fully vested at grant, `custom` with the terms; or `company_default` when one is
+  recorded) or `cliff_months` + `vesting_months` (+ `vesting_yearly_pct`; 0 months and 0 cliff = no
+  vesting). `record_exercise` / `set_pending_exercise` on a grant without recorded vesting warn that
+  the vested check could not be made; a departure on such a grant shows "cannot be computed" for the
+  forfeiture in Drafted changes. The terms are stored on the
+  grant. A BSA needs `subscription_price` (0 only when given).
+- Bounds (`lib/validation.ts`, shared with the CSV import and the admin routes): share counts 1 to
+  2,147,483,647; dates 1900-01-01 to 2100-12-31; vesting and cliff 0 to 120 months, cliff at most the
+  length, yearly % each 0 to 100 summing to 100; strike, share price and FMV at most 1,000,000 per
+  share; valuation at most 1e13. A grant larger than the pool left or the fully diluted count is a
+  warning, not an error. A new grant to a holder with a departure date is flagged in the warnings and
+  the draft summary.
+- Names, references and notes are normalised (NFC, no control, bidi override or zero-width
+  characters, whitespace collapsed); HTML tags are removed from names. Screens render text, not HTML.
+  Document titles are normalised the same way and never path-like (`../../etc/passwd.pdf` is stored
+  as `passwd.pdf`); the default title is the cleaned file name.
 
 ### Errors
 
@@ -106,6 +205,11 @@ an AI model (the company's own key, or the free default capped per company per m
 lists the drafts, the rows skipped with their problems, and the totals by type compared with a
 "Total" line in the file or `expected_total_shares`. Nothing changes until an admin applies the
 batch in `/admin` → Drafted changes or `/onboarding/import`.
+
+Importing the same file again (same bytes, any name) or a row whose grant is already waiting in the
+inbox (same holder, type, quantity and grant date) drafts nothing for that row: it is skipped with
+"already drafted: ..." and counted in `totals.alreadyDrafted`. When applied, `import_grant` refuses
+a grant already recorded from the same import file, even with `allow_duplicate`.
 
 ### Attribution ("via MCP (Claude)")
 
@@ -193,7 +297,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 25 tools
+                    lib/agent/tools.ts  validation + the 28 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id
@@ -257,6 +361,8 @@ Full list: `.env.local.example`.
 |---|---|
 | MCP route | `app/api/mcp/route.ts` |
 | REST route | `app/api/agent/[tool]/route.ts` |
+| OpenAPI document | `lib/openapi.ts` (tests `lib/openapi.test.ts`), `app/api/openapi.json/route.ts` |
+| CSV export | `lib/export/*`, `lib/agent/tools-export.ts`, `app/api/admin/export/*` |
 | Tools + validation | `lib/agent/tools.ts` |
 | Approval inbox | `lib/agent/approvals.ts`, `app/api/admin/changes/route.ts`, `components/admin/changes-panel.tsx` |
 | Token auth | `lib/agent/auth.ts`; CLI `bin/agent-token.mjs` |

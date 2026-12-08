@@ -9,6 +9,8 @@ import { LlmKeyCard } from "@/components/admin/llm-key-card";
 import { formatDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
 import { missingFactsNotice } from "@/lib/missing-facts";
+import { describeVestingTerms } from "@/lib/vesting-templates";
+import { DefaultVestingCard } from "@/components/admin/default-vesting-card";
 
 export function CompanyPanel({
   facts,
@@ -34,7 +36,7 @@ export function CompanyPanel({
     {
       key: "default_vesting",
       label: "Default vesting",
-      value: `${facts.defaultVesting.totalMonths} months, ${facts.defaultVesting.cliffMonths}-month cliff, ${facts.defaultVesting.yearlyPercentages.join(" / ")}%`,
+      value: facts.defaultVesting ? describeVestingTerms(facts.defaultVesting) : "Not recorded",
     },
     {
       key: "strike_tiers",
@@ -161,6 +163,8 @@ export function CompanyPanel({
           )}
         </CardContent>
       </Card>
+
+      <DefaultVestingCard current={facts.provenance.default_vesting ? facts.defaultVesting : null} />
 
       <AgentsCard appUrl={appUrl} isOwner={isOwner} />
       <LlmKeyCard />

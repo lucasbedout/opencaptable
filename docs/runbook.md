@@ -62,13 +62,13 @@ supabase start --workdir /tmp/oct-local      # applies every migration + supabas
 supabase status --workdir /tmp/oct-local -o env > /tmp/oct-local/env.txt
 ```
 
-Run the app on port 4022 with the local keys (process env wins over `.env*` files):
+Run the app on port 3000 (the one local port everywhere) with the local keys (process env wins over `.env*` files):
 
 ```bash
 set -a; . /tmp/oct-local/env.txt; set +a
 NEXT_PUBLIC_SUPABASE_URL=$API_URL NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY \
-NEXT_PUBLIC_APP_URL=http://localhost:4022 HOSTED_MODE=true \
-SECRETS_ENCRYPTION_KEY=$(openssl rand -base64 32) pnpm exec next dev -p 4022
+NEXT_PUBLIC_APP_URL=http://localhost:3000 HOSTED_MODE=true \
+SECRETS_ENCRYPTION_KEY=$(openssl rand -base64 32) pnpm dev
 ```
 
 Self-host mode instead: drop `HOSTED_MODE` and set `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS=acme.test`
@@ -96,7 +96,8 @@ The proof that no company sees another. Local stack only: the suite refuses any 
 
 ```bash
 set -a; . /tmp/oct-local/env.txt; set +a     # API_URL, ANON_KEY, SERVICE_ROLE_KEY, MAILPIT_URL
-# app running on http://localhost:4022 with HOSTED_MODE=true (see above)
+# app running on http://localhost:3000 with HOSTED_MODE=true (see above).
+# Another port: OCT_TEST_APP_URL=http://localhost:<port> pnpm test:isolation
 pnpm test:isolation                            # rls + api + mcp + signup flow
 OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (needs AI_GATEWAY_API_KEY in the app)
 ```
@@ -219,8 +220,38 @@ it voids every saved recovery code: announce it, people regenerate theirs from `
 ## Environment
 
 Pull production env locally with `vercel env pull .env.local` (note: this can add a trailing
-literal `\n` to `NEXT_PUBLIC_SUPABASE_URL`; strip it in scripts). Required vars are listed in
-[`.env.local.example`](../.env.local.example).
+literal `\n` to `NEXT_PUBLIC_SUPABASE_URL`; strip it in scripts).
+
+Required vs optional: `lib/env.ts` is the single list (the README table "Self-host: deploy your own"
+follows it, `.env.local.example` explains each one). `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are checked once at startup
+(`instrumentation.ts` logs the missing names) and on every request (middleware): when one is
+missing, pages answer a 503 "Server not configured" page, API routes and `/api/health` a 503 JSON
+`{ error: "Server not configured: missing ...", missing: [names] }`. Values are never shown.
+
+## Self-host deploy
+
+Step by step in the README, section "Self-host: deploy your own": Supabase project, `supabase
+link`, `pnpm db:push`, Auth settings (Site URL, `https://<app>/api/auth/callback**`, the
+`supabase/templates/magic-link.html` template for Magic Link and Confirm signup, SMTP, TOTP),
+Vercel env, first admin, monitoring.
+
+## Staged import files
+
+An import upload (`/onboarding/import`) is kept as `<company_id>/staging/<sha256>.<ext>` in the
+`equity-documents` bucket while the admin previews it. It is not a document: no row, nobody can
+open it. Creating the drafts copies the bytes into a real document (folder `import_source`).
+
+- Documents are never deleted. Nothing below touches them.
+- `GET /api/cron/cleanup-staging` (Vercel Cron, daily at 04:30 UTC, `vercel.json`) deletes staged
+  objects last written more than 30 days ago whose hash is no document of that company (the admin
+  abandoned the preview, or rejected the drafts before any document was made). Code:
+  `lib/staging-cleanup.server.ts`; `tenantDb().storage.removeStaged` refuses any path outside
+  `<company>/staging/`.
+- It needs `CRON_SECRET` (Vercel sends `Authorization: Bearer <CRON_SECRET>`). Unset: the route
+  answers 503 and nothing is deleted. Wrong secret: 401.
+- Run it by hand: `curl -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/cron/cleanup-staging`
+  → `{ ok, companies, deleted, failed }`.
 
 ## Agent access (MCP)
 
@@ -258,7 +289,8 @@ No third-party service: errors stay in our own database.
     default `OpenCaptable alerts <alerts@mail.opencaptable.dev>`);
   - a JSON `{ "text": ... }` POST to `ALERT_WEBHOOK_URL` (a Slack incoming webhook works as is).
 - **Uptime:** `GET /api/health` answers 200 `{ ok, db, ms, release }` when the app and the database
-  respond, 503 otherwise. Point any uptime checker at it every minute.
+  respond, 503 otherwise (with `missing: [names]` when a required variable is not set). Point any
+  uptime checker at it every minute.
 
 Read recent errors:
 

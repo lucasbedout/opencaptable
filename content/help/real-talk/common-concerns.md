@@ -1,44 +1,46 @@
 ---
-title: "Common Concerns"
-description: "Honest answers to common equity worries"
+title: "Common concerns"
+description: "Straight answers to the equity questions people have but do not always ask"
 order: 1
-tags: ["concerns", "questions", "reality"]
+tags: ["concerns", "questions", "reality check"]
 ---
 
-Real talk about the questions everyone has but doesn't always ask.
+The questions everyone has about their equity, with straight answers.
 
 ## "Is my equity actually worth anything?"
 
-**Reality:** It depends. Your equity is worth something only if:
-1. {{short}} succeeds (exit at good valuation)
-2. The exit value exceeds investor preferences
-3. You stay long enough to vest
+It depends. Your equity is worth something only if:
 
-Ask the founders how they see the company's path to an exit: they can tell you more than any article.
+1. The company exits, through a sale or an IPO.
+2. The exit price is high enough to clear investors' [liquidation preferences](/help/exit-scenarios/liquidation).
+3. You stay long enough to vest, and you exercise in time if you leave.
+
+Ask the founders how they see the path to an exit, how much the company has raised and on what terms. They know more than any article.
 
 ## "What if the company fails?"
 
-**Reality:** You lose your unvested shares. If you exercised and paid for shares, you lose that money. This is startup equity risk.
+Your options are worth nothing. If you already exercised, the money you paid is gone.
 
-**Mitigation:** Don't exercise options with money you can't afford to lose.
+Do not exercise with money you cannot afford to lose.
 
-## "The strike price seems high"
+## "My strike price seems high"
 
-**Reality:** Compare your strike price to what investors paid:
-- Your strike (post-409A): €60
-- Investor price (Seed): €150
-- Your discount: 60%
+Compare it with what investors paid per share in the last round, not with what early employees paid. In the US, your strike price is usually well below the investor price, because investors get preferred shares with more rights. In France, the gap is often smaller.
 
-You're getting a significant discount on the same shares.
+People granted later almost always have a higher strike price. That is normal. See [your strike price](/help/your-grant/understanding-strike-prices).
 
 ## "Dilution will kill my percentage"
 
-**Reality:** Dilution is normal and expected. But focus on value, not percentage. A 0.18% stake in a €1B company is worth more than a 0.25% stake in a €50M company.
+Your percentage will go down. That is normal. What matters is whether the value of the company grows faster. 0.15% of a $1B company is worth far more than 0.25% of a $50M one. See [dilution](/help/the-basics/dilution).
 
 ## "I don't understand any of this"
 
-**Reality:** That's why we built this Help Center and the Dashboard. Keep reading, ask questions, and don't be afraid to ask HR or your manager.
+Most people don't, at first. Start with [what is equity?](/help/the-basics/what-is-equity) and the [glossary](/help/glossary/glossary-terms). Then ask your company. A founder who cannot explain your grant to you is a signal in itself.
 
-## "I'm nervous about leaving and losing unvested shares"
+## "I'm nervous about leaving and losing unvested equity"
 
-**Reality:** This is by design. Equity is meant to reward staying. But if you're leaving, you keep what you've vested. Focus on building your vested position.
+That is how vesting is designed: it rewards staying. If you leave, you keep what has vested, as long as you exercise in time. Know your vested amount and your deadline before you decide. See [what happens when you leave](/help/when-you-leave/what-happens-when-you-leave).
+
+## "Nobody tells me what my equity is worth"
+
+Ask for three numbers: your number of options, the total fully diluted shares, and the last price per share investors paid. With those you can do the math yourself. If your company uses OpenCaptable, your dashboard shows your grants, what has vested and a what-if exit slider.

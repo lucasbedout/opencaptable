@@ -21,7 +21,7 @@ import {
   type CompanyFactKey,
   type CompanyFacts,
 } from "@/lib/company-facts";
-import { calculateEquity, getStrikePrice, parseDateOnly, resolveTerms, toDateOnly, todayUTC, vestedSharesAt } from "@/lib/calculations";
+import { calculateAllocation, getStrikePrice, parseDateOnly, resolveTerms, toDateOnly, todayUTC, vestedSharesAt } from "@/lib/calculations";
 import {
   mergePendingExerciseInput,
   pendingAfterRecordedExercise,
@@ -32,7 +32,25 @@ import {
   type PendingExerciseState,
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
-import { STRIKE_PRICE_REQUIRED, yearlyPercentagesFor } from "@/lib/vesting-defaults";
+import { STRIKE_PRICE_REQUIRED } from "@/lib/vesting-defaults";
+import { poolUsage } from "@/lib/company-facts-pool";
+import {
+  MAX_PRICE_PER_SHARE,
+  MAX_VESTING_MONTHS,
+  bsaSubscriptionRule,
+  checkAmount,
+  checkDate,
+  checkFactBounds,
+  checkShareCount,
+  checkVestingBounds,
+  grantSizeWarnings,
+  normalizeDocumentTitle,
+  normalizeName,
+  normalizeText,
+} from "@/lib/validation";
+import { factsForAgent, resolveNewGrantVesting, VESTING_TEMPLATE_NAMES } from "./vesting-arg";
+import { effectiveVesting, grantVestingFromRow } from "@/lib/vesting";
+import { grantFigures, holderTotals } from "./holder-figures";
 import { missingFactsWarning } from "@/lib/missing-facts";
 import { grantName } from "@/lib/id-labels";
 import type { DbAllocation, DbAllocationUpdate, DbDocument, DbMember, Json } from "@/lib/database.types";
@@ -53,6 +71,10 @@ import type { AgentIdentity, AgentScope } from "./auth";
 
 import { ToolError, dbFail, documentFail } from "./tool-error";
 import { KNOWLEDGE_TOOLS } from "./knowledge";
+import { importVestingChoice } from "@/lib/import/validate";
+import { EXPORT_TOOLS } from "./tools-export";
+import { WEBHOOK_TOOLS } from "./tools-webhooks";
+import { OCF_TOOLS } from "./tools-ocf";
 
 export { ToolError } from "./tool-error";
 
@@ -129,7 +151,8 @@ function str(args: Args, key: string, required = false): string | undefined {
     return undefined;
   }
   if (typeof v !== "string") throw new ToolError(`${key} must be a string`);
-  const t = v.trim();
+  // NFC, no control / bidi override / zero-width characters, whitespace collapsed (lib/validation.ts).
+  const t = normalizeText(v, Number.MAX_SAFE_INTEGER);
   if (required && t.length === 0) throw new ToolError(`${key} is required`);
   if (t.length > 2000) throw new ToolError(`${key} is too long`);
   return t;
@@ -142,10 +165,12 @@ function dateArg(args: Args, key: string, required = false): string | undefined 
   if (v === undefined) return undefined;
   if (!DATE_RE.test(v) || isNaN(Date.parse(v)) || toDateOnly(parseDateOnly(v)) !== v)
     throw new ToolError(`${key} must be a real date in YYYY-MM-DD format`);
+  const range = checkDate(v, key);
+  if (range) throw new ToolError(range);
   return v;
 }
 
-function numArg(args: Args, key: string, opts: { required?: boolean; integer?: boolean; min?: number } = {}) {
+function numArg(args: Args, key: string, opts: { required?: boolean; integer?: boolean; min?: number; max?: number } = {}) {
   const v = args[key];
   if (v === undefined || v === null) {
     if (opts.required) throw new ToolError(`${key} is required`);
@@ -154,6 +179,28 @@ function numArg(args: Args, key: string, opts: { required?: boolean; integer?: b
   if (typeof v !== "number" || !Number.isFinite(v)) throw new ToolError(`${key} must be a number`);
   if (opts.integer && !Number.isInteger(v)) throw new ToolError(`${key} must be an integer`);
   if (opts.min !== undefined && v < opts.min) throw new ToolError(`${key} must be >= ${opts.min}`);
+  if (opts.max !== undefined && v > opts.max) throw new ToolError(`${key} is too large: at most ${opts.max.toLocaleString("en-US")}`);
+  return v;
+}
+
+/** A share count: safe integer between min and 2,147,483,647 (int4 columns). Clear message, never a DB failure. */
+function sharesArg(args: Args, key: string, opts: { required?: boolean; min?: number } = {}): number | undefined {
+  const v = args[key];
+  if (v === undefined || v === null) {
+    if (opts.required) throw new ToolError(`${key} is required`);
+    return undefined;
+  }
+  const err = checkShareCount(v, key, opts.min ?? 1);
+  if (err) throw new ToolError(err);
+  return v as number;
+}
+
+/** A price per share (exercise / subscription): finite, at most 1,000,000. */
+function priceArg(args: Args, key: string, opts: { required?: boolean; allowZero?: boolean } = {}): number | undefined {
+  const v = numArg(args, key, { required: opts.required });
+  if (v === undefined) return undefined;
+  const err = checkAmount(v, key, { max: MAX_PRICE_PER_SHARE, allowZero: opts.allowZero });
+  if (err) throw new ToolError(err);
   return v;
 }
 
@@ -161,6 +208,8 @@ function numArg(args: Args, key: string, opts: { required?: boolean; integer?: b
 function strikeArg(args: Args): number {
   const v = numArg(args, "strike_price", { required: true, min: 0 })!;
   if (v <= 0) throw new ToolError(`${STRIKE_PRICE_REQUIRED}: strike_price must be greater than 0 (the exercise price in the document)`);
+  if (v > MAX_PRICE_PER_SHARE)
+    throw new ToolError(`strike_price is too large: at most ${MAX_PRICE_PER_SHARE.toLocaleString("en-US")} per share. Check the document.`);
   return v;
 }
 
@@ -174,6 +223,18 @@ function emailArg(args: Args, key = "email"): string {
   const v = str(args, key, true).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new ToolError(`${key} must be an email address`);
   return v;
+}
+
+/** A person's name: normalised, HTML tags removed, at most 200 characters (lib/validation.ts). */
+function nameArg(args: Args, key: string): string {
+  const v = normalizeName(str(args, key, true));
+  if (!v) throw new ToolError(`${key} is required`);
+  return v;
+}
+
+/** R2-8: a new grant to a holder who left is flagged in the draft summary too. */
+function departureNote(departure: string | null): string {
+  return departure ? ` (warning: this holder left on ${departure})` : "";
 }
 
 function equityTypeArg(args: Args, key: string, required: boolean) {
@@ -389,26 +450,61 @@ async function rejectDuplicate(userId: string, equityType: "BSPCE" | "BSA" | "SO
     );
 }
 
+/**
+ * import_grant, defence in depth (R2-3): the same file imported twice must never record one grant
+ * twice. An active grant of this holder with the same type, quantity and grant date that cites the
+ * same source document was created by another draft of that file: refused, even with
+ * allow_duplicate (a genuinely separate grant does not come from the same row of the same file).
+ */
+async function rejectSameFileDuplicate(
+  userId: string,
+  row: { equity_type: "BSPCE" | "BSA" | "SO"; shares: number; grant_date: string; document_id: string | null }
+) {
+  if (!row.document_id) return;
+  const { data, error } = await db()
+    .from("allocations")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("equity_type", row.equity_type)
+    .eq("shares", row.shares)
+    .eq("grant_date", row.grant_date)
+    .eq("document_id", row.document_id)
+    .is("cancelled_at", null);
+  if (error) throw dbFail(error);
+  if ((data ?? []).length > 0)
+    throw new ToolError(
+      "This grant was already recorded from the same import file (same holder, type, quantity and grant date). Reject this draft.",
+      "conflict",
+      { existing: data }
+    );
+}
+
 /** Validate the grant fields of create_grant / import_grant. Returns the row to insert (without user_id). */
 async function grantFromArgs(args: Args, ctx: ToolContext) {
   const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
-  const shares = numArg(args, "shares", { required: true, integer: true, min: 1 })!;
+  const shares = sharesArg(args, "shares", { required: true })!;
   const equity_type = equityTypeArg(args, "equity_type", true)!;
   const grant_date = dateArg(args, "grant_date", true);
   const vesting_start_date = dateArg(args, "vesting_start_date") ?? grant_date;
   const signature_date = dateArg(args, "signature_date") ?? null;
   const strike_price = strikeArg(args);
-  const subscription_price = numArg(args, "subscription_price", { min: 0 });
-  if (equity_type === "BSA" && subscription_price === undefined)
-    throw new ToolError("subscription_price is required for a BSA (the price paid per warrant). Use 0 if none.");
+  if (has(args, "subscription_price") && args.subscription_price !== null && typeof args.subscription_price !== "number")
+    throw new ToolError("subscription_price must be a number");
+  // R2-5: one rule for agents and the CSV import (lib/validation.ts bsaSubscriptionRule).
+  const subscription = bsaSubscriptionRule(equity_type, args.subscription_price);
+  if ("error" in subscription) throw new ToolError(subscription.error);
   const status = (str(args, "status") ?? "signed") as "signed" | "promised";
   if (status !== "signed" && status !== "promised") throw new ToolError("status must be signed or promised");
+  const grant_reference = has(args, "grant_reference") ? normalizeName(str(args, "grant_reference")) || null : null;
 
   const facts = await getCompanyFacts(companyId());
+  // A new grant states its vesting: terms or a template. Nothing is defaulted silently.
   const terms = vestingTermsFromArgs(args);
-  terms.yearlyPercentages ??= yearlyPercentagesFor(terms.totalMonths, null, facts.defaultVesting);
-  const termsError = validateVestingTerms(resolveTerms(terms, facts.defaultVesting));
-  if (termsError) throw new ToolError(`vesting terms: ${termsError}`);
+  const vesting = resolveNewGrantVesting(
+    { template: str(args, "vesting_template"), cliffMonths: terms.cliffMonths, totalMonths: terms.totalMonths, yearlyPercentages: terms.yearlyPercentages },
+    facts
+  );
+  if ("error" in vesting) throw new ToolError(vesting.error);
 
   const row = {
     shares,
@@ -417,12 +513,12 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
     vesting_start_date,
     signature_date,
     strike_price,
-    subscription_price: subscription_price ?? 0,
+    subscription_price: subscription.value,
     status,
-    grant_reference: str(args, "grant_reference") ?? null,
-    cliff_months: terms.cliffMonths ?? null,
-    vesting_months: terms.totalMonths ?? null,
-    vesting_yearly_pct: terms.yearlyPercentages ?? null,
+    grant_reference,
+    cliff_months: vesting.cliffMonths,
+    vesting_months: vesting.totalMonths,
+    vesting_yearly_pct: vesting.yearlyPercentages,
     source_document,
     change_reason: reason,
     verified_at: status === "signed" ? new Date().toISOString() : null,
@@ -435,8 +531,33 @@ async function grantFromArgs(args: Args, ctx: ToolContext) {
   // No tiers recorded yet (only the neutral zero fallback): nothing to compare with.
   if (strikeTiersRecorded(facts) && Math.abs(tier.price - strike_price) > 0.005)
     warnings.push(`strike_price ${strike_price} differs from the ${tier.roundName} tier (${tier.price}) for ${grant_date}.`);
-  const label = `${shares.toLocaleString("en-US")} ${equity_type} (${status}, grant date ${grant_date}, strike ${strike_price})`;
-  return { row, warnings, label };
+  const label = `${shares.toLocaleString("en-US")} ${equity_type} (${status}, grant date ${grant_date}, strike ${strike_price}, vesting: ${vesting.description})`;
+  return { row, warnings, label, facts };
+}
+
+/**
+ * Warnings for a new grant, never blocking: more than the pool has left or than the recorded fully
+ * diluted count (pool math shared with the admin screen, lib/company-facts-pool.ts), and a holder
+ * who already left (R2-8). `departure` is the holder's latest departure date, for the summary.
+ */
+async function newGrantChecks(holderId: string | null, shares: number, facts: CompanyFacts): Promise<{ warnings: string[]; departure: string | null }> {
+  const { data, error } = await db().from("allocations").select("*").is("cancelled_at", null);
+  if (error) throw dbFail(error);
+  const rows = (data ?? []) as DbAllocation[];
+  const pool = poolUsage(rows, facts);
+  const warnings = grantSizeWarnings(shares, {
+    poolAvailable: pool.poolSize > 0 ? pool.available : null,
+    fullyDiluted: pool.fullyDilutedEntered || null,
+  });
+  const departures = holderId
+    ? rows.filter((r) => r.user_id === holderId && r.termination_date).map((r) => r.termination_date as string).sort()
+    : [];
+  const departure = departures.length ? departures[departures.length - 1] : null;
+  if (departure)
+    warnings.push(
+      `This holder left the company on ${departure} (departure date set on their grants). Check that a new grant is intended: it vests normally unless you set its termination_date too.`
+    );
+  return { warnings, departure };
 }
 
 async function getGrant(id: string): Promise<DbAllocation> {
@@ -468,37 +589,55 @@ async function grantLabel(g: DbAllocation): Promise<string> {
   return `${who}'s ${g.shares.toLocaleString("en-US")} ${g.equity_type}${g.grant_reference ? ` (${g.grant_reference})` : ""}`;
 }
 
+/**
+ * One holder: totals and per-grant figures from lib/agent/holder-figures.ts (the same helpers as the
+ * admin screen and the pool), so get_holder, list_holders and get_cap_table agree. A grant whose
+ * vesting is not recorded reports vestedShares null and vesting "not recorded".
+ */
 function summarizeHolder(profile: Pick<Holder, "id" | "email" | "full_name">, rows: DbAllocation[], facts: CompanyFacts) {
-  const grants = rows.map(dbToApi);
-  const active = grants.filter((g) => !g.cancelledAt);
-  const base = {
+  const totals = holderTotals(rows, facts);
+  const now = todayUTC();
+  let next: Date | null = null;
+  const grants = rows.map((r) => {
+    const api = dbToApi(r);
+    if (r.cancelled_at) return { ...api, vestedShares: 0, vesting: null, position: null };
+    const f = grantFigures(r, facts, now);
+    // lib/vesting.ts: recorded terms with their source, or { recorded: false }. Never a code fallback.
+    if (!f.vesting_recorded)
+      return { ...api, vestedShares: null, vesting: f.vesting, position: f, effectiveTerms: null, cliffDate: null, vestingEndDate: null };
+    const c = calculateAllocation(apiToAllocation(api), facts, now);
+    if (c.nextVestingMilestone && (!next || c.nextVestingMilestone < next)) next = c.nextVestingMilestone;
+    return {
+      ...api,
+      vestedShares: f.vested,
+      vesting: f.vesting,
+      position: f,
+      effectiveTerms: c.terms,
+      cliffDate: toDateOnly(c.cliffDate),
+      vestingEndDate: toDateOnly(c.vestingEndDate),
+    };
+  });
+  const fd = facts.fullyDilutedShares > 0 ? facts.fullyDilutedShares : 0;
+  return {
     email: profile.email,
     full_name: profile.full_name,
     holder_id: profile.id,
+    ...totals,
+    vested_pct: totals.vested_shares === null ? null : totals.total_shares > 0 ? Math.round((totals.vested_shares / totals.total_shares) * 10000) / 100 : 0,
+    ownership_pct: fd ? Math.round((totals.total_shares / fd) * 1000000) / 10000 : null,
+    next_vesting: next ? toDateOnly(next) : null,
+    grants,
   };
-  if (active.length === 0) {
-    return { ...base, total_shares: 0, vested_shares: 0, vested_pct: 0, next_vesting: null, grants: grants.map((g) => ({ ...g, vestedShares: 0 })) };
-  }
-  const calc = calculateEquity({ allocations: active.map(apiToAllocation) }, facts);
-  const byId = new Map(calc.allocations.map((c) => [c.id, c]));
-  return {
-    ...base,
-    total_shares: calc.totalShares,
-    vested_shares: calc.totalVestedShares,
-    vested_pct: Math.round(calc.combinedVestingPercentage * 100) / 100,
-    ownership_pct: Math.round(calc.percentageOwnership * 10000) / 10000,
-    next_vesting: calc.nextVestingMilestone ? toDateOnly(calc.nextVestingMilestone) : null,
-    grants: grants.map((g) => {
-      const c = byId.get(g.id);
-      return {
-        ...g,
-        vestedShares: c?.vestedShares ?? 0,
-        effectiveTerms: c?.terms ?? null,
-        cliffDate: c ? toDateOnly(c.cliffDate) : null,
-        vestingEndDate: c ? toDateOnly(c.vestingEndDate) : null,
-      };
-    }),
-  };
+}
+
+export const VESTING_UNKNOWN_FOR_EXERCISE =
+  "Vesting not recorded for this grant: the shares could not be checked against what was vested. Set it first with update_grant (cliff_months, vesting_months, vesting_yearly_pct).";
+
+/** Shares of a grant vested on a date, or null when its vesting is not recorded (never a code default). */
+function vestedOn(row: DbAllocation, facts: CompanyFacts, at: Date): number | null {
+  const v = effectiveVesting(grantVestingFromRow(row), facts);
+  if (!v.recorded) return null;
+  return vestedSharesAt(apiToAllocation(dbToApi(row)), v.terms, at);
 }
 
 function duplicateKey(g: Pick<ApiAllocation, "equityType" | "shares">, userId: string) {
@@ -526,25 +665,37 @@ const PROVENANCE_PROPS = {
 const DATE = { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" };
 
 const GRANT_FIELDS = {
-  shares: { type: "integer", minimum: 1, description: "Number of shares / warrants / options." },
+  shares: { type: "integer", minimum: 1, maximum: 2147483647, description: "Number of shares / warrants / options (1 to 2,147,483,647)." },
   equity_type: { type: "string", enum: [...EQUITY_TYPES] },
   grant_date: { ...DATE, description: "Board / grant date (decides the strike tier)." },
   vesting_start_date: { ...DATE, description: "Date vesting counts from. Defaults to grant_date." },
   signature_date: { ...DATE, description: "Date the holder signed." },
-  strike_price: { type: "number", exclusiveMinimum: 0, description: "Exercise price per share in EUR, as written in the document. Must be greater than 0." },
+  strike_price: { type: "number", exclusiveMinimum: 0, maximum: 1000000, description: "Exercise price per share in EUR, as written in the document. Must be greater than 0." },
   subscription_price: {
     type: "number",
     minimum: 0,
-    description: "Price paid per share to subscribe (BSA). 0 for BSPCE / SO.",
+    maximum: 1000000,
+    description: "Price paid per warrant to subscribe. Required for a BSA (pass 0 only if the warrants were issued for free). Defaults to 0 for BSPCE / SO.",
   },
   status: { type: "string", enum: ["signed", "promised"], description: "signed = executed document; promised = committed, not yet signed." },
   grant_reference: { type: "string", description: "Tranche / plan name, e.g. 'BSA 2026-2'." },
-  cliff_months: { type: "integer", minimum: 0, description: "Per-grant cliff. Omit to use the company default." },
-  vesting_months: { type: "integer", minimum: 1, description: "Per-grant total vesting length. Omit for the company default." },
+  cliff_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Cliff in months (0 to 120, at most vesting_months)." },
+  vesting_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Total vesting length in months (0 to 120; 0 = no vesting, fully vested at grant, cliff 0)." },
   vesting_yearly_pct: {
     type: "array",
-    items: { type: "number" },
-    description: "Per-year vesting %, e.g. [10,20,30,40]; [] = linear. Omit for the company default.",
+    items: { type: "number", minimum: 0, maximum: 100 },
+    description: "Per-year vesting %, e.g. [10,20,30,40], summing to 100; [] = linear.",
+  },
+};
+
+/** create_grant / import_grant only: a new grant states its vesting. */
+const NEW_GRANT_VESTING = {
+  vesting_template: {
+    type: "string",
+    enum: VESTING_TEMPLATE_NAMES,
+    description:
+      "Vesting of the grant, as an alternative to cliff_months / vesting_months / vesting_yearly_pct: standard_4y_1y_cliff (4 years, 1-year cliff, linear; the most common), backloaded_4y_10_20_30_40, 3y_1y_cliff, no_vesting (fully vested at grant), custom (with cliff_months / vesting_months / vesting_yearly_pct), company_default (the company's recorded default_vesting). " +
+      "Required unless the terms are passed: nothing is defaulted.",
   },
 };
 
@@ -595,12 +746,12 @@ const TOOL_DEFS: ToolDef[] = [
         .sort((a, b) => b.total_shares - a.total_shares);
 
       const active = rows.filter((r) => !r.cancelled_at).map((r) => ({ row: r, api: dbToApi(r) }));
-      // Lapsed shares leave the totals and go back to the pool.
-      const held = (g: { api: ApiAllocation }) => g.api.shares - g.api.lapsedShares;
-      const grantedActive = active.reduce((s, g) => s + held(g), 0);
+      // Pool and per-grant figures from the same helpers as the admin screen: lapsed shares and a
+      // leaver's forfeited unvested shares return to the pool, exercised shares stay used.
+      const pool = poolUsage(rows, facts);
+      const figures = new Map(active.map((g) => [g.api.id, grantFigures(g.row, facts)]));
+      const held = (g: { api: ApiAllocation }) => figures.get(g.api.id)?.held ?? 0;
       const signed = active.filter((g) => g.api.status === "signed").reduce((s, g) => s + held(g), 0);
-      const exercised = active.reduce((s, g) => s + g.api.exercisedShares, 0);
-      const lapsed = active.reduce((s, g) => s + g.api.lapsedShares, 0);
       const pendingExercise = active.reduce((s, g) => s + g.api.pendingExerciseShares, 0);
       const pendingExerciseAmountTotal =
         Math.round(active.reduce((s, g) => s + g.api.pendingExerciseAmount, 0) * 100) / 100;
@@ -617,6 +768,11 @@ const TOOL_DEFS: ToolDef[] = [
       const unverified = active.filter((g) => !g.api.verifiedAt);
       if (unverified.length)
         warnings.push(`${unverified.length} active grant(s) never verified against a signed document: ${unverified.map((g) => g.api.id).join(", ")}`);
+      const noVesting = active.filter((g) => !figures.get(g.api.id)?.vesting_recorded);
+      if (noVesting.length)
+        warnings.push(
+          `${noVesting.length} grant(s) have no vesting recorded (no terms of their own and no recorded company default): set it with update_grant (cliff_months, vesting_months, vesting_yearly_pct) or record default_vesting. No vested figure is shown for them: ${noVesting.map((g) => g.api.id).join(", ")}`
+        );
 
       const dupes = new Map<string, string[]>();
       for (const g of active) {
@@ -626,8 +782,7 @@ const TOOL_DEFS: ToolDef[] = [
       for (const ids of dupes.values()) {
         if (ids.length > 1) warnings.push(`Possible duplicate grants (same holder, type and share count): ${ids.join(", ")}`);
       }
-      if (grantedActive > facts.esopPoolShares)
-        warnings.push(`Active grants (${grantedActive}) exceed the ESOP pool (${facts.esopPoolShares}).`);
+      warnings.push(...pool.warnings);
       for (const g of strikeTiersRecorded(facts) ? active : []) {
         const expected = getStrikePrice(parseDateOnly(g.api.grantDate), facts.strikeTiers).price;
         if (Math.abs(expected - g.api.strikePrice) > 0.005)
@@ -639,7 +794,7 @@ const TOOL_DEFS: ToolDef[] = [
       if (orphan.length) warnings.push(`${orphan.length} grant(s) belong to no profile.`);
       for (const h of holders) {
         for (const g of h.grants) {
-          if (g.cancelledAt || g.pendingExerciseShares <= 0) continue;
+          if (g.cancelledAt || g.pendingExerciseShares <= 0 || g.vestedShares === null) continue;
           if (g.pendingExerciseShares > g.vestedShares)
             warnings.push(
               `Grant ${g.id}: ${g.pendingExerciseShares} shares are pending exercise but only ${g.vestedShares} are vested.`
@@ -649,18 +804,27 @@ const TOOL_DEFS: ToolDef[] = [
 
       return {
         as_of: toDateOnly(new Date()),
-        company_facts: facts,
+        company_facts: factsForAgent(facts),
         totals: {
-          active_granted_shares: grantedActive,
+          /** Shares on the letters of active grants, before lapses and forfeits. */
+          granted_shares: pool.granted,
+          /** Held: granted - lapsed - forfeited (what the pool counts as used). */
+          active_granted_shares: pool.used,
           signed_shares: signed,
-          promised_shares: grantedActive - signed,
-          exercised_shares: exercised,
-          lapsed_shares: lapsed,
+          promised_shares: pool.used - signed,
+          exercised_shares: pool.exercised,
+          lapsed_shares: pool.lapsed,
+          forfeited_shares: pool.forfeited,
           pending_exercise_shares: pendingExercise,
           pending_exercise_amount: pendingExerciseAmountTotal,
           by_type: byType,
-          esop_pool_shares: facts.esopPoolShares,
-          pool_remaining: facts.esopPoolShares - grantedActive,
+          esop_pool_shares: pool.poolSize,
+          pool_used: pool.used,
+          pool_remaining: pool.available,
+          pool_used_pct: pool.usedPct === null ? null : Math.round(pool.usedPct * 100) / 100,
+          fully_diluted_shares: pool.fullyDilutedEntered,
+          fully_diluted_computed: pool.fullyDilutedComputed,
+          grants_without_vesting: noVesting.length,
           holders: holders.length,
         },
         holders,
@@ -693,19 +857,37 @@ const TOOL_DEFS: ToolDef[] = [
     name: "list_holders",
     title: "List holders",
     scope: "read",
-    description: "Every profile (people who can log in or hold equity) with their active share count.",
+    description:
+      "Every profile (people who can log in or hold equity) with their share counts: active_shares is held today (granted minus lapsed minus a leaver's forfeited unvested shares), the same figure as get_holder total_shares. vested_shares is null when a grant's vesting is not recorded.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     handler: async () => {
       const supabase = db();
-      const [p, a] = await Promise.all([
+      const [p, a, facts] = await Promise.all([
         supabase.from("company_members").select("user_id, email, full_name, role").order("email"),
-        supabase.from("allocations").select("user_id, shares, cancelled_at"),
+        supabase.from("allocations").select("*").is("cancelled_at", null),
+        getCompanyFacts(companyId()),
       ]);
       if (p.error) throw dbFail(p.error);
       if (a.error) throw dbFail(a.error);
+      const rows = (a.data ?? []) as DbAllocation[];
+      // Same figures as get_holder (lib/agent/holder-figures.ts): a leaver's forfeited shares are not held.
       return p.data.map((h) => {
-        const mine = a.data.filter((x) => x.user_id === h.user_id && !x.cancelled_at);
-        return { email: h.email, full_name: h.full_name, role: h.role, active_grants: mine.length, active_shares: mine.reduce((s, x) => s + x.shares, 0) };
+        const t = holderTotals(rows.filter((x) => x.user_id === h.user_id), facts);
+        return {
+          email: h.email,
+          full_name: h.full_name,
+          role: h.role,
+          active_grants: t.active_grants,
+          active_shares: t.total_shares,
+          granted_shares: t.granted_shares,
+          vested_shares: t.vested_shares,
+          exercised_shares: t.exercised_shares,
+          lapsed_shares: t.lapsed_shares,
+          forfeited_shares: t.forfeited_shares,
+          remaining_shares: t.remaining_shares,
+          grants_without_vesting: t.grants_without_vesting,
+          vesting: t.vesting_note,
+        };
       });
     },
   },
@@ -721,7 +903,9 @@ const TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
     },
     handler: async (args) => {
-      const facts = await getCompanyFacts(companyId());
+      // default_vesting says "not recorded" unless the company recorded one: the code fallback is
+      // never presented as the company's vesting.
+      const facts = factsForAgent(await getCompanyFacts(companyId()));
       if (args.include_history !== true) return facts;
       const { data, error } = await db().from("company_facts").select("*").order("key").order("effective_date", { ascending: false });
       if (error) throw dbFail(error);
@@ -780,7 +964,7 @@ const TOOL_DEFS: ToolDef[] = [
     title: "Search documents",
     scope: "read",
     description:
-      "Find documents in the store by text (title, file name), folder, grant or holder. Returns metadata and links, newest first. Superseded versions are excluded unless include_superseded.",
+      "Find documents in the store by text (title, file name), folder, grant or holder. Returns metadata and links, newest first. Superseded versions are excluded unless include_superseded; archived documents are excluded unless include_archived.",
     inputSchema: {
       type: "object",
       properties: {
@@ -789,6 +973,7 @@ const TOOL_DEFS: ToolDef[] = [
         grant_id: { type: "string" },
         holder_email: { type: "string" },
         include_superseded: { type: "boolean" },
+        include_archived: { type: "boolean", description: "Include documents an owner archived (default false)." },
         limit: { type: "integer", minimum: 1, maximum: 200 },
       },
       additionalProperties: false,
@@ -824,6 +1009,7 @@ const TOOL_DEFS: ToolDef[] = [
         q = q.eq("folder", folder);
       }
       if (args.include_superseded !== true) q = q.is("superseded_at", null);
+      if (args.include_archived !== true) q = q.is("archived_at", null);
       const { data, error } = await q;
       if (error) throw dbFail(error);
       const docs = data as DbDocument[];
@@ -915,7 +1101,7 @@ const TOOL_DEFS: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const email = emailArg(args);
-      const fullName = str(args, "full_name", true);
+      const fullName = nameArg(args, "full_name");
       const reason = str(args, "reason", true);
       const hasProvenance = has(args, "source_document") || has(args, "document_id");
       const prov = hasProvenance ? await provenanceArgs(args, ctx) : null;
@@ -1015,6 +1201,7 @@ const TOOL_DEFS: ToolDef[] = [
       properties: {
         email: { type: "string" },
         ...GRANT_FIELDS,
+        ...NEW_GRANT_VESTING,
         allow_duplicate: { type: "boolean" },
         ...PROVENANCE_PROPS,
       },
@@ -1023,10 +1210,12 @@ const TOOL_DEFS: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const holder = await requireHolder(emailArg(args));
-      const { row, warnings, label } = await grantFromArgs(args, ctx);
+      const { row, warnings, label, facts } = await grantFromArgs(args, ctx);
       if (args.allow_duplicate !== true) await rejectDuplicate(holder.id, row.equity_type, row.shares);
+      const checks = await newGrantChecks(holder.id, row.shares, facts);
+      warnings.push(...checks.warnings);
       stage(ctx, {
-        summary: `Grant ${label} to ${holder.full_name ?? holder.email}`,
+        summary: `Grant ${label} to ${holder.full_name ?? holder.email}${departureNote(checks.departure)}`,
         entity: "allocations",
         entityId: null,
         before: null,
@@ -1052,6 +1241,7 @@ const TOOL_DEFS: ToolDef[] = [
         email: { type: "string" },
         full_name: { type: "string" },
         ...GRANT_FIELDS,
+        ...NEW_GRANT_VESTING,
         allow_duplicate: { type: "boolean" },
         ...PROVENANCE_PROPS,
       },
@@ -1060,12 +1250,15 @@ const TOOL_DEFS: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const email = emailArg(args);
-      const fullName = str(args, "full_name", true);
-      const { row, warnings, label } = await grantFromArgs(args, ctx);
+      const fullName = nameArg(args, "full_name");
+      const { row, warnings, label, facts } = await grantFromArgs(args, ctx);
       const existing = await findHolder(email);
+      if (existing) await rejectSameFileDuplicate(existing.id, row);
       if (existing && args.allow_duplicate !== true) await rejectDuplicate(existing.id, row.equity_type, row.shares);
+      const checks = await newGrantChecks(existing?.id ?? null, row.shares, facts);
+      warnings.push(...checks.warnings);
       stage(ctx, {
-        summary: `${existing ? "" : `Add holder ${fullName} <${email}>, then grant`}${existing ? "Grant" : ""} ${label} to ${existing?.full_name ?? fullName}`,
+        summary: `${existing ? "" : `Add holder ${fullName} <${email}>, then grant`}${existing ? "Grant" : ""} ${label} to ${existing?.full_name ?? fullName}${departureNote(checks.departure)}`,
         entity: "allocations",
         entityId: null,
         before: null,
@@ -1109,7 +1302,7 @@ const TOOL_DEFS: ToolDef[] = [
             signature_date: { ...GRANT_FIELDS.signature_date, type: ["string", "null"], description: "Date the holder signed. null clears." },
             grant_reference: { ...GRANT_FIELDS.grant_reference, type: ["string", "null"], description: "Tranche / plan name. null clears." },
             cliff_months: { ...GRANT_FIELDS.cliff_months, type: ["integer", "null"], description: "Per-grant cliff. null = company default." },
-            vesting_months: { ...GRANT_FIELDS.vesting_months, type: ["integer", "null"], description: "Per-grant vesting length. null = company default." },
+            vesting_months: { ...GRANT_FIELDS.vesting_months, type: ["integer", "null"], description: "Per-grant vesting length (0 to 120; 0 = no vesting). null = company default." },
             vesting_yearly_pct: { ...GRANT_FIELDS.vesting_yearly_pct, type: ["array", "null"], description: "Per-year vesting %; [] = linear; null = company default." },
             termination_date: { ...DATE, type: ["string", "null"], description: "Vesting stops at this date. null clears." },
           },
@@ -1130,25 +1323,30 @@ const TOOL_DEFS: ToolDef[] = [
       if (current.cancelled_at) throw new ToolError("Grant is cancelled. Create a new grant instead.", "conflict");
 
       const patch: DbAllocationUpdate = {};
-      if (has(c, "shares")) patch.shares = numArg(c, "shares", { required: true, integer: true, min: 1 });
+      if (has(c, "shares")) patch.shares = sharesArg(c, "shares", { required: true });
       if (has(c, "equity_type")) patch.equity_type = equityTypeArg(c, "equity_type", true);
       if (has(c, "grant_date")) patch.grant_date = dateArg(c, "grant_date", true);
       if (has(c, "vesting_start_date")) patch.vesting_start_date = dateArg(c, "vesting_start_date", true);
       if (has(c, "signature_date")) patch.signature_date = c.signature_date === null ? null : dateArg(c, "signature_date", true);
       if (has(c, "strike_price")) patch.strike_price = strikeArg(c);
-      if (has(c, "subscription_price")) patch.subscription_price = numArg(c, "subscription_price", { required: true, min: 0 });
+      if (has(c, "subscription_price")) patch.subscription_price = priceArg(c, "subscription_price", { required: true, allowZero: true });
       if (has(c, "status")) {
         const s = str(c, "status", true);
         if (s !== "signed" && s !== "promised") throw new ToolError("status must be signed or promised");
         patch.status = s;
       }
-      if (has(c, "grant_reference")) patch.grant_reference = c.grant_reference === null ? null : str(c, "grant_reference", true);
+      if (has(c, "grant_reference")) patch.grant_reference = c.grant_reference === null ? null : normalizeName(str(c, "grant_reference", true)) || null;
       if (has(c, "termination_date")) patch.termination_date = c.termination_date === null ? null : dateArg(c, "termination_date", true);
       for (const [argKey, col] of [
         ["cliff_months", "cliff_months"],
         ["vesting_months", "vesting_months"],
       ] as const) {
-        if (has(c, argKey)) patch[col] = c[argKey] === null ? null : numArg(c, argKey, { required: true, integer: true, min: argKey === "cliff_months" ? 0 : 1 });
+        if (has(c, argKey))
+          patch[col] = c[argKey] === null ? null : numArg(c, argKey, { required: true, integer: true, min: 0, max: MAX_VESTING_MONTHS });
+      }
+      if (has(c, "vesting_yearly_pct") && Array.isArray(c.vesting_yearly_pct)) {
+        const bounds = checkVestingBounds({ yearlyPercentages: c.vesting_yearly_pct as number[] });
+        if (bounds) throw new ToolError(`vesting terms: ${bounds}`);
       }
       if (has(c, "vesting_yearly_pct")) patch.vesting_yearly_pct = c.vesting_yearly_pct === null ? null : vestingTermsFromArgs(c).yearlyPercentages;
 
@@ -1355,10 +1553,10 @@ const TOOL_DEFS: ToolDef[] = [
       if (current.cancelled_at) throw new ToolError("Grant is cancelled.", "conflict");
 
       const exercised = has(args, "exercised_shares")
-        ? numArg(args, "exercised_shares", { required: true, integer: true, min: 0 })!
+        ? sharesArg(args, "exercised_shares", { required: true, min: 0 })!
         : current.exercised_shares ?? 0;
       const lapsed = has(args, "lapsed_shares")
-        ? numArg(args, "lapsed_shares", { required: true, integer: true, min: 0 })!
+        ? sharesArg(args, "lapsed_shares", { required: true, min: 0 })!
         : current.lapsed_shares ?? 0;
       if (exercised + lapsed > current.shares)
         throw new ToolError(
@@ -1370,7 +1568,7 @@ const TOOL_DEFS: ToolDef[] = [
       if (lapsed > 0 && !lapsed_date) throw new ToolError("lapsed_date is required when lapsed_shares > 0");
       const exercise_price =
         exercised > 0
-          ? numArg(args, "exercise_price", { min: 0 }) ?? (current.exercise_price != null ? Number(current.exercise_price) : Number(current.strike_price))
+          ? priceArg(args, "exercise_price", { allowZero: true }) ?? (current.exercise_price != null ? Number(current.exercise_price) : Number(current.strike_price))
           : null;
 
       const pendingResult = pendingAfterRecordedExercise(pendingPosition(current), { exercisedShares: exercised, lapsedShares: lapsed });
@@ -1380,10 +1578,9 @@ const TOOL_DEFS: ToolDef[] = [
       // Exercising more than was vested at that date is unusual (early exercise): allowed, but flagged.
       const warnings: string[] = [];
       if (exercised > 0 && exercise_date) {
-        const facts = await getCompanyFacts(companyId());
-        const alloc = apiToAllocation(dbToApi(current));
-        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), parseDateOnly(exercise_date));
-        if (exercised > vestedThen)
+        const vestedThen = vestedOn(current, await getCompanyFacts(companyId()), parseDateOnly(exercise_date));
+        if (vestedThen === null) warnings.push(VESTING_UNKNOWN_FOR_EXERCISE);
+        else if (exercised > vestedThen)
           warnings.push(`${exercised} exercised but only ${vestedThen} were vested on ${exercise_date}. Check the document (early exercise?).`);
       }
 
@@ -1469,7 +1666,7 @@ const TOOL_DEFS: ToolDef[] = [
       const id = uuidArg(args, "grant_id");
       const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       if (!has(args, "pending_shares")) throw new ToolError("pending_shares is required");
-      const pendingShares = numArg(args, "pending_shares", { required: true, integer: true, min: 0 })!;
+      const pendingShares = sharesArg(args, "pending_shares", { required: true, min: 0 })!;
       const current = await getGrant(id);
       if (current.cancelled_at) throw new ToolError("Grant is cancelled.", "conflict");
 
@@ -1503,11 +1700,10 @@ const TOOL_DEFS: ToolDef[] = [
 
       const warnings: string[] = [];
       if (resolved.state.pendingExerciseShares > 0) {
-        const facts = await getCompanyFacts(companyId());
-        const alloc = apiToAllocation(dbToApi(current));
         const asOf = resolved.state.pendingExerciseDate ? parseDateOnly(resolved.state.pendingExerciseDate) : todayUTC();
-        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), asOf);
-        if (resolved.state.pendingExerciseShares > vestedThen) {
+        const vestedThen = vestedOn(current, await getCompanyFacts(companyId()), asOf);
+        if (vestedThen === null) warnings.push(VESTING_UNKNOWN_FOR_EXERCISE);
+        else if (resolved.state.pendingExerciseShares > vestedThen) {
           warnings.push(
             `${resolved.state.pendingExerciseShares} shares are pending exercise but only ${vestedThen} were vested on ${toDateOnly(asOf)}. Check the document.`
           );
@@ -1571,7 +1767,7 @@ const TOOL_DEFS: ToolDef[] = [
       if (!(COMPANY_FACT_KEYS as readonly string[]).includes(key)) throw new ToolError(`key must be one of ${COMPANY_FACT_KEYS.join(", ")}`);
       const { source_document, reason, document_id } = await provenanceArgs(args, ctx);
       const effective_date = dateArg(args, "effective_date", true);
-      const err = validateFactValue(key, args.value);
+      const err = validateFactValue(key, args.value) ?? checkFactBounds(key, args.value);
       if (err) throw new ToolError(err);
       const { data: latest, error: latestError } = await db()
         .from("company_facts")
@@ -1607,7 +1803,7 @@ const TOOL_DEFS: ToolDef[] = [
         .single();
       if (error) throw dbFail(error);
       await linkDocument(document_id, { company_fact_id: data.id }, ctx);
-      return { fact: data, now_in_effect: await getCompanyFacts(companyId()) };
+      return { fact: data, now_in_effect: factsForAgent(await getCompanyFacts(companyId())) };
     },
   },
   // ------------------------------ documents --------------------------------
@@ -1631,7 +1827,7 @@ const TOOL_DEFS: ToolDef[] = [
           enum: [...DOCUMENT_FOLDERS],
           description: DOCUMENT_FOLDERS.map((f) => `${f}: ${FOLDER_HINTS[f]}`).join("; "),
         },
-        title: { type: "string", description: "Human title, e.g. 'AGE 13 Aug 2025: Seed capital increase'. Defaults to file_name." },
+        title: { type: "string", description: "Human title, e.g. 'AGE 13 Aug 2025: Seed capital increase'. Defaults to the cleaned file name. Never a path: a path-like title keeps only its last part." },
         note: { type: "string", description: "Where the file came from (Drive path, email subject). Admin-only." },
         replaces_document_id: { type: "string", description: "Upload a new version of this document." },
         reason: { type: "string" },
@@ -1749,6 +1945,11 @@ const TOOL_DEFS: ToolDef[] = [
         },
         default_equity_type: { type: "string", enum: [...EQUITY_TYPES], description: "Type for rows without a type column." },
         expected_total_shares: { type: "integer", description: "Total the drafts must add up to (checked, reported)." },
+        vesting_template: {
+          type: "string",
+          enum: ["company_default", "standard_4y_1y_cliff", "backloaded_4y_10_20_30_40", "3y_1y_cliff", "no_vesting"],
+          description: "Vesting for rows that have no vesting columns. Without it, such rows use the company's recorded default, or are skipped if none is recorded. Nothing is defaulted silently.",
+        },
         reason: { type: "string" },
       },
       required: ["file_name", "content_base64", "reason"],
@@ -1765,7 +1966,10 @@ const TOOL_DEFS: ToolDef[] = [
       if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
       const bytes = new Uint8Array(Buffer.from(clean, "base64"));
       const defaultType = equityTypeArg(args, "default_equity_type", false) ?? null;
-      const expected = numArg(args, "expected_total_shares", { integer: true, min: 0 }) ?? null;
+      const expected = sharesArg(args, "expected_total_shares", { min: 0 }) ?? null;
+      const vestingTemplate = has(args, "vesting_template") ? str(args, "vesting_template") ?? null : null;
+      if (vestingTemplate !== null && !importVestingChoice(vestingTemplate))
+        throw new ToolError("vesting_template must be one of company_default, standard_4y_1y_cliff, backloaded_4y_10_20_30_40, 3y_1y_cliff, no_vesting");
       let mapping: Record<string, string> | null = null;
       if (has(args, "mapping")) {
         if (!args.mapping || typeof args.mapping !== "object" || Array.isArray(args.mapping)) throw new ToolError("mapping must be an object");
@@ -1780,13 +1984,13 @@ const TOOL_DEFS: ToolDef[] = [
         if (imp.fileKind(fileName) === "pdf") {
           const r = await imp.pdfRows(importer.db, src);
           const doc = await imp.storeImportFile(importer, fileName, bytes);
-          const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares });
+          const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares }, { vestingTemplate });
           return { document_id: doc.id, kind: "pdf", model: r.model, notes: r.notes, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
         }
-        const r = await imp.sheetRows(importer.db, src, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected });
+        const r = await imp.sheetRows(importer.db, src, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected, vestingTemplate });
         // The file becomes a document once it parsed; the drafts cite it.
         const doc = await imp.storeImportFile(importer, fileName, bytes);
-        const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, r.totals);
+        const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, r.totals, { vestingTemplate });
         return { document_id: doc.id, kind: "spreadsheet", sheet: r.sheet, mapping: r.mapping, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
       } catch (e) {
         if (e instanceof DocumentError) throw documentFail(e);
@@ -1797,6 +2001,9 @@ const TOOL_DEFS: ToolDef[] = [
   },
   // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
   ...KNOWLEDGE_TOOLS,
+  ...EXPORT_TOOLS,
+  ...WEBHOOK_TOOLS,
+  ...OCF_TOOLS,
 ];
 
 /** Every tool, with the approval / live note on each write tool's description. */
@@ -1822,7 +2029,9 @@ function uploadInput(args: Args) {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError("content_base64 is not valid base64");
   const bytes = new Uint8Array(Buffer.from(clean, "base64"));
   const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
-  return { fileName, folder, reason, bytes, replacesId, title: str(args, "title"), note: str(args, "note") ?? null };
+  // The title is display data like the file name: normalised, never path-like, defaults to the clean name.
+  const title = normalizeDocumentTitle(str(args, "title")) || fileName;
+  return { fileName, folder, reason, bytes, replacesId, title, note: str(args, "note") ?? null };
 }
 
 /** The live document with these bytes, if already stored (same SHA-256 is not stored twice). */
@@ -1891,7 +2100,7 @@ async function applyStagedUpload(args: Args, ctx: ToolContext) {
   if (!storagePath.startsWith(`${companyId()}/${folder}/`) || storagePath.includes(".."))
     throw new ToolError("Staged file is outside this company", "forbidden");
   const sha256 = str(args, "sha256", true);
-  const title = str(args, "title");
+  const title = normalizeDocumentTitle(str(args, "title")) || fileName;
   const replacesId = has(args, "replaces_document_id") ? uuidArg(args, "replaces_document_id") : null;
   const size = typeof args.size_bytes === "number" ? args.size_bytes : null;
 
@@ -1992,6 +2201,7 @@ function describeDocument(d: DbDocument) {
     uploaded_at: d.created_at,
     replaces_id: d.replaces_id,
     superseded_at: d.superseded_at,
+    archived_at: d.archived_at ?? null,
     note: d.note,
   };
 }
@@ -2081,8 +2291,8 @@ function formatFieldValue(v: unknown): string {
 
 function vestingTermsFromArgs(args: Args) {
   const out: { cliffMonths?: number; totalMonths?: number; yearlyPercentages?: number[] } = {};
-  const cliff = numArg(args, "cliff_months", { integer: true, min: 0 });
-  const total = numArg(args, "vesting_months", { integer: true, min: 1 });
+  const cliff = numArg(args, "cliff_months", { integer: true, min: 0, max: MAX_VESTING_MONTHS });
+  const total = numArg(args, "vesting_months", { integer: true, min: 0, max: MAX_VESTING_MONTHS });
   if (cliff !== undefined) out.cliffMonths = cliff;
   if (total !== undefined) out.totalMonths = total;
   if (has(args, "vesting_yearly_pct") && args.vesting_yearly_pct !== null) {

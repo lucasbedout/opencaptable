@@ -5,19 +5,19 @@ import type { DocumentFolder } from "@/lib/database.types";
 export const DOCUMENT_FOLDERS = ["bylaws", "meetings", "plans", "grant_letters", "register", "fundraising", "import_source", "other"] as const satisfies readonly DocumentFolder[];
 
 export const FOLDER_LABELS: Record<DocumentFolder, string> = {
-  bylaws: "Statuts",
-  meetings: "AG & PV",
-  plans: "Plans (BSPCE / BSA)",
-  grant_letters: "Lettres d'attribution",
-  register: "Registre",
-  fundraising: "Levées",
+  bylaws: "Bylaws",
+  meetings: "Board & shareholder meetings",
+  plans: "Equity plans",
+  grant_letters: "Grant letters",
+  register: "Share register",
+  fundraising: "Fundraising",
   import_source: "Import files",
   other: "Other",
 };
 
 export const FOLDER_HINTS: Record<DocumentFolder, string> = {
   bylaws: "Articles of association and their amendments",
-  meetings: "Shareholder and board meetings, minutes (procès-verbaux)",
+  meetings: "Shareholder and board meetings, minutes",
   plans: "Equity plan rules approved by the shareholders",
   grant_letters: "One holder's grant or subscription letter",
   register: "Share register and register of securities movements",

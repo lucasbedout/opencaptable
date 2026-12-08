@@ -1,64 +1,68 @@
 ---
 title: "IPO"
-description: "What happens when {{short}} goes public"
+description: "What happens to your equity when your company goes public"
 order: 2
-tags: ["IPO", "public", "liquidity"]
+tags: ["IPO", "public", "lockup", "liquidity"]
 ---
 
-An **IPO** is when {{short}}'s shares become publicly traded on a stock exchange.
+An **IPO** (initial public offering) is when a company lists its shares on a stock exchange. After an IPO, shares can be sold on the market. It is rarer than an acquisition, and it usually comes later.
 
-## What Happens at IPO
+## What happens at an IPO
 
-1. {{short}} files with regulators (SEC in US, AMF in France)
-2. Underwriters set an initial share price
-3. Shares begin trading on an exchange
-4. You can sell your shares (after lockup)
+1. The company files with its market regulator (the SEC in the US, the AMF in France).
+2. Banks help set the initial share price.
+3. Shares start trading on the exchange.
+4. Preferred shares usually convert into common shares.
+5. Employees can sell after the lockup.
 
-## The Lockup Period
+## The lockup
 
-Employees typically can't sell immediately:
+Employees and early shareholders usually cannot sell right away.
 
-- **Standard lockup:** 180 days (6 months)
-- **During lockup:** You can see the value but can't sell
-- **After lockup:** You can sell on the open market
+- **Typical lockup**: 180 days.
+- **During lockup**: your shares have a market price, but you cannot sell.
+- **After lockup**: you can sell, subject to company trading windows and insider rules.
 
-## Exercising Before IPO
+## Exercising around the IPO
 
-Most employees exercise in the weeks before IPO:
-- To hold shares (not options) at the IPO
-- To start the capital gains clock
-- Company often facilitates this process
+- Some employees exercise before the IPO to start a capital gains holding period earlier. That means paying cash and maybe tax before you can sell.
+- Others wait until after the lockup and exercise and sell at the same time (a "cashless" exercise through a broker).
 
-## Selling After IPO
+Which is better depends on your tax situation and how much risk you can carry.
 
-### Immediate Sale
-- Sell as soon as lockup ends
-- Guarantees you get something
-- May miss future appreciation
+## Selling after the IPO
+
+### Sell at lockup end
+
+- You lock in value.
+- You may miss later gains.
 
 ### Hold
-- Wait for share price to increase
-- Risk: Price could also decrease
-- Better for long-term holders
 
-## Example: IPO Scenario
+- You keep the upside.
+- Share prices often drop when lockups end, because many people sell at once.
 
-{{short}} IPOs at €50 per share (€10B valuation):
+Many people sell in stages to spread the risk.
 
-| Your Situation | Amount |
+## Hypothetical example
+
+Say a company lists at $20 per share and you hold 2,000 vested options at a $1.00 strike.
+
+| Your situation | Amount |
 |----------------|--------|
-| Vested shares | 500 |
-| IPO price | €50/share |
-| Gross value | €25,000 |
-| Exercise cost (€20 × 500) | €10,000 |
-| **Paper gain** | **€15,000** |
+| Vested options | 2,000 |
+| Share price | $20.00 |
+| Gross value | $40,000 |
+| Exercise cost (2,000 × $1.00) | $2,000 |
+| **Paper gain** | **$38,000** |
 
-If price goes to €100/share:
-| Gross value | €50,000 |
-| **Paper gain** | **€40,000** |
+If the price falls to $8.00 by the end of the lockup, the paper gain is $14,000. It is only real when you sell.
 
-## Tax Considerations
+## Tax
 
-- Long-term capital gains are taxed lower than short-term
-- Consider holding 1+ year after exercise for better tax treatment
-- For BSPCE: Hold 2+ years for optimal 30% rate
+- **US**: shares held more than one year after exercise get long-term capital gains rates. ISOs need more than 2 years from grant and 1 year from exercise for the full ISO treatment.
+- **France (BSPCE)**: the exercise gain is taxed at a lower rate if you have 3 or more years of tenure at the company when you sell. See [BSPCE explained](/help/the-basics/bspce-explained).
+
+See [tax considerations](/help/administrative/tax-considerations).
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._

@@ -10,6 +10,7 @@ import {
   checkAgentRateLimit,
   rateLimitMessage,
   retryAfterSeconds,
+  UNAVAILABLE_RETRY_SECONDS,
 } from "./rate-limit";
 
 /** The same fixed-window rule as public.rate_limit_hit, in memory. */
@@ -60,6 +61,22 @@ describe("agent rate limit", () => {
   it("fails closed when the counter refuses", async () => {
     const r = await checkAgentRateLimit(req(), "mcp", { id: "t" }, async () => false, Date.UTC(2026, 0, 1, 0, 0, 59));
     expect(r).toEqual({ ok: false, retryAfter: 1, limit: AGENT_LIMIT });
+  });
+
+  it("R2-12: an unreachable counter is 'unavailable' (503), not 'over the limit' (429)", async () => {
+    const down = await checkAgentRateLimit(req(), "mcp", { id: "t" }, async () => "unavailable");
+    expect(down).toEqual({ ok: false, unavailable: true, retryAfter: UNAVAILABLE_RETRY_SECONDS });
+    const threw = await checkAgentRateLimit(req(), "api", null, async () => {
+      throw new Error("fetch failed");
+    });
+    expect(threw).toMatchObject({ ok: false, unavailable: true });
+    expect(rateLimitMessage(down as { retryAfter: number; unavailable: true })).toBe("Service unavailable, retry in a few seconds.");
+    expect(await checkAgentRateLimit(req(), "mcp", { id: "t" }, async () => "limited", Date.UTC(2026, 0, 1, 0, 0, 30))).toEqual({
+      ok: false,
+      retryAfter: 30,
+      limit: AGENT_LIMIT,
+    });
+    expect(await checkAgentRateLimit(req(), "mcp", { id: "t" }, async () => "allowed")).toEqual({ ok: true });
   });
 
   it("computes Retry-After within the window", () => {

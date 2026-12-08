@@ -16,6 +16,7 @@ import {
   type ImportRow,
   type ImportTotals,
 } from "@/lib/import/columns";
+import { OcfStep, type OcfUpload } from "./ocf-step";
 
 type EquityType = "BSPCE" | "BSA" | "SO";
 interface SheetPreview {
@@ -28,7 +29,8 @@ interface SheetPreview {
 // `staging` is a handle to the uploaded bytes (not a document yet); `fileName` is the name just uploaded.
 type Upload =
   | { kind: "sheet"; staging: string; fileName: string; sheets: SheetPreview[] }
-  | { kind: "pdf"; staging: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null };
+  | { kind: "pdf"; staging: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null }
+  | OcfUpload;
 interface DraftResult {
   batchId: string;
   drafted: { line: number; change_id: string; summary: string }[];
@@ -94,13 +96,14 @@ export function ImportClient({ currency }: { currency: string }) {
           </CardTitle>
           <CardDescription>
             A spreadsheet (.xlsx or .csv, one row per grant: name, email, shares, grant date...) is read here, no AI. A PDF grant letter is read by
-            an AI model; you check every value before anything is drafted. Max 4 MB.
+            an AI model; you check every value before anything is drafted. An OCF package (.zip, Open Cap Format) from another cap-table tool is read
+            here too. Max 4 MB.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <input
             type="file"
-            accept=".xlsx,.csv,.pdf"
+            accept=".xlsx,.csv,.pdf,.zip,.json"
             aria-label="Cap table file"
             disabled={busy}
             onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
@@ -118,6 +121,7 @@ export function ImportClient({ currency }: { currency: string }) {
 
       {upload?.kind === "sheet" && !drafts && <SheetStep upload={upload} onDrafts={setDrafts} onError={setError} />}
       {upload?.kind === "pdf" && !drafts && <PdfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
+      {upload?.kind === "ocf" && !drafts && <OcfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
 
       {drafts && (
         <Card>
@@ -197,6 +201,7 @@ function Totals({ totals }: { totals: ImportTotals }) {
         value={totals.matches === null ? "No total to compare" : totals.matches ? "Matches the total" : `Expected ${num(totals.target ?? 0)}`}
         tone={totals.matches === false ? "bad" : totals.matches ? "good" : undefined}
       />
+      {(totals.alreadyDrafted ?? 0) > 0 && <Stat label="Already drafted" value={`${num(totals.alreadyDrafted)} left out`} tone="bad" />}
     </div>
   );
 }
@@ -247,6 +252,9 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
   const sheet = upload.sheets.find((s) => s.name === sheetName) ?? upload.sheets[0];
   const [mapping, setMapping] = useState<ColumnMapping>(sheet.guess);
   const [defaultType, setDefaultType] = useState<EquityType | "">("BSPCE");
+  const [vestingTemplate, setVestingTemplate] = useState("standard_4y_1y_cliff");
+  const [vestingTouched, setVestingTouched] = useState(false);
+  const [defaultVestingRecorded, setDefaultVestingRecorded] = useState(false);
   const [expected, setExpected] = useState("");
   const [preview, setPreview] = useState<{ rows: ImportRow[]; totals: ImportTotals; strikeNote: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -259,16 +267,20 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
       sheet: sheetName,
       mapping,
       defaultType: defaultType || null,
+      vestingTemplate,
       expectedTotal: expected.trim() ? Number(expected.replace(/\s/g, "")) : null,
     }),
-    [upload.staging, upload.fileName, sheetName, mapping, defaultType, expected]
+    [upload.staging, upload.fileName, sheetName, mapping, defaultType, vestingTemplate, expected]
   );
 
   useEffect(() => {
     const t = setTimeout(() => {
-      post<{ rows: ImportRow[]; totals: ImportTotals; strikeNote: string | null }>("/api/onboarding/import", { action: "preview", ...body() })
+      post<{ rows: ImportRow[]; totals: ImportTotals; strikeNote: string | null; defaultVestingRecorded?: boolean }>("/api/onboarding/import", { action: "preview", ...body() })
         .then((d) => {
           setPreview(d);
+          setDefaultVestingRecorded(!!d.defaultVestingRecorded);
+          // A recorded company default is the preselected choice, until the admin picks another one.
+          if (d.defaultVestingRecorded && !vestingTouched && vestingTemplate !== "company_default") setVestingTemplate("company_default");
           setConfirmMismatch(false);
           onError(null);
         })
@@ -278,7 +290,7 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
         });
     }, 250);
     return () => clearTimeout(t);
-  }, [body, onError]);
+  }, [body, onError, vestingTouched, vestingTemplate]);
 
   const draft = async () => {
     setBusy(true);
@@ -351,6 +363,14 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
               <option value="SO">Stock options</option>
             </select>
           </label>
+          <VestingChoiceSelect
+            value={vestingTemplate}
+            defaultRecorded={defaultVestingRecorded}
+            onChange={(v) => {
+              setVestingTouched(true);
+              setVestingTemplate(v);
+            }}
+          />
           <label className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Expected total shares (optional)</span>
             <Input value={expected} onChange={(e) => setExpected(e.target.value)} inputMode="numeric" className="w-40" />
@@ -379,9 +399,15 @@ function SheetStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { ki
 
 /** A red totals check blocks drafting until the admin ticks "Create anyway". */
 function DraftGate({ totals, confirm, onConfirm }: { totals: ImportTotals; confirm: boolean; onConfirm: (v: boolean) => void }) {
-  const left = totals.rows - totals.valid;
+  const drafted = totals.alreadyDrafted ?? 0;
+  const left = totals.rows - totals.valid - drafted;
   return (
     <div className="space-y-2">
+      {drafted > 0 && (
+        <p className="text-destructive">
+          {drafted} row{drafted === 1 ? " is" : "s are"} already waiting in the approval inbox (same file or same grant) and will not be drafted again.
+        </p>
+      )}
       {left > 0 && (
         <p className="text-destructive">
           {left} row{left === 1 ? "" : "s"} with problems will not be drafted. Fix the file or the mapping to include {left === 1 ? "it" : "them"}.
@@ -400,12 +426,13 @@ function DraftGate({ totals, confirm, onConfirm }: { totals: ImportTotals; confi
 function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind: "pdf" }>; onDrafts: (d: DraftResult) => void; onError: (e: string | null) => void }) {
   const [rows, setRows] = useState(upload.rows);
   const [busy, setBusy] = useState(false);
+  const [vestingTemplate, setVestingTemplate] = useState("standard_4y_1y_cliff");
   const edit = (i: number, field: keyof ImportRow, value: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [field]: value, problems: [] } : r)));
 
   const draft = async () => {
     setBusy(true);
     try {
-      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", staging: upload.staging, fileName: upload.fileName, rows }));
+      onDrafts(await post<DraftResult>("/api/onboarding/import", { action: "draft", staging: upload.staging, fileName: upload.fileName, rows, vestingTemplate }));
     } catch (e) {
       onError(e instanceof Error ? e.message : "Failed");
     } finally {
@@ -425,6 +452,7 @@ function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind
       <CardContent className="space-y-4 text-sm">
         {upload.notes && <p className="rounded-md bg-muted p-2">Model notes: {upload.notes}</p>}
         {upload.strikeNote && <p className="text-muted-foreground">{upload.strikeNote}</p>}
+        <VestingChoiceSelect value={vestingTemplate} onChange={setVestingTemplate} defaultRecorded={false} />
         {rows.length === 0 && <p>No grant found in this document.</p>}
         {rows.map((r, i) => (
           <div key={i} className="grid grid-cols-2 md:grid-cols-6 gap-2 rounded-md border p-2">
@@ -442,5 +470,29 @@ function PdfStep({ upload, onDrafts, onError }: { upload: Extract<Upload, { kind
         </Button>
       </CardContent>
     </Card>
+  );
+}
+
+/** Vesting for rows that have no vesting columns. Jeremy's rule: people choose, a template is preselected. */
+const VESTING_CHOICES: { id: string; label: string }[] = [
+  { id: "company_default", label: "Company default vesting" },
+  { id: "standard_4y_1y_cliff", label: "Standard: 4 years, 1-year cliff, linear" },
+  { id: "backloaded_4y_10_20_30_40", label: "Back-loaded 10/20/30/40 (4 years, 1-year cliff)" },
+  { id: "3y_1y_cliff", label: "3 years, 1-year cliff, linear" },
+  { id: "no_vesting", label: "No vesting (fully vested at grant)" },
+];
+
+function VestingChoiceSelect({ value, onChange, defaultRecorded }: { value: string; onChange: (v: string) => void; defaultRecorded: boolean }) {
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="text-xs text-muted-foreground">Vesting for rows without vesting columns</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)} className="h-9 rounded-md border bg-background px-2">
+        {VESTING_CHOICES.filter((c) => c.id !== "company_default" || defaultRecorded).map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

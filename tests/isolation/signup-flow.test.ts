@@ -182,11 +182,11 @@ for (const c of [acme, globex]) {
       const docsCount = async () => ((await (await call(c.owners!, "/api/admin/documents")).json()).documents ?? []).length;
       // Upload and preview store no document: only drafting does.
       expect(await docsCount()).toBe(0);
-      const preview = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
+      const preview = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "preview", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE", vestingTemplate: "standard_4y_1y_cliff" }) })).json();
       expect(preview.totals.valid).toBe(c.otherHolders.length + 1);
       expect(preview.totals.matches).toBe(true);
       expect(await docsCount()).toBe(0);
-      const drafts = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE" }) })).json();
+      const drafts = await (await call(c.owners!, "/api/onboarding/import", { method: "POST", body: JSON.stringify({ action: "draft", staging: u.staging, fileName: u.fileName, mapping: u.sheets[0].guess, defaultType: "BSPCE", vestingTemplate: "standard_4y_1y_cliff" }) })).json();
       expect(drafts.drafted).toHaveLength(c.otherHolders.length + 1);
       expect(drafts.skipped).toHaveLength(0);
       c.batchId = drafts.batchId;

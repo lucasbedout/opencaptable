@@ -13,6 +13,7 @@ team. Website: [opencaptable.dev](https://opencaptable.dev). Licence: [MIT](LICE
 
 > **Contributing or using an AI agent? Start with [`AGENTS.md`](AGENTS.md).** See also
 > [`docs/agents-mcp.md`](docs/agents-mcp.md) (agents, approval inbox, documents),
+> [`docs/webhooks.md`](docs/webhooks.md) (signed outbound webhooks),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/privacy.md`](docs/privacy.md),
 > [`docs/runbook.md`](docs/runbook.md), [`docs/adr/`](docs/adr/) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -39,16 +40,37 @@ agent tokens only the company that issued them.
 | `/dashboard` | One employee's equity: breakdown, vesting, rounds, projections, their documents |
 | `/admin` → People & grants | Members, roles, grants (admin writes apply directly) |
 | `/admin` → Drafted changes | Changes proposed by AI agents. Nothing changes until an admin applies them |
-| `/admin` → Documents | Private store (statuts, AG & PV, plans, grant letters, registre, levées), versions, links |
+| `/admin` → Documents | Private store (bylaws, board & shareholder meetings, equity plans, grant letters, share register, fundraising, import files), versions, links |
 | `/admin` → Activity | Every change in plain English: who, how ("via MCP (Claude Code)"), approved by, document |
 | `/admin` → Company | Company facts in effect with their source, agent tokens (owners create and revoke), the model used to read PDFs |
 | `/signup`, `/onboarding` | Hosted: create an account and a company, set up the authenticator, import the cap table |
 | `/onboarding/import` | Upload .xlsx / .csv (column mapping, totals check) or PDF grant letters (AI); every row becomes a draft |
 | `/mfa` | Enroll or verify the authenticator (TOTP) |
-| `/api/mcp` | MCP server for agents (bearer token). REST mirror at `/api/agent/<tool>` |
+| `/api/mcp` | MCP server for agents (bearer token). REST mirror at `/api/agent/<tool>`, described by `/api/openapi.json` |
+| `/admin` → People & grants → Export CSV | The cap table as a spreadsheet, one row per grant (also a holders summary). Every export is audited |
 | `/help` | Help center (articles in `content/help/*.md`, search with ⌘K) and optional AI help chat |
 
+## REST API and OpenAPI
+
+Agents can use plain HTTP instead of MCP: every tool is `POST /api/agent/<tool>` with a JSON body
+and an agent token. `GET /api/openapi.json` is the OpenAPI 3.1 description of the whole API
+(generated from the tool definitions, public, no company data). Details, error codes and the CSV
+export: [`docs/agents-mcp.md`](docs/agents-mcp.md#rest-api-and-openapi).
+
+```bash
+curl -s https://app.opencaptable.dev/api/openapi.json | jq '.info.title, (.paths | length)'
+
+curl -s -X POST https://app.opencaptable.dev/api/agent/get_cap_table \
+  -H "Authorization: Bearer eqa_..." -H "Content-Type: application/json" -d '{}'
+
+curl -s -X POST https://app.opencaptable.dev/api/agent/export_cap_table \
+  -H "Authorization: Bearer eqa_..." -H "Content-Type: application/json" \
+  -d '{"format": "csv"}' | jq -r .result.csv > cap-table.csv
+```
+
 ## Local setup
+
+Needs Node 20+, pnpm 10 and, for the local database, the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) with Docker.
 
 ```bash
 pnpm install
@@ -56,12 +78,123 @@ cp .env.local.example .env.local   # fill in (see the file: every variable is do
 pnpm dev                           # http://localhost:3000
 ```
 
+The app always runs on port 3000 locally: `pnpm dev`, `NEXT_PUBLIC_APP_URL`, the local Supabase
+Auth config and the isolation suite all use it (the suite takes `OCT_TEST_APP_URL` to point
+elsewhere).
+
 A full local stack with fictitious data (Acme SAS and Globex SAS) runs without touching
 production: see "Local stack" in [`docs/runbook.md`](docs/runbook.md). `supabase/seed.sql` holds
 the fake data.
 
 Before opening a PR: `pnpm typecheck && pnpm lint && pnpm test && pnpm build`, and for anything
 touching data access, `pnpm test:isolation` against the local stack (runbook "Isolation tests").
+
+## Self-host: deploy your own
+
+One company on your own Supabase project and Vercel account. About 30 minutes.
+
+### Prerequisites
+
+- Node 20+ and pnpm 10 (`corepack enable`)
+- The [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) (`brew install supabase/tap/supabase` or `npx supabase`)
+- A Supabase account (the free plan works) and a Vercel account
+- A domain or subdomain for the app, e.g. `equity.example.com` (optional: the Vercel URL works)
+- An SMTP sender for login emails (Resend, Postmark, SES, ...)
+
+### 1. Create the Supabase project and the schema
+
+1. Supabase → New project. Pick a region close to your team and keep the database password.
+2. From the repo root:
+
+```bash
+supabase login
+supabase link --project-ref <project-ref>   # the ref is in the project URL
+pnpm db:push                                # applies every file in supabase/migrations/
+```
+
+Do not run `supabase/seed.sql` on this project: it holds fictitious test data for the local stack.
+
+### 2. Configure Supabase Auth
+
+In the Supabase dashboard:
+
+| Where | Setting |
+|---|---|
+| Auth → URL Configuration | Site URL `https://<app>`. Redirect URLs: `https://<app>/api/auth/callback**` (add your Vercel preview URL pattern too if you use previews) |
+| Auth → Providers → Email | On. Magic link sign-in. "Confirm email" off |
+| Auth → Email Templates → Magic Link | Body = the content of `supabase/templates/magic-link.html` |
+| Auth → Email Templates → Confirm signup | Same file. The link opens `/auth/confirm` and only its Continue button uses the token, so email scanners cannot burn it |
+| Auth → SMTP Settings | Your sender (host, port, user, password, from address). The default Supabase mailer sends only a few emails an hour |
+| Auth → Multi-Factor | TOTP on (enroll and verify). Needed for admins when `SELF_HOST_REQUIRE_MFA=true` |
+
+`<app>` is the host your team opens, e.g. `equity.example.com`.
+
+### 3. Deploy on Vercel
+
+1. Vercel → Add New → Project → import your fork of this repo. Framework: Next.js. No build
+   setting to change.
+2. Settings → Environment Variables (Production), from the table below. The app checks the
+   required ones at startup (`lib/env.ts`): without them every page answers 503 "Server not
+   configured: missing ..." and `/api/health` lists the missing names.
+3. Deploy. Then add your domain (Settings → Domains) and set `NEXT_PUBLIC_APP_URL` to it.
+
+| Variable | Needed | What it is |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | **Required** | Supabase project URL (Project Settings > API). |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | **Required** | Supabase anon (public) key. |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Required** | Supabase service-role key. Server only, never in the browser. |
+| `NEXT_PUBLIC_APP_URL` | Required in production | Public URL of the app, e.g. https://equity.example.com. Magic-link redirects and CSRF checks. Defaults to http://localhost:3000. |
+| `SECRETS_ENCRYPTION_KEY` | Required in production | 32 random bytes, base64 (openssl rand -base64 32). Encrypts company model keys; also keys recovery codes when RECOVERY_CODE_PEPPER is unset. |
+| `HOSTED_MODE` | Optional | true: multi-company with self-serve signup (ADR-0006). Unset: self-host, one company. |
+| `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Self-host | Comma-separated email domains allowed to sign in. |
+| `ADMIN_EMAILS` | Self-host | Comma-separated admin emails. The first one to sign in becomes owner. |
+| `SELF_HOST_REQUIRE_MFA` | Self-host | true: admins must use an authenticator (TOTP). |
+| `NEXT_PUBLIC_COMPANY_NAME` | Optional | Company name (self-host) or product name on public pages (hosted). |
+| `NEXT_PUBLIC_COMPANY_SHORT_NAME` | Optional | Short name. |
+| `NEXT_PUBLIC_LOGO_PATH` | Optional | Logo under /public. |
+| `NEXT_PUBLIC_CURRENCY` | Optional | EUR (default) or USD. |
+| `NEXT_PUBLIC_LOCALE` | Optional | Number and date locale, e.g. en-US. |
+| `EXTRA_ALLOWED_ORIGINS` | Optional | Other origins serving the same deployment, comma-separated (CSRF). |
+| `NEXT_PUBLIC_GOOGLE_AUTH` | Hosted | true: show Continue with Google (turn the Google provider on in Supabase first). |
+| `PUBLIC_HELP_URL` | Hosted | Public help center that /help redirects to. Default https://opencaptable.dev/help. |
+| `AI_GATEWAY_API_KEY` | Optional | Vercel AI Gateway key for the free default model that reads PDF grant letters. |
+| `RECOVERY_CODE_PEPPER` | Optional | Keys the hashes of authenticator recovery codes. Falls back to SECRETS_ENCRYPTION_KEY. |
+| `ANTHROPIC_API_KEY` | Optional | Help center assistant. |
+| `KB_URL` | Optional | Knowledge base for the MCP tools search_knowledge, get_rules, get_benchmarks. Default https://opencaptable.dev. |
+| `CRON_SECRET` | Optional | Protects /api/cron/* (Vercel Cron sends it). Unset: the daily staging cleanup is off. |
+| `RESEND_API_KEY` | Optional | Monitoring: send error alerts by email (with ALERT_EMAIL). |
+| `ALERT_EMAIL` | Optional | Monitoring: who receives error alerts, comma-separated. |
+| `ALERT_FROM` | Optional | Monitoring: sender of error alerts. |
+| `ALERT_WEBHOOK_URL` | Optional | Monitoring: Slack-style incoming webhook for error alerts. |
+
+`HOSTED_MODE`: leave it unset for a self-host. Unset means one company, access decided by
+`NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` (who joins on first sign-in, empty = invite-only) and
+`ADMIN_EMAILS` (who is admin). `HOSTED_MODE=true` turns the same code into the multi-company
+service of app.opencaptable.dev: self-serve signup, roles per company, MFA for every admin, and the
+two variables above are ignored ([ADR-0006](docs/adr/0006-multi-company-tenancy.md)).
+
+`vercel.json` schedules a daily cleanup of abandoned import uploads (`/api/cron/cleanup-staging`).
+It runs only when `CRON_SECRET` is set (any long random string: `openssl rand -hex 32`).
+
+### 4. First admin
+
+Open `https://<app>/login` with an address listed in `ADMIN_EMAILS`. The first sign-in creates the
+company (named from `NEXT_PUBLIC_COMPANY_NAME`) and makes that person its **owner**. Other
+`ADMIN_EMAILS` become admins when they sign in; anyone else on an allowed domain becomes a holder.
+Then `/admin` → People & grants, or `/onboarding/import` to import an existing cap table.
+
+### 5. Monitoring
+
+- Uptime: point a checker at `GET https://<app>/api/health` (200 when the app and the database
+  answer, 503 otherwise, with the missing variable names when the server is not configured).
+- Errors are stored in `public.app_errors`. Alerts for a new error: set `RESEND_API_KEY` and
+  `ALERT_EMAIL` (`ALERT_FROM` optional), and/or `ALERT_WEBHOOK_URL` (Slack incoming webhook).
+  See [runbook "Monitoring"](docs/runbook.md#monitoring).
+
+### Updating
+
+Pull the new version into your fork, run `pnpm db:push` if `supabase/migrations/` changed, and let
+Vercel redeploy. Order of operations and rollback: [`docs/runbook.md`](docs/runbook.md).
 
 ## Help center
 
@@ -80,7 +213,8 @@ Self-host: everything that names the company is an environment variable (`lib/ap
 company name, logo, app URL, currency, locale, allowed email domains (empty = invite-only) and
 admin emails. Hosted: `HOSTED_MODE=true`, and each company's name and currency come from the
 database. Imports need `AI_GATEWAY_API_KEY` (free default model) and `SECRETS_ENCRYPTION_KEY`
-(companies' own keys). The full list with explanations is in [`.env.local.example`](.env.local.example).
+(companies' own keys). Required vs optional: the table in "Self-host: deploy your own" above
+(the same list as `lib/env.ts`); every variable is also explained in [`.env.local.example`](.env.local.example).
 
 ## Database
 

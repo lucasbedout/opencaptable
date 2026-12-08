@@ -1,20 +1,26 @@
 // Members of the active company (owner / admin only, MFA when the company requires it).
 //   GET                                   -> members with role and departure (leaver status + date)
 //   PATCH  { memberId, role }             -> admin | holder (never the owner, never yourself)
-//   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference? } -> add a holder + first grant
+//   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference?, vesting } -> add a holder + first grant
+//          vesting (required): { template, cliffMonths?, totalMonths?, yearlyPercentages? } (lib/vesting-templates.ts)
 //   POST   { action: "invite", email, fullName?, role }                   -> invite by email (admin | holder)
 //   DELETE ?id=<user id>                  -> remove the membership (only without equity history)
 // Every query goes through ctx.db (company-scoped). A login may belong to other companies: it is
 // never deleted here, and nothing about the person's other companies is read or returned.
 import { NextResponse } from "next/server";
+import { dbErrorResponse } from "@/lib/api-errors";
+import { friendlyDbError } from "@/lib/storage-errors";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { allowedEmailDomains, domainsLabel, hasAllowedDomain } from "@/lib/auth-config";
 import { AccountError, ensureLogin, normalizeEmail } from "@/lib/accounts.server";
 import { resolveManualStrike } from "@/lib/vesting-defaults";
+import { vestingFromRequest } from "@/lib/vesting-templates";
 import { getCompanyFacts } from "@/lib/company-facts.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
 import { holderDeparture } from "@/lib/allocations";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
+import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +31,7 @@ export async function GET() {
     auth.ctx.db.from("company_members").select("user_id, email, full_name, role, created_at").order("created_at", { ascending: false }),
     auth.ctx.db.from("allocations").select("user_id, termination_date, cancelled_at").is("cancelled_at", null),
   ]);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin members", error);
   const byUser = new Map<string, { termination_date: string | null; cancelled_at: string | null }[]>();
   for (const g of grants ?? []) byUser.set(g.user_id, [...(byUser.get(g.user_id) ?? []), g]);
   return NextResponse.json({
@@ -43,6 +49,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   let body: { memberId?: unknown; role?: unknown };
   try {
     body = await request.json();
@@ -65,7 +72,7 @@ export async function PATCH(request: Request) {
     .eq("user_id", memberId)
     .select("user_id, email, full_name, role")
     .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return dbErrorResponse("admin members", error);
   return NextResponse.json({ member: { id: data.user_id, email: data.email, full_name: data.full_name, role: data.role } });
 }
 
@@ -83,6 +90,7 @@ function emailFromInput(raw: unknown): { email: string } | { error: string } {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const limited = await limitOr429(`invite:${auth.ctx.companyId}`, 50, 3600);
   if (limited) return limited;
   let body: Record<string, unknown>;
@@ -95,7 +103,8 @@ export async function POST(request: Request) {
   const parsed = emailFromInput(body.email);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const email = parsed.email;
-  const fullName = typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 200) : null;
+  // NFC, no control / bidi / zero-width characters, no HTML tags, max 200 (lib/validation.ts).
+  const fullName = normalizeName(body.fullName) || null;
 
   const { data: already } = await db.from("company_members").select("user_id").eq("email", email).maybeSingle();
   if (already) return NextResponse.json({ error: `${email} is already a member` }, { status: 409 });
@@ -104,12 +113,17 @@ export async function POST(request: Request) {
   const role = invite && body.role === "admin" ? "admin" : "holder";
   let shares = 0;
   if (!invite) {
-    shares = parseInt(String(body.shares), 10);
     if (!fullName || !body.vestingStartDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.vestingStartDate)))
       return NextResponse.json({ error: "fullName, email, shares, and vestingStartDate are required" }, { status: 400 });
-    if (!Number.isInteger(shares) || shares <= 0) return NextResponse.json({ error: "Shares must be a positive number" }, { status: 400 });
+    const parsedShares = parseShareCount(body.shares, "Shares");
+    if ("error" in parsedShares) return NextResponse.json({ error: parsedShares.error }, { status: 400 });
+    shares = parsedShares.value;
+    const dateError = checkDate(String(body.vestingStartDate), "vestingStartDate");
+    if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
   }
-  // First grant's strike: checked before the login is created so a refusal leaves nothing behind.
+  // First grant's vesting and strike: checked before the login is created so a refusal leaves nothing behind.
+  const vesting = invite ? null : vestingFromRequest(body.vesting);
+  if (vesting && "error" in vesting) return NextResponse.json({ error: vesting.error }, { status: 400 });
   let strikePrice = 0;
   if (!invite) {
     const facts = await getCompanyFacts(auth.ctx.companyId);
@@ -134,7 +148,10 @@ export async function POST(request: Request) {
     changed_via: "admin-ui",
     change_reason: invite ? `Invited as ${role}` : "Added from admin UI",
   });
-  if (memberError) return NextResponse.json({ error: `Could not add the member: ${memberError.message}` }, { status: 500 });
+  if (memberError) {
+    console.error("[admin members] add member:", memberError.code, memberError.message);
+    return NextResponse.json({ error: `Could not add the member: ${friendlyDbError(memberError).message}` }, { status: 500 });
+  }
 
   if (invite) {
     // Email only: the invitee signs in with the magic link, nothing else is sent.
@@ -148,11 +165,14 @@ export async function POST(request: Request) {
 
   // First grant. Strike: the admin's value or the strike tier of the date, never hardcoded, never 0.
   const vestingStartDate = String(body.vestingStartDate);
-  const grantRef = typeof body.grantReference === "string" && body.grantReference.trim() ? body.grantReference.trim() : null;
+  const grantRef = normalizeName(body.grantReference) || null;
   const { error: allocError } = await db.from("allocations").insert({
     user_id: userId,
     grant_date: vestingStartDate,
     vesting_start_date: vestingStartDate,
+    ...(vesting && "terms" in vesting
+      ? { cliff_months: vesting.terms.cliffMonths, vesting_months: vesting.terms.totalMonths, vesting_yearly_pct: vesting.terms.yearlyPercentages }
+      : {}),
     shares,
     equity_type: "BSA",
     strike_price: strikePrice,
@@ -162,9 +182,10 @@ export async function POST(request: Request) {
     changed_via: "admin-ui",
     change_reason: "Added with new member from admin UI",
   });
+  if (allocError) console.error("[admin members] grant for new member:", allocError.code, allocError.message);
   if (allocError)
     return NextResponse.json(
-      { error: `Member added but the grant failed: ${allocError.message}. Add it manually.`, partialSuccess: true, userId },
+      { error: `Member added but the grant failed: ${friendlyDbError(allocError).message} Add it manually.`, partialSuccess: true, userId },
       { status: 207 }
     );
   return NextResponse.json({ success: true, member: { id: userId, email, fullName, shares, grantReference: grantRef } });
@@ -173,6 +194,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const memberId = new URL(request.url).searchParams.get("id") ?? "";
   if (!UUID_RE.test(memberId)) return NextResponse.json({ error: "Invalid member ID format" }, { status: 400 });
   if (memberId === auth.user.id) return NextResponse.json({ error: "You cannot remove yourself" }, { status: 400 });
@@ -187,7 +209,7 @@ export async function DELETE(request: Request) {
     .from("allocations")
     .select("id", { count: "exact", head: true })
     .eq("user_id", memberId);
-  if (allocError) return NextResponse.json({ error: allocError.message }, { status: 500 });
+  if (allocError) return dbErrorResponse("admin members", allocError);
   if ((count ?? 0) > 0)
     return NextResponse.json(
       { error: "This member has equity history and cannot be removed. Set a termination date or cancel their grants instead." },
@@ -195,6 +217,9 @@ export async function DELETE(request: Request) {
     );
 
   const { error } = await db.from("company_members").delete().eq("user_id", memberId);
-  if (error) return NextResponse.json({ error: `Could not remove the member: ${error.message}` }, { status: 409 });
+  if (error) {
+    console.error("[admin members] remove member:", error.code, error.message);
+    return NextResponse.json({ error: `Could not remove the member: ${friendlyDbError(error).message}` }, { status: 409 });
+  }
   return NextResponse.json({ success: true });
 }

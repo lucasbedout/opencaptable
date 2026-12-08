@@ -60,6 +60,7 @@ adding a table or a route.
 | Company config: valuation, share price, vesting schedule, strike tiers, rounds | **Supabase `company_facts`** | Written by agents (ADR-0003/0004). Missing keys fall back to neutral zeros (`lib/default-facts.ts`). |
 | Signed documents | **Storage bucket `equity-documents`** + `documents` / `document_links` | Private. Linked to grants, holders or facts (ADR-0004). |
 | Agent proposals and import drafts | **Supabase `pending_changes`** | Approval inbox, per company. Imports share a `batch_id`. Nothing applies until an admin does. |
+| Outbound webhooks | **Supabase `webhook_endpoints`** (secret AES-256-GCM, service role only) + **`webhook_deliveries`** (outbox) | Events queued by triggers in the same transaction as the write, sent after the response and by `/api/cron/webhooks`. [webhooks.md](webhooks.md) |
 | A company's own LLM key | **Supabase `company_secrets`** | AES-256-GCM, bound to the company, service role only, never returned. |
 | Free AI usage | **Supabase `company_usage`** | Documents and pages per company per month. |
 | Deployment identity (self-host name, logo, domains, admins, currency; hosted product name) | **Environment variables** | `lib/app-config.ts`, documented in `.env.local.example`. Hosted company names come from `companies`. |
@@ -80,7 +81,7 @@ adding a table or a route.
   DELETE grant for `anon` or `authenticated`.
 - A holder sees their own grants, membership and profile, the company facts, and documents linked
   to them. Owners and admins (with aal2 when required) see their whole company.
-- `agent_tokens`, `company_secrets`, `rate_limits`: no policy, service role only.
+- `agent_tokens`, `company_secrets`, `webhook_endpoints`, `rate_limits`: no policy, service role only.
 - Storage: objects under `<company_id>/`, readable through the same document rule, written only by
   the server (signed upload URLs for that prefix).
 
@@ -92,8 +93,16 @@ See `supabase/migrations/20261206000000_multi_company.sql` and docs/privacy.md.
 (`lib/calculations.test.ts`):
 
 - `getStrikePrice(grantDate)`: the ONLY place the 409A cutoff lives.
-- `calculateVestedPercentage(monthsEmployed)`: 12-month cliff at 10%, then 20/30/40% across
-  years 2-4, 48 months total.
+- `effectiveVesting(grant, facts)` (`lib/vesting.ts`): the ONLY place that decides how a grant
+  vests. Its own terms, else the company's recorded `default_vesting` fact, else
+  `{ recorded: false }`. There is no code fallback: `facts.defaultVesting` is `null` until the
+  company records one, and a grant without vesting shows "Vesting not recorded" everywhere
+  (dashboard, admin, MCP, REST) with no vested figure.
+- Vesting templates (`lib/vesting-templates.ts`): Standard 4y/1y cliff (preselected unless the
+  company recorded a default), back-loaded 10/20/30/40, 3y/1y cliff, No vesting (0 months), Custom.
+  Every way to create a grant states its vesting through them.
+- `calculateVestedPercentage(months, terms)`: nothing before the cliff, then the yearly split
+  (or linear) up to `totalMonths`; 0 months = fully vested at grant.
 - `calculateEquity(...)`: aggregates grants; `exerciseCost = shares × (strike + BSA_SUBSCRIPTION_PRICE)`.
 
 No company figure lives in code. Figures come from `company_facts` and reach the browser only as
