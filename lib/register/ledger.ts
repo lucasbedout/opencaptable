@@ -145,12 +145,11 @@ export interface PoolStatus {
 
 export function poolStatus(data: LedgerData, cut: Cut): PoolStatus[] {
   const date = cutDate(data, cut);
-  const included = new Set(operationsUpTo(data, cut).map((o) => o.id));
+  const ops = operationsUpTo(data, cut);
+  const included = new Set(ops.map((o) => o.id));
   return data.pools.map((p) => {
     const auths = data.authorizations.filter((a) => a.pool_id === p.id && a.authorized_on <= date);
     const authorized = auths.reduce((s, a) => s + a.quantity, 0);
-    // An authorization is open through its expires_on; after it, what it left ungranted lapses.
-    const expired = auths.filter((a) => a.expires_on && a.expires_on < date).reduce((s, a) => s + a.quantity, 0);
     const sum = (effect: LedgerLine["pool_effect"]) =>
       data.lines.filter((l) => l.pool_id === p.id && l.pool_effect === effect && included.has(l.operation_id)).reduce((s, l) => s + l.quantity, 0);
     const granted = sum("grant");
@@ -158,6 +157,12 @@ export function poolStatus(data: LedgerData, cut: Cut): PoolStatus[] {
     const returned = 0 - sum("return");
     const forfeited = 0 - sum("forfeit");
     const exercised = 0 - sum("exercise");
+    const moves = ops.map((o) => {
+      const own = data.lines.filter((l) => l.operation_id === o.id && l.pool_id === p.id);
+      const q = (effect: LedgerLine["pool_effect"]) => Math.abs(own.filter((l) => l.pool_effect === effect).reduce((s, l) => s + l.quantity, 0));
+      return { date: o.effective_date, granted: q("grant"), returned: q("return") };
+    });
+    const { lapsed, available } = allocatePool(auths, moves, date);
     return {
       pool_id: p.id,
       name: p.name,
@@ -168,23 +173,51 @@ export function poolStatus(data: LedgerData, cut: Cut): PoolStatus[] {
       forfeited,
       exercised,
       outstanding: granted - returned - forfeited - exercised,
-      ...openRights(authorized, expired, granted - returned),
+      lapsed,
+      available,
     };
   });
 }
 
+const isOpen = (a: LedgerAuthorization, d: string) => a.authorized_on <= d && (!a.expires_on || a.expires_on >= d);
+const byExpiry = (a: LedgerAuthorization, b: LedgerAuthorization) =>
+  (a.expires_on ?? "9999-12-31").localeCompare(b.expires_on ?? "9999-12-31") || a.authorized_on.localeCompare(b.authorized_on);
+
 /**
- * Splits a pool's ungranted rights between still available and lapsed. The register does not say
- * which authorization a grant drew on, so grants are taken from the expired authorizations first:
- * only what they could not have covered reduces the open ones. A pool whose only authorization
- * expired unused therefore has nothing available; a fully used expired one leaves the open ones whole.
+ * Splits a pool's ungranted rights between still available and lapsed, replaying its grants and
+ * returns in date order. A grant draws on the authorizations open on its date (authorized, and not
+ * past their expires_on), the one expiring first first; rights returned go back to the open
+ * authorization expiring last, or lapse when none is open. On the date: what expired
+ * authorizations left ungranted has lapsed, what open ones have left is available. The database
+ * applies the same rule and refuses a grant no open authorization covers (register_assert_pool).
  */
-function openRights(authorized: number, expired: number, netGranted: number): { lapsed: number; available: number } {
-  const used = Math.max(0, netGranted);
-  return {
-    lapsed: Math.max(0, expired - used),
-    available: Math.max(0, authorized - expired - Math.max(0, used - expired)),
-  };
+export function allocatePool(
+  auths: LedgerAuthorization[],
+  moves: { date: string; granted: number; returned: number }[],
+  date: string
+): { lapsed: number; available: number } {
+  const left = new Map(auths.map((a) => [a, a.quantity]));
+  for (const m of moves) {
+    let back = m.returned;
+    for (const a of auths.filter((x) => isOpen(x, m.date)).sort(byExpiry).reverse()) {
+      const take = Math.min(back, a.quantity - left.get(a)!);
+      left.set(a, left.get(a)! + take);
+      back -= take;
+    }
+    let need = m.granted;
+    for (const a of auths.filter((x) => isOpen(x, m.date)).sort(byExpiry)) {
+      const take = Math.min(need, left.get(a)!);
+      left.set(a, left.get(a)! - take);
+      need -= take;
+    }
+  }
+  let lapsed = 0;
+  let available = 0;
+  for (const a of auths) {
+    if (isOpen(a, date)) available += left.get(a)!;
+    else lapsed += left.get(a)!;
+  }
+  return { lapsed, available };
 }
 
 /** Nominal value of a class on a date: the last split's new value, else the class's own. */

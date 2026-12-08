@@ -114,7 +114,7 @@ describe("pools", () => {
     expect(capTable(data, { asOf: "2024-07-01" }).fully_diluted).toBe(230);
   });
 
-  it("grants count against the expired authorization first; later authorizations stay whole", () => {
+  it("grants made before an authorization expired use it up; later authorizations stay whole", () => {
     const data = scenario();
     data.authorizations[0].expires_on = "2024-06-30";
     data.authorizations.push({ pool_id: POOL, quantity: 10, authorized_on: "2024-09-01", expires_on: null });
@@ -126,6 +126,27 @@ describe("pools", () => {
     // Fully used before it expired: nothing lapses.
     data.lines.push(line("op5", 2, A, BSPCE, 8, { id: POOL, effect: "grant" }));
     expect(poolStatus(data, { asOf: "2024-12-31" })[0]).toMatchObject({ granted: 20, lapsed: 0, available: 10 });
+  });
+
+  it("a grant after an authorization expired draws only on the ones still open", () => {
+    const data = scenario();
+    data.authorizations[0].expires_on = "2024-06-30";
+    data.authorizations.push({ pool_id: POOL, quantity: 10, authorized_on: "2024-09-01", expires_on: null });
+    data.operations.push(op(5, "issuance", "2024-10-01"));
+    data.lines.push(line("op5", 1, A, BSPCE, 5, { id: POOL, effect: "grant" }));
+    // The 20 expired unused; the 5 granted in October come out of the 10 authorized in September.
+    expect(poolStatus(data, { asOf: "2024-12-31" })[0]).toMatchObject({ authorized: 30, granted: 5, lapsed: 20, available: 5 });
+    expect(capTable(data, { asOf: "2024-12-31" }).fully_diluted).toBe(230 + 5 + 5);
+  });
+
+  it("rights returned go back to an open authorization, and lapse when none is open", () => {
+    const data = scenario();
+    data.authorizations[0].expires_on = "2024-06-30";
+    data.operations.push(op(5, "issuance", "2024-06-01"), op(6, "cancellation", "2024-08-01"));
+    data.lines.push(line("op5", 1, A, BSPCE, 12, { id: POOL, effect: "grant" }), line("op6", 1, A, BSPCE, -4, { id: POOL, effect: "return" }));
+    expect(poolStatus(data, { asOf: "2024-06-15" })[0]).toMatchObject({ lapsed: 0, available: 8 });
+    // Returned in August, after the only authorization expired: the 4 rights lapse with the 8 never granted.
+    expect(poolStatus(data, { asOf: "2024-12-31" })[0]).toMatchObject({ granted: 12, returned: 4, outstanding: 8, lapsed: 8, available: 0 });
   });
 
   it("a pending exercise changes nothing until it is posted", () => {

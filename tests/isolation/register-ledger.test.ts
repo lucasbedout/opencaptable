@@ -4,6 +4,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { capTable, holdingOf, holdings } from "@/lib/register/ledger";
 import { completeExercise, loadLedger, postOperation, withdrawExercise } from "@/lib/register/ledger.server";
+import { addAuthorization, createPool } from "@/lib/register/setup.server";
 import { actor, newCompany, scenarioSetup } from "./register-helpers";
 
 type Setup = Awaited<ReturnType<typeof scenarioSetup>>;
@@ -164,6 +165,23 @@ describe("transfer, correction, exercise", () => {
     await expect(
       postOperation(s.d, { kind: "exercise", effective_date: "2024-12-02", from_class_id: s.bspce.id, to_class_id: s.p2.id, holders: [{ account_id: s.holderA.id, quantity: 1 }] }, actor)
     ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/underlying/) });
+  });
+});
+
+describe("pool authorizations that expire", () => {
+  it("refuses a grant once the only authorization has expired, and accepts it under a later one", async () => {
+    const s = await scenarioSetup(await newCompany("Expiry Test SAS"));
+    const later = await createPool(s.d, { name: "Plan BSPCE 2025", security_class_id: s.bspce.id }, actor);
+    await addAuthorization(s.d, { pool_id: later.id, quantity: 10, authorized_on: "2025-01-10", expires_on: "2025-06-30", resolution: "AGE 10/01/2025 (fictional)" }, actor);
+    const grant = (date: string, quantity: number) =>
+      postOperation(s.d, { kind: "issuance", effective_date: date, lines: [{ account_id: s.holderA.id, security_class_id: s.bspce.id, quantity, pool_id: later.id }] }, actor);
+    await grant("2025-06-30", 4);
+    await expect(grant("2025-07-01", 1)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/pool over-granted/) });
+    await addAuthorization(s.d, { pool_id: later.id, quantity: 5, authorized_on: "2025-09-01", resolution: "AGE 01/09/2025 (fictional)" }, actor);
+    // The 6 left on the expired authorization cannot be used: only the 5 authorized in September.
+    await expect(grant("2025-10-01", 6)).rejects.toMatchObject({ status: 409 });
+    await grant("2025-10-01", 5);
+    expect(capTable(await loadLedger(s.d), { asOf: "2025-12-31" }).pools.find((p) => p.pool_id === later.id)).toMatchObject({ authorized: 15, granted: 9, lapsed: 6, available: 0 });
   });
 });
 
