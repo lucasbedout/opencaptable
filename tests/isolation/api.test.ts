@@ -3,6 +3,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import JSZip from "jszip";
 import { ACME, GLOBEX, GRANTS, PEOPLE, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
 import { buildFixtures } from "./fixtures";
 
@@ -123,6 +124,43 @@ describe("Admin API reads", () => {
   }
 });
 
+// OCF export (zip): the markers are checked on the unzipped JSON, not on compressed bytes.
+describe("OCF export", () => {
+  const path = "/api/admin/export/ocf";
+  const unzipped = async (r: Response) => {
+    const zip = await JSZip.loadAsync(new Uint8Array(await r.arrayBuffer()));
+    return (await Promise.all(Object.values(zip.files).map((f) => f.async("string")))).join("\n");
+  };
+  it("anon gets 401", async () => expect((await appFetch(path)).status).toBe(401));
+  for (const p of ["acmeHolder", "globexHolder", "zoeBoth"] as Persona[]) {
+    it(`${p} (holder) gets 403`, async () => expect((await appFetch(path, { cookie: cookies[p] })).status).toBe(403));
+  }
+  it("an admin without a verified authenticator gets 403", async () => expect((await appFetch(path, { cookie: cookies.acmeAdminNoMfa })).status).toBe(403));
+  it("Acme admin: Acme's package, nothing of Globex (even with a forged active-company cookie)", async () => {
+    for (const cookie of [cookies.acmeAdmin, `${cookies.acmeAdmin}; oct_company=${GLOBEX}`]) {
+      const r = await appFetch(path, { cookie });
+      expect(r.status).toBe(200);
+      const body = await unzipped(r);
+      expect(body).toContain(PEOPLE.bruno.email);
+      for (const m of GLOBEX_MARKERS) expect(body).not.toContain(m);
+    }
+  });
+  it("Globex admin: nothing of Acme", async () => {
+    const r = await appFetch(path, { cookie: cookies.globexAdmin });
+    expect(r.status).toBe(200);
+    const body = await unzipped(r);
+    for (const m of ACME_MARKERS) expect(body).not.toContain(m);
+  });
+  it("an OCF staging handle of another company is a 404 at the draft step", async () => {
+    const r = await appFetch("/api/onboarding/import", {
+      method: "POST",
+      cookie: cookies.acmeAdmin,
+      body: JSON.stringify({ action: "draft", staging: `${"0".repeat(64)}.ocf.zip`, fileName: "x.zip" }),
+    });
+    expect(r.status).toBe(404);
+  });
+});
+
 describe("Admin API writes aimed at the other company", () => {
   const attempts: [string, string, () => RequestInit][] = [
     ["PATCH grant status", "/api/admin/allocations", () => ({ method: "PATCH", body: JSON.stringify({ id: GRANTS.globexHelene, status: "promised" }) })],
@@ -241,6 +279,7 @@ describe("Agent tokens are scoped to their company", () => {
     ["search_documents", { include_superseded: true, limit: 200 }],
     ["list_pending_changes", { status: "pending" }],
     ["list_pending_changes", { status: "history" }],
+    ["export_ocf", {}],
   ];
   for (const [tool, args] of READS) {
     it(`Acme token ${tool}: nothing of Globex`, async () => {

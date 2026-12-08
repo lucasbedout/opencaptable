@@ -141,4 +141,11 @@ export async function companyById(companyId: string): Promise<Membership["compan
   return data;
 }
 
+/** When the company row was created (OCF export: stands in for the formation date, which is not recorded). Same rule as companyById. */
+export async function companyCreatedAt(companyId: string): Promise<string | null> {
+  if (!UUID_RE.test(companyId)) return null;
+  const { data } = await createAdminClient().from("companies").select("created_at").eq("id", companyId).maybeSingle();
+  return data?.created_at ?? null;
+}
+
 export const UUID = UUID_RE;

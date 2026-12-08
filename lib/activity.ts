@@ -147,6 +147,8 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
       return after.method === "recovery_code"
         ? "reset their authenticator with a recovery code"
         : `reset the authenticator of ${person(e.entity_id)}`;
+    case "ocf_export":
+      return `exported the cap table as OCF (${fmt(after.issuances ?? 0)} grants, ${fmt(after.stakeholders ?? 0)} holders)`;
     default:
       return `${e.action.toLowerCase()} on ${e.entity}`;
   }

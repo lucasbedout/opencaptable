@@ -16,6 +16,7 @@ import {
   type ImportRow,
   type ImportTotals,
 } from "@/lib/import/columns";
+import { OcfStep, type OcfUpload } from "./ocf-step";
 
 type EquityType = "BSPCE" | "BSA" | "SO";
 interface SheetPreview {
@@ -28,7 +29,8 @@ interface SheetPreview {
 // `staging` is a handle to the uploaded bytes (not a document yet); `fileName` is the name just uploaded.
 type Upload =
   | { kind: "sheet"; staging: string; fileName: string; sheets: SheetPreview[] }
-  | { kind: "pdf"; staging: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null };
+  | { kind: "pdf"; staging: string; fileName: string; rows: ImportRow[]; totals: ImportTotals; model: string; notes: string | null; pages: number; strikeNote: string | null }
+  | OcfUpload;
 interface DraftResult {
   batchId: string;
   drafted: { line: number; change_id: string; summary: string }[];
@@ -94,13 +96,14 @@ export function ImportClient({ currency }: { currency: string }) {
           </CardTitle>
           <CardDescription>
             A spreadsheet (.xlsx or .csv, one row per grant: name, email, shares, grant date...) is read here, no AI. A PDF grant letter is read by
-            an AI model; you check every value before anything is drafted. Max 4 MB.
+            an AI model; you check every value before anything is drafted. An OCF package (.zip, Open Cap Format) from another cap-table tool is read
+            here too. Max 4 MB.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <input
             type="file"
-            accept=".xlsx,.csv,.pdf"
+            accept=".xlsx,.csv,.pdf,.zip,.json"
             aria-label="Cap table file"
             disabled={busy}
             onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
@@ -118,6 +121,7 @@ export function ImportClient({ currency }: { currency: string }) {
 
       {upload?.kind === "sheet" && !drafts && <SheetStep upload={upload} onDrafts={setDrafts} onError={setError} />}
       {upload?.kind === "pdf" && !drafts && <PdfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
+      {upload?.kind === "ocf" && !drafts && <OcfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
 
       {drafts && (
         <Card>

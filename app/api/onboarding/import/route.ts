@@ -25,6 +25,7 @@ import {
   storeImportFile,
   type ImportSource,
 } from "@/lib/import/import.server";
+import { TotalsMismatch, ocfDraft, ocfPreview, parseOcfStagingHandle } from "@/lib/import/ocf.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -48,6 +49,9 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
   }
+  // OCF package (lib/import/ocf.server.ts): its own staging handle; rows always re-read from the file.
+  const ocfStaging = parseOcfStagingHandle(body.staging);
+  if (ocfStaging) return ocfAction(body, ocfStaging, auth);
   const staging = parseStagingHandle(body.staging);
   // Older clients still send the id of an import file that is already a document.
   const documentId = !staging && typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
@@ -102,6 +106,29 @@ export async function POST(request: Request) {
     if (e instanceof ImportError) return NextResponse.json({ error: e.message }, { status: e.status });
     if (e instanceof DocumentError) return NextResponse.json({ error: e.message }, { status: e.status });
     console.error("[onboarding import]", e);
+    return NextResponse.json({ error: "Import failed" }, { status: 500 });
+  }
+}
+
+async function ocfAction(body: Record<string, unknown>, handle: string, auth: { ctx: { db: Parameters<typeof ocfPreview>[0]; companyId: string }; actor: string }) {
+  const fileName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 200) : "";
+  const opts = {
+    optionType: body.optionType === "BSPCE" ? ("BSPCE" as const) : ("SO" as const),
+    expectedTotal: typeof body.expectedTotal === "number" && Number.isInteger(body.expectedTotal) ? body.expectedTotal : null,
+  };
+  try {
+    if (body.action === "preview") return NextResponse.json(await ocfPreview(auth.ctx.db, handle, fileName, opts));
+    if (body.action === "draft") {
+      const limited = await limitOr429(`import-draft:${auth.ctx.companyId}`, 30, 3600);
+      if (limited) return limited;
+      const imp = { db: auth.ctx.db, actor: auth.actor, via: "onboarding" };
+      return NextResponse.json(await ocfDraft(imp, handle, fileName, { ...opts, confirmMismatch: body.confirmMismatch === true }));
+    }
+    return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  } catch (e) {
+    if (e instanceof TotalsMismatch) return NextResponse.json({ error: e.message }, { status: 409 });
+    if (e instanceof ImportError || e instanceof DocumentError) return NextResponse.json({ error: e.message }, { status: e.status });
+    console.error("[onboarding import ocf]", e);
     return NextResponse.json({ error: "Import failed" }, { status: 500 });
   }
 }
