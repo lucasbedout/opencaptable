@@ -18,9 +18,9 @@ import { dbErrorCode } from "./errors";
 
 /** The register's pool and fully diluted figures today, or null when the company has no register. */
 export async function registerPoolFigures(db: TenantDb, asOf = todayUTC()): Promise<RegisterPoolFigures | null> {
+  // No readable register (none yet, or a database without the register tables): the entered facts apply.
   const { count, error } = await db.from("register_operations").select("id", { count: "exact", head: true }).eq("status", "posted");
-  if (error) throw new RegisterError("could not read the register", 500);
-  if (!count) return null;
+  if (error || !count) return null;
   const t = capTable(await loadLedger(db), { asOf });
   const poolSize = t.pools.reduce((s, p) => s + p.authorized - p.lapsed, 0);
   const available = t.pools.reduce((s, p) => s + p.available, 0);
@@ -96,6 +96,8 @@ export interface GrantRegisterWarnings {
 
 /** For the admin, once a register exists: what the two views do not tie together. Null without a register. */
 export async function grantRegisterWarnings(db: TenantDb): Promise<GrantRegisterWarnings | null> {
+  const { count, error } = await db.from("register_operations").select("id", { count: "exact", head: true }).eq("status", "posted");
+  if (error || !count) return null;
   const ledger = await loadLedger(db);
   if (!ledger.operations.some((o) => o.status === "posted")) return null;
   const [links, grants] = await Promise.all([
