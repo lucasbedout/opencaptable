@@ -66,9 +66,18 @@ describe("register code and AI", () => {
 });
 
 describe("register logs", () => {
-  // A log argument may only be: a string literal, an action/step name, an error's class name, or
-  // a JSON of counts built in the cron route.
-  const ALLOWED = [/^"[^"]*"$/, /^String\(body\.action\)$/, /^what$/, /^type$/, /^e instanceof Error \? e\.name : "error"$/, /^JSON\.stringify\(r\)$/];
+  // A log argument may only be: a string literal, an action/step name, an error's class name or
+  // code (lib/register/errors.ts: never a value), or a JSON of counts built in the cron route.
+  const ALLOWED = [
+    /^"[^"]*"$/,
+    /^String\(body\.action\)$/,
+    /^what$/,
+    /^type$/,
+    /^e instanceof Error \? e\.name : "error"$/,
+    /^e instanceof RegisterError \? e\.code : e instanceof Error \? e\.name : "error"$/,
+    /^error\.code \?\? "error"$/,
+    /^JSON\.stringify\(r\)$/,
+  ];
   const calls: { file: string; args: string[] }[] = [];
   for (const f of ENTRY_POINTS) {
     const src = readFileSync(join(ROOT, f), "utf8");

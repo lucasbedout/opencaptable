@@ -216,6 +216,12 @@ const NORMALIZE: Record<Role, (get: Getter, issues: RowIssue[]) => Record<string
     else if (!kind) issues.push({ code: "movement_type", message: `movement type "${typeText}" is not one the register knows (issuance, transfer, conversion, exercise, split, cancellation)` });
     const effective_date = parseDate(get("effective_date"));
     if (!effective_date) issues.push({ code: "movement_date", message: "no date" });
+    // When the source has it: the date the movement was written in the account (L228-1).
+    const inscRaw = get("inscription_date");
+    const inscription_date = text(inscRaw) ? parseDate(inscRaw) : null;
+    if (text(inscRaw) && !inscription_date) issues.push({ code: "movement_inscription_date", message: `inscription date "${text(inscRaw)}" is not a date` });
+    if (inscription_date && effective_date && inscription_date < effective_date)
+      issues.push({ code: "movement_inscription_date", message: `inscription date ${inscription_date} is before the movement's date ${effective_date}` });
     const qRaw = parseNumber(get("quantity"), { integer: true });
     const quantity = qRaw === null ? null : Math.abs(qRaw);
     const toqRaw = parseNumber(get("to_quantity"), { integer: true });
@@ -248,6 +254,7 @@ const NORMALIZE: Record<Role, (get: Getter, issues: RowIssue[]) => Record<string
       kind,
       type_label: typeText,
       effective_date,
+      inscription_date,
       number: numRaw !== null && Number.isInteger(numRaw) && numRaw > 0 ? numRaw : null,
       from,
       to,

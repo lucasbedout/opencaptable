@@ -1,6 +1,6 @@
-// Register operation input (admin UI, API, importer) -> the operation and lines register_post()
-// receives. Pure: validation and line building only. The database checks every rule again and is
-// the authority (balanced sides, ratios, no negative balance on any date, pool limits).
+// Register operation input (admin UI, API) -> the operation and lines validatePosting()
+// (lib/register/validate.ts) checks before the register writer stores them. Pure: input shape and
+// line building only; the register's rules are in validate.ts.
 import { z } from "zod";
 import { applyRatio, type Rounding } from "./ledger";
 
@@ -24,7 +24,8 @@ const common = {
 const issuance = z.object({
   kind: z.literal("issuance"),
   ...common,
-  lines: z.array(z.object({ account_id: uuid, security_class_id: uuid, quantity: qty, pool_id: uuid.optional() }).strict()).min(1).max(500),
+  /** allocation_id: optional link to the employee grant this issuance records (never created from it). */
+  lines: z.array(z.object({ account_id: uuid, security_class_id: uuid, quantity: qty, pool_id: uuid.optional(), allocation_id: uuid.optional() }).strict()).min(1).max(500),
 }).strict();
 
 const transfer = z.object({
@@ -36,7 +37,7 @@ const transfer = z.object({
   quantity: qty,
 }).strict().refine((t) => t.from_account_id !== t.to_account_id, { message: "transfer to the same account", path: ["to_account_id"] });
 
-const conversionLine = z.object({ account_id: uuid, quantity: qty, pool_id: uuid.optional() }).strict();
+const conversionLine = z.object({ account_id: uuid, quantity: qty, pool_id: uuid.optional(), allocation_id: uuid.optional() }).strict();
 const conversion = z.object({
   kind: z.literal("conversion"),
   ...common,
@@ -53,13 +54,15 @@ const exercise = z.object({
   ...common,
   from_class_id: uuid,
   to_class_id: uuid,
-  /** Omit to use the right's own terms. */
+  /** Omit to use the right's terms in force on the exercise date. */
   ratio_numerator: z.number().int().positive().optional(),
   ratio_denominator: z.number().int().positive().optional(),
   rounding: rounding.default("down"),
   holders: z.array(conversionLine).min(1).max(500),
   /** Committed, proof not on file yet: recorded without a number, counts nowhere until completed. */
   pending: z.boolean().default(false),
+  /** A ratio other than the right's terms on that date: allowed only as an adjustment, with a reason. */
+  adjustment: z.boolean().default(false),
 }).strict();
 
 const split = z.object({
@@ -95,10 +98,10 @@ export type OperationInput = z.input<typeof OperationInput>;
 
 export interface PostPayload {
   op: Record<string, unknown>;
-  lines: { account_id: string; security_class_id: string; quantity: number; pool_id?: string }[];
+  lines: { account_id: string; security_class_id: string; quantity: number; pool_id?: string; allocation_id?: string }[];
 }
 
-/** Validated input -> register_post arguments (without attribution, added by the server). */
+/** Parsed input -> the operation and its lines (without attribution and dates, added by the server). */
 export function buildOperation(input: z.output<typeof OperationInput>, rightTerms?: { numerator: number; denominator: number } | null): PostPayload {
   const op: Record<string, unknown> = {
     kind: input.kind,
@@ -128,13 +131,13 @@ export function buildOperation(input: z.output<typeof OperationInput>, rightTerm
       const den = input.ratio_denominator ?? rightTerms?.denominator;
       if (!num || !den) throw new Error("this right has no ratio: give ratio_numerator and ratio_denominator");
       Object.assign(op, { ratio_numerator: num, ratio_denominator: den, rounding: input.rounding as Rounding });
-      if (input.kind === "exercise") op.pending = input.pending;
+      if (input.kind === "exercise") Object.assign(op, { pending: input.pending, adjustment: input.adjustment });
       const lines: PostPayload["lines"] = [];
       for (const h of input.holders) {
         const out = applyRatio(h.quantity, num, den, input.rounding);
         if (out <= 0) throw new Error(`${h.quantity} at ${num}/${den} (${input.rounding}) gives no share`);
         lines.push({ account_id: h.account_id, security_class_id: input.from_class_id, quantity: -h.quantity, ...(h.pool_id ? { pool_id: h.pool_id } : {}) });
-        lines.push({ account_id: h.account_id, security_class_id: input.to_class_id, quantity: out });
+        lines.push({ account_id: h.account_id, security_class_id: input.to_class_id, quantity: out, ...(h.allocation_id ? { allocation_id: h.allocation_id } : {}) });
       }
       return { op, lines };
     }

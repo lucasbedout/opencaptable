@@ -18,7 +18,7 @@ type SecClass = { id: string; code: string; name: string; kind: InstrumentKind; 
 type Pool = { id: string; name: string; security_class_id: string };
 type Line = { id: string; line_no: number; account_id: string; security_class_id: string; quantity: number; pool_id: string | null; pool_effect: string | null };
 type Operation = {
-  id: string; operation_number: number | null; kind: string; status: "pending" | "posted" | "withdrawn"; effective_date: string; posted_at: string | null;
+  id: string; operation_number: number | null; kind: string; status: "pending" | "posted" | "withdrawn"; effective_date: string; inscription_date: string | null; adjustment: boolean; posted_at: string | null;
   description: string | null; ratio_numerator: number | null; ratio_denominator: number | null; rounding: string | null; unit_price: number | null;
   approved_by: string; corrects_operation_id: string | null; source_id: string | null; evidence_document_id: string | null; lines: Line[];
 };
@@ -122,7 +122,7 @@ export function RegisterPanel() {
         </CardContent>
       </Card>
 
-      <OperationForm accounts={accounts.filter((a) => !a.archived_at)} classes={classes} pools={pools} ops={ops} onSubmit={(operation) => act({ action: "post", operation })} />
+      <OperationForm accounts={accounts.filter((a) => !a.archived_at)} classes={classes} pools={pools} ops={ops} onSubmit={(operation, reason) => act({ action: "post", operation, reason })} />
 
       <Card>
         <CardHeader>
@@ -132,15 +132,17 @@ export function RegisterPanel() {
         <CardContent className="overflow-x-auto text-sm">
           <table className="w-full">
             <thead className="text-left text-xs text-muted-foreground">
-              <tr><th className="p-1">No.</th><th className="p-1">Effective</th><th className="p-1">Kind</th><th className="p-1">Lines</th><th className="p-1">Terms</th><th className="p-1">Approver</th><th className="p-1" /></tr>
+              <tr><th className="p-1">No.</th><th className="p-1">Effective</th><th className="p-1">Inscribed</th><th className="p-1">Kind</th><th className="p-1">Lines</th><th className="p-1">Terms</th><th className="p-1">Approver</th><th className="p-1" /></tr>
             </thead>
             <tbody>
               {ops.map((o) => (
                 <tr key={o.id} className={`border-t align-top ${o.status !== "posted" ? "bg-muted/40" : ""}`}>
                   <td className="p-1 font-mono">{o.operation_number ?? (o.status === "pending" ? "pending" : "withdrawn")}</td>
                   <td className="p-1 whitespace-nowrap">{o.effective_date}</td>
+                  <td className="p-1 whitespace-nowrap">{o.inscription_date ?? ""}</td>
                   <td className="p-1">
                     {o.kind}
+                    {o.adjustment && <div className="text-xs text-muted-foreground">adjusted ratio</div>}
                     {o.corrects_operation_id && <div className="text-xs text-muted-foreground">corrects no. {ops.find((x) => x.id === o.corrects_operation_id)?.operation_number}</div>}
                     {o.description && <div className="text-xs text-muted-foreground">{o.description}</div>}
                   </td>
@@ -290,7 +292,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 const KINDS = ["issuance", "transfer", "conversion", "exercise", "split", "cancellation"] as const;
 
-function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: Account[]; classes: SecClass[]; pools: Pool[]; ops: Operation[]; onSubmit: (op: Record<string, unknown>) => Promise<boolean> }) {
+function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: Account[]; classes: SecClass[]; pools: Pool[]; ops: Operation[]; onSubmit: (op: Record<string, unknown>, reason?: string) => Promise<boolean> }) {
   const [kind, setKind] = useState<(typeof KINDS)[number]>("issuance");
   const [f, setF] = useState<Record<string, string>>({ effective_date: today(), rounding: "down" });
   const [busy, setBusy] = useState(false);
@@ -335,7 +337,7 @@ function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: 
           ratio_denominator: n("ratio_denominator"),
           rounding: f.rounding,
           holders: [{ account_id: f.account_id, quantity: n("quantity"), ...(f.pool_id ? { pool_id: f.pool_id } : {}) }],
-          ...(kind === "exercise" ? { pending: f.pending === "yes" } : {}),
+          ...(kind === "exercise" ? { pending: f.pending === "yes", adjustment: f.adjustment === "yes" } : {}),
         };
       case "split":
         return { ...common, security_class_id: f.class_id, ratio_numerator: n("ratio_numerator"), ratio_denominator: n("ratio_denominator"), rounding: f.rounding, nominal_value_after: n("nominal_value_after") };
@@ -347,7 +349,7 @@ function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: 
       <CardHeader>
         <CardTitle>Record an operation</CardTitle>
         <CardDescription>
-          You are the approver. All sides post together; the register refuses anything that would leave a holder negative on any date. {ops.length} operation{ops.length === 1 ? "" : "s"} so far.
+          You are the approver. All sides post together; the register refuses anything that would leave a holder negative on any date. It is inscribed in the accounts today; an earlier effective date needs a reason. {ops.length} operation{ops.length === 1 ? "" : "s"} shown.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -391,15 +393,25 @@ function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: 
               </select>
             </label>
           )}
+          {kind === "exercise" && (
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">Ratio</span>
+              <select aria-label="Exercise ratio" value={f.adjustment ?? "no"} onChange={set("adjustment")} className="h-9 rounded-md border bg-background px-2">
+                <option value="no">The right&apos;s terms on that date</option>
+                <option value="yes">An adjustment (give the reason)</option>
+              </select>
+            </label>
+          )}
           {kind !== "split" && field("unit_price", "Price per unit (optional)", "number")}
           {field("description", "Description")}
           {field("source_document", "Source document")}
+          {field("reason", "Reason (backdated entry, adjustment)")}
         </div>
         <Button
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            if (await onSubmit(build())) setF({ effective_date: f.effective_date, rounding: "down" });
+            if (await onSubmit(build(), f.reason || undefined)) setF({ effective_date: f.effective_date, rounding: "down" });
             setBusy(false);
           }}
         >

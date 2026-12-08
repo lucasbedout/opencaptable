@@ -23,6 +23,7 @@ const FIELD_HELP: Record<string, string> = {
   "movements.class": "Class code.",
   "movements.ratio": "Split ratio, e.g. \"2:1\". A conversion's ratio is taken from quantity and to_quantity when absent.",
   "movements.document": "Where the signed act is (minutes, subscription form...).",
+  "movements.inscription_date": "YYYY-MM-DD the movement was written in the holder's account (ownership passes then). Default: the movement's date, flagged as inferred.",
   "cap_table.holder": "The source's own cap table, to reconcile against: holder source_id or name.",
   "cap_table.quantity": "Quantity the source says this holder holds in this class on as_of.",
 };
@@ -50,7 +51,7 @@ const PAYLOAD_PROPS = {
   decisions: {
     type: "object",
     description:
-      "Answers to the problems check_register_import returned, by problem key: {\"action\":\"create\"} (a new account), {\"action\":\"use\",\"id\":<candidate id>}, {\"action\":\"kind\",\"kind\":<instrument>}, {\"action\":\"exclude\"} or {\"action\":\"accept\",\"reason\":\"...\"} (differences).",
+      "Answers to the problems check_register_import returned, by problem key: {\"action\":\"create\"} (a new account), {\"action\":\"use\",\"id\":<candidate id>}, {\"action\":\"kind\",\"kind\":<instrument>}, {\"action\":\"exclude\"}, {\"action\":\"accept\",\"reason\":\"...\"} (differences; an exercise at another ratio than the right's terms), or for a conflict (same source id, different values) {\"action\":\"keep\"} or {\"action\":\"correct\",\"reason\":\"...\"}.",
   },
 };
 
@@ -81,10 +82,13 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
       title: "Get the shareholder register",
       scope: "read",
       description:
-        "The share register (registre des mouvements de titres) on a date: each holder's quantity per class, the classes, shares issued, fully diluted, share capital and pools. Built from the posted movements.",
+        "The share register (registre des mouvements de titres) on a date: each holder's quantity per class, the classes, shares issued, fully diluted, share capital and pools. Built from the posted movements, by inscription date (ownership passes then) unless basis is effective.",
       inputSchema: {
         type: "object",
-        properties: { as_of: { type: "string", description: "YYYY-MM-DD. Default: today." } },
+        properties: {
+          as_of: { type: "string", description: "YYYY-MM-DD. Default: today." },
+          basis: { type: "string", enum: ["inscription", "effective"], description: "Date that counts: inscription in the account (default) or the movement's effective date." },
+        },
         additionalProperties: false,
       },
       handler: async (args) => {
@@ -98,11 +102,13 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           loadLedger(d),
           readAll((x, y) => d.from("shareholder_accounts").select("id, account_number, display_name, source_id").order("account_number").range(x, y)),
         ]);
-        const t = capTable(ledger, { asOf });
+        const basis = args.basis === "effective" ? "effective" : "inscription";
+        const t = capTable(ledger, { asOf, basis });
         const acct = new Map(accounts.map((a) => [a.id as string, a]));
         const code = new Map(ledger.classes.map((c) => [c.id, c.code]));
         return {
           as_of: asOf,
+          basis,
           issued_shares: t.issued_shares,
           fully_diluted: t.fully_diluted,
           share_capital: t.share_capital,
@@ -133,7 +139,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
         const d = db();
         const { data: ops, error } = await d
           .from("register_operations")
-          .select("id, operation_number, kind, status, effective_date, description, source_id, source_document")
+          .select("id, operation_number, kind, status, effective_date, inscription_date, description, source_id, source_document")
           .gte("operation_number", from)
           .order("operation_number")
           .limit(limit);
@@ -144,13 +150,18 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           const { data } = await d.from("register_lines").select("operation_id, account_id, security_class_id, quantity").in("operation_id", ids.slice(i, i + 100));
           lines.push(...((data ?? []) as typeof lines));
         }
-        const [{ data: accts }, { data: classes }] = await Promise.all([d.from("shareholder_accounts").select("id, display_name"), d.from("security_classes").select("id, code")]);
-        const name = new Map((accts ?? []).map((a) => [a.id, a.display_name]));
-        const code = new Map((classes ?? []).map((c) => [c.id, c.code]));
+        const { readAll } = await import("@/lib/register/read-all.server");
+        const [accts, classes] = await Promise.all([
+          readAll((x, y) => d.from("shareholder_accounts").select("id, display_name").order("id").range(x, y)),
+          readAll((x, y) => d.from("security_classes").select("id, code").order("id").range(x, y)),
+        ]);
+        const name = new Map(accts.map((a) => [a.id, a.display_name]));
+        const code = new Map(classes.map((c) => [c.id, c.code]));
         return {
           operations: (ops ?? []).map((o) => ({
             number: o.operation_number,
             date: o.effective_date,
+            inscription_date: o.inscription_date,
             kind: o.kind,
             status: o.status,
             description: o.description,
@@ -210,7 +221,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           }
           const s = imp.summarizePlan(plan);
           stage(ctx, {
-            summary: `Import into the register (${payload.source}): ${s.to_create.accounts} holders, ${s.to_create.classes} classes, ${s.to_create.pools} pools, ${s.to_create.operations} movements`,
+            summary: `Import into the register (${payload.source}): ${s.to_create.accounts} holders, ${s.to_create.classes} classes, ${s.to_create.pools} pools, ${s.to_create.operations} movements, ${s.corrections.operations + s.corrections.accounts} corrections`,
             entity: "register_operations",
             entityId: null,
             before: { already_in_register: s.already_in_register },

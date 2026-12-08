@@ -136,7 +136,7 @@ describe("capTableReport: acceptance figures", () => {
 describe("accountStatement", () => {
   it("runs a balance per class and lists only this account", () => {
     const r = accountStatement(input(), B, "2024-12-31");
-    expect(r.tables[0].rows.map((x) => [x[0], x[3], x[4], x[5], x[6]])).toEqual([
+    expect(r.tables[0].rows.map((x) => [x[0], x[4], x[5], x[6], x[7]])).toEqual([
       [2, "AIR", null, 1, 1],
       [4, "AIR", 1, null, 0],
       [4, "P2", null, 30, 30],

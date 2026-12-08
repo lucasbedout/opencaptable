@@ -40,6 +40,7 @@ import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
 import { formatDateOnly, todayLocalDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
+import type { GrantRegisterWarnings } from "@/components/admin/company-panel";
 import { strikeTiersConfigured, tierStrikeFor } from "@/lib/vesting-defaults";
 import { strikeInputError } from "@/lib/strike-input";
 import { preselectedVesting, templateForTerms } from "@/lib/vesting-templates";
@@ -97,6 +98,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   const [allocations, setAllocations] = useState<AdminAllocation[]>([]);
   const [allocationsLoading, setAllocationsLoading] = useState(true);
   const [pool, setPool] = useState<PoolUsage | null>(null);
+  const [registerLinks, setRegisterLinks] = useState<GrantRegisterWarnings | null>(null);
 
   // Add allocation form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -166,6 +168,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
         const data = await response.json();
         setAllocations(data.allocations || []);
         setPool(data.pool ?? null);
+        setRegisterLinks(data.registerLinks ?? null);
       }
     } catch (error) {
       console.error("Failed to fetch allocations:", error);
@@ -531,7 +534,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
         {tab === "register" && <RegisterPanel />}
         {tab === "activity" && <ActivityPanel />}
         {tab === "webhooks" && <WebhooksPanel />}
-        {tab === "company" && <CompanyPanel facts={facts} isOwner={isOwner} pool={pool} />}
+        {tab === "company" && <CompanyPanel facts={facts} isOwner={isOwner} pool={pool} registerLinks={registerLinks} />}
 
         {tab === "people" && (
         <div className="space-y-6">

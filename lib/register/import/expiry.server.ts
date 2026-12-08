@@ -25,13 +25,16 @@ export async function purgeAllExpiredStaging(now = new Date()) {
   if (error) throw new Error("could not list expired staging");
   const companies = [...new Set((data ?? []).map((r) => r.company_id as string))];
   let purged = 0;
-  const failed: string[] = [];
+  let failed = 0;
   for (const c of companies) {
     try {
-      purged += (await purgeExpiredStaging(tenantDb(c), now)).purged;
-    } catch {
-      failed.push(c);
+      const r = await purgeExpiredStaging(tenantDb(c), now);
+      purged += r.purged;
+      failed += r.failed;
+    } catch (e) {
+      failed += 1;
+      console.error("[register import purge] company failed", e instanceof Error ? e.name : "error");
     }
   }
-  return { companies: companies.length, purged, failed: failed.length };
+  return { companies: companies.length, purged, failed };
 }

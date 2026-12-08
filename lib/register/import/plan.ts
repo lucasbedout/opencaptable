@@ -1,23 +1,20 @@
 // Staged rows + the admin's decisions + the register as it is -> what publishing would write, the
 // problems still open, and the register it would produce compared with the source's own cap table.
-// Pure: the review screen and the publish step both call buildPlan, so what an admin reviews is
-// what gets written. The database checks every rule again when it publishes.
+// Pure: the check, the review and the publish step all call buildPlan, so what an admin reviews is
+// what gets written. The register's rules are checked here, in memory, once for the whole import
+// (validatePostings, lib/register/validate.ts): the database only numbers and inserts.
 //
-// Records created by the import are referred to by "@a:", "@c:" and "@p:" refs (account, class,
-// pool) until the database gives them ids; existing records by their id.
+// Records created by the import are referred to by "@a:", "@c:", "@p:" and "@o:" refs (account,
+// class, pool, operation) until publishing gives them ids; existing records by their id.
+//
+// Re-import (decision 4 of the encryption review): a record whose source id is already in the
+// register is compared with it. Identical: "already", nothing written. Different: a CONFLICT with the
+// field-level difference; the admin keeps the register as it is, or records the new values (a
+// correction operation, a corrected authorization, an updated account), with a reason.
 import { INSTRUMENT_CATEGORY, INSTRUMENT_KINDS, normalizeLabel, type InstrumentKind } from "@/lib/instruments";
 import { AccountInput, ClassInput, issuesText } from "../setup";
-import {
-  applyRatio,
-  capTable,
-  type CapTable,
-  type LedgerClass,
-  type LedgerData,
-  type LedgerLine,
-  type LedgerOperation,
-  type OperationKind,
-  type Rounding,
-} from "../ledger";
+import { applyRatio, capTable, type CapTable, type LedgerClass, type LedgerData, type OperationKind, type Rounding } from "../ledger";
+import { validatePostings, type PostingInput, type ValidatedPosting } from "../validate";
 import { gcd, type StagedRow } from "./normalize";
 
 export type Resolution =
@@ -25,7 +22,9 @@ export type Resolution =
   | { action: "use"; id: string }
   | { action: "kind"; kind: InstrumentKind }
   | { action: "exclude" }
-  | { action: "accept"; reason: string };
+  | { action: "accept"; reason: string }
+  | { action: "keep" }
+  | { action: "correct"; reason: string };
 
 export interface RowRef {
   file: number;
@@ -44,7 +43,16 @@ export type ProblemKind =
   | "unknown_pool"
   | "incomplete_movement"
   | "negative_balance"
+  | "pool_over_granted"
+  | "terms_mismatch"
+  | "conflict"
   | "differences";
+
+export interface FieldDifference {
+  field: string;
+  register: string | number | null;
+  file: string | number | null;
+}
 
 export interface Problem {
   /** Stable key: a decision is stored against it. */
@@ -57,6 +65,8 @@ export interface Problem {
   options: Resolution["action"][];
   /** For "use": the records it may point at. For "kind": the kinds. */
   candidates?: { id: string; label: string }[];
+  /** For a conflict: what differs between the register and the file (decrypted, for the admin). */
+  differences?: FieldDifference[];
   resolution?: Resolution;
 }
 
@@ -65,12 +75,32 @@ export interface Notice {
   rows: RowRef[];
 }
 
+export interface ExistingAccount {
+  id: string;
+  display_name: string;
+  source_id: string | null;
+  archived_at: string | null;
+  kind?: "individual" | "legal_entity";
+  first_name?: string | null;
+  last_name?: string | null;
+  birth_date?: string | null;
+  birth_place?: string | null;
+  nationality?: string | null;
+  legal_name?: string | null;
+  legal_form?: string | null;
+  registration_number?: string | null;
+  representative?: string | null;
+  address?: string | null;
+  email?: string | null;
+}
+
 export interface ExistingRegister {
-  accounts: { id: string; display_name: string; source_id: string | null; archived_at: string | null }[];
-  classes: (LedgerClass & { source_id: string | null })[];
+  accounts: ExistingAccount[];
+  classes: (LedgerClass & { source_id: string | null; exercise_price?: number | null; expires_on?: string | null })[];
   pools: { id: string; name: string; security_class_id: string; source_id: string | null; returns_lapsed: boolean }[];
-  authorization_sources: string[];
-  operation_sources: string[];
+  authorizations: { id: string; source_id: string | null; pool_id: string; quantity: number; authorized_on: string; expires_on: string | null; resolution: string | null }[];
+  /** Operations' decrypted fields the ledger does not carry. */
+  operations: { id: string; source_id: string | null; unit_price: number | null }[];
   ledger: LedgerData;
 }
 
@@ -93,16 +123,30 @@ export interface PlanPool {
   data: { name: string; security_class_id: string; returns_lapsed: boolean };
 }
 export interface PlanAuthorization {
+  ref: string;
   source_id: string;
   rows: RowRef[];
   data: { pool_id: string; quantity: number; authorized_on: string; expires_on: string | null; resolution: string | null; source_document: string };
 }
 export interface PlanOperation {
+  ref: string;
   source_id: string;
   source_number: number | null;
   rows: RowRef[];
   op: Record<string, unknown>;
   lines: { account_id: string; security_class_id: string; quantity: number; pool_id?: string }[];
+  /** The source's inscription date, else the effective date (inscription_inferred). */
+  inscription_date: string;
+  inscription_inferred: boolean;
+  /** A correction of an operation already in the register (a conflict the admin chose to correct). */
+  corrects?: string;
+  reason?: string;
+}
+export interface PlanAccountUpdate {
+  id: string;
+  source_id: string;
+  data: Record<string, unknown>;
+  reason: string;
 }
 
 export interface Difference {
@@ -124,14 +168,22 @@ export interface Plan {
   pools: PlanPool[];
   authorizations: PlanAuthorization[];
   operations: PlanOperation[];
-  /** Records the register already has (same source id): left as they are. */
+  /** Accounts in the register whose details the admin chose to correct. */
+  account_updates: PlanAccountUpdate[];
+  /** Records the register already has, identical (same source id, same content): left as they are. */
   already: { accounts: number; classes: number; pools: number; authorizations: number; operations: number };
+  /** Conflicts decided: kept as in the register, or corrected. */
+  conflicts: { kept: number; corrected: number };
   excluded_rows: number;
   problems: Problem[];
   notices: Notice[];
   differences: Difference[];
-  /** The register after publishing, on as_of (null without movements). */
+  /** The register after publishing, on as_of, by effective date (null without movements). */
   preview: CapTable | null;
+  /** The operations as validated (lines computed, numbers provisional), in plan order: what is written. */
+  postings: ValidatedPosting[];
+  /** The register after publishing (refs for the records this import creates). */
+  ledger: LedgerData;
   /** Open problems that stop publishing. */
   blocking: number;
   labels: Record<string, string>;
@@ -144,6 +196,12 @@ export interface PlanInput {
   resolutions: Record<string, Resolution>;
   existing: ExistingRegister;
   as_of?: string | null;
+  /** Today (UTC): the inscription date of corrections recorded by this import. */
+  today?: string;
+  /** The import's reason (attribution of what it writes). */
+  reason?: string;
+  /** Id generator for lines and terms (publish passes random UUIDs; the default is deterministic). */
+  newId?: () => string;
 }
 
 const WARNING_CODES = new Set(["account_birth_date", "account_nationality", "account_email"]);
@@ -151,19 +209,48 @@ const rowKey = (r: RowRef) => `row:${r.file}:${r.sheet}:${r.row}`;
 const ref = (r: StagedRow): RowRef => ({ file: r.file, sheet: r.sheet, row: r.row });
 const norm = (s: unknown) => normalizeLabel(s);
 const codeKey = (s: unknown) => String(s ?? "").trim().toUpperCase();
+const ACCOUNT_FIELDS = ["kind", "display_name", "first_name", "last_name", "birth_date", "birth_place", "nationality", "legal_name", "legal_form", "registration_number", "representative", "address", "email"] as const;
 
 /** Where a record came from: "<payload> › movements[3]" (the 4th movement sent). */
 export function rowLabel(files: string[], r: RowRef): string {
   return `${files[r.file] ?? `file ${r.file + 1}`} › ${r.sheet}[${r.row - 1}]`;
 }
 
+const cmp = (v: unknown): string | number | null => (v === undefined || v === null || v === "" ? null : typeof v === "number" ? v : String(v).trim());
+function diff(fields: readonly string[], register: Record<string, unknown>, file: Record<string, unknown>): FieldDifference[] {
+  const out: FieldDifference[] = [];
+  for (const f of fields) {
+    const a = cmp(register[f]);
+    const b = cmp(file[f]);
+    if (a === b) continue;
+    if (typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase() && f === "email") continue;
+    out.push({ field: f, register: a, file: b });
+  }
+  return out;
+}
+const diffText = (d: FieldDifference[]) => d.map((x) => `${x.field}: ${x.register ?? "(empty)"} → ${x.file ?? "(empty)"}`).join("; ");
+
+/** Source ids of correction versions: "<sid>~v~<n>" (the record as corrected) and "<sid>~rev~<n>". */
+const versionOf = (sid: string, ids: (string | null)[]) => {
+  let best = 0;
+  for (const x of ids) {
+    const m = x && x.startsWith(`${sid}~v~`) ? Number(x.slice(sid.length + 3)) : NaN;
+    if (Number.isInteger(m) && m > best) best = m;
+  }
+  return best;
+};
+
 export function buildPlan(input: PlanInput): Plan {
   const { source, files, resolutions, existing } = input;
+  let counter = 0;
+  const newId = input.newId ?? (() => `@id:${++counter}`);
+  const today = input.today ?? new Date().toISOString().slice(0, 10);
   const ns = (kind: string, id: string) => `${source}:${kind}:${id}`;
   const problems = new Map<string, Problem>();
   const notices: Notice[] = [];
   const labels: Record<string, string> = {};
   const already = { accounts: 0, classes: 0, pools: 0, authorizations: 0, operations: 0 };
+  const conflicts = { kept: 0, corrected: 0 };
   const decision = (key: string) => resolutions[key];
   const problem = (p: Omit<Problem, "resolution" | "blocking"> & { blocking?: boolean }) => {
     const prev = problems.get(p.key);
@@ -181,6 +268,21 @@ export function buildPlan(input: PlanInput): Plan {
     const full: Problem = { ...p, blocking: (p.blocking ?? true) && !resolved, resolution: resolved ? resolution : undefined };
     problems.set(p.key, full);
     return full;
+  };
+  /** A conflict between the register and the file: keep, or (when offered) correct with a reason. */
+  const conflict = (key: string, what: string, differences: FieldDifference[], rows: RowRef[], canCorrect: boolean, why?: string) => {
+    const p = problem({
+      key,
+      kind: "conflict",
+      message: `${what} is already in the register with different values (${diffText(differences)})${canCorrect ? "" : `: ${why ?? "it cannot be corrected by an import"}, keep it or correct it by hand`}`,
+      rows,
+      options: canCorrect ? ["keep", "correct"] : ["keep"],
+      differences,
+    });
+    const d = p.resolution;
+    if (d?.action === "correct") conflicts.corrected += 1;
+    else if (d?.action === "keep") conflicts.kept += 1;
+    return d?.action === "correct" ? d.reason : d?.action === "keep" ? "keep" : null;
   };
   for (const a of existing.accounts) labels[a.id] = a.display_name;
   for (const c of existing.classes) labels[c.id] = c.code;
@@ -211,17 +313,20 @@ export function buildPlan(input: PlanInput): Plan {
   }
   const byRole = (role: StagedRow["role"]) => rows.filter((r) => r.role === role);
 
-  // 2. Accounts. A source id already in the register is that account. A name that matches another
-  // account (in the register or in the file) needs the admin: same person, or a namesake?
+  // 2. Accounts. A source id already in the register is that account (compared: a different holder
+  // detail is a conflict). A name that matches another account (in the register or in the file)
+  // needs the admin: same person, or a namesake?
   const accountRef = new Map<string, string>(); // ref -> target (an existing id or itself)
   const stagedAccounts = new Map<string, PlanAccount>();
   const stagedNames = new Map<string, string[]>();
+  const account_updates: PlanAccountUpdate[] = [];
+  const accountBySource = new Map(existing.accounts.filter((a) => a.source_id).map((a) => [a.source_id as string, a]));
   for (const r of byRole("accounts")) {
     const sid = ns("holder", r.source_id);
     const aref = `@a:${sid}`;
     const prev = stagedAccounts.get(aref);
-    if (prev) {
-      if (JSON.stringify(prev.data) !== JSON.stringify(r.data))
+    if (prev || accountRef.has(aref)) {
+      if (prev && JSON.stringify(prev.data) !== JSON.stringify(r.data))
         problem({ key: rowKey(r), kind: "duplicate_source", message: `holder id ${r.source_id} appears twice with different details`, rows: [ref(r)], options: ["exclude"] });
       continue;
     }
@@ -231,10 +336,21 @@ export function buildPlan(input: PlanInput): Plan {
       continue;
     }
     labels[aref] = parsed.data.display_name;
-    const known = existing.accounts.find((a) => a.source_id === sid);
+    const known = accountBySource.get(sid);
     if (known) {
       accountRef.set(aref, known.id);
-      already.accounts += 1;
+      const d = diff(ACCOUNT_FIELDS, known as unknown as Record<string, unknown>, parsed.data as unknown as Record<string, unknown>);
+      if (d.length === 0 || known.kind === undefined) {
+        already.accounts += 1;
+        continue;
+      }
+      const kindChange = d.some((x) => x.field === "kind");
+      const r2 = conflict(`conflict:${sid}`, `holder ${r.source_id}`, d, [ref(r)], !kindChange, "a holder's kind (individual, legal entity) never changes");
+      if (r2 && r2 !== "keep") {
+        const data: Record<string, unknown> = {};
+        for (const f of ACCOUNT_FIELDS) if (f !== "kind") data[f] = (parsed.data as Record<string, unknown>)[f] ?? null;
+        account_updates.push({ id: known.id, source_id: sid, data, reason: r2 });
+      }
       continue;
     }
     stagedAccounts.set(aref, { ref: aref, source_id: sid, rows: [ref(r)], data: { ...parsed.data } });
@@ -277,7 +393,7 @@ export function buildPlan(input: PlanInput): Plan {
     if (!t) return null;
     const aref = `@a:${ns("holder", t)}`;
     if (stagedAccounts.has(aref) || accountRef.has(aref)) return finalAccount(aref);
-    const ex = existing.accounts.find((a) => a.source_id === ns("holder", t));
+    const ex = accountBySource.get(ns("holder", t));
     if (ex) return ex.id;
     const n = norm(t);
     const staged = holderIndexByName.get(n) ?? [];
@@ -313,11 +429,43 @@ export function buildPlan(input: PlanInput): Plan {
     });
   const stagedClassRows: { r: StagedRow; cref: string; sid: string; kind: InstrumentKind | null }[] = [];
   for (const r of byRole("classes")) {
-    const d = r.data as { code: string; kind: InstrumentKind | null; instrument_label: string | null; instrument_status: string; instrument_candidates: InstrumentKind[] };
+    const d = r.data as { code: string; name: string; kind: InstrumentKind | null; instrument_label: string | null; instrument_status: string; instrument_candidates: InstrumentKind[] } & Record<string, unknown>;
     const sid = ns("class", r.source_id);
     const ex = existing.classes.find((c) => c.source_id === sid);
     if (ex) {
-      already.classes += 1;
+      const rd = r.data as { ratio: { num: number; den: number } | null; underlying: string | null };
+      const share = d.kind ? INSTRUMENT_CATEGORY[d.kind] === "share" : ex.category === "share";
+      const differences = diff(
+        ["code", "name", "kind", "nominal_value", "underlying", "ratio", "exercise_price", "characteristics", "created_on", "retired_on", "expires_on"],
+        {
+          code: ex.code,
+          name: ex.name,
+          kind: ex.kind,
+          nominal_value: ex.nominal_value,
+          underlying: ex.underlying_class_id ? codeKey(labels[ex.underlying_class_id]) : null,
+          ratio: ex.exercise_ratio_numerator ? `${ex.exercise_ratio_numerator}:${ex.exercise_ratio_denominator}` : null,
+          exercise_price: ex.exercise_price ?? null,
+          characteristics: ex.characteristics,
+          created_on: ex.created_on,
+          retired_on: ex.retired_on,
+          expires_on: ex.expires_on ?? null,
+        },
+        {
+          code: d.code,
+          name: d.name,
+          kind: d.kind ?? ex.kind,
+          nominal_value: share ? d.nominal_value : null,
+          underlying: share ? null : rd.underlying ? codeKey(rd.underlying) : ex.underlying_class_id ? codeKey(labels[ex.underlying_class_id]) : null,
+          ratio: share ? null : rd.ratio ? `${rd.ratio.num}:${rd.ratio.den}` : null,
+          exercise_price: share ? null : d.exercise_price,
+          characteristics: d.characteristics,
+          created_on: d.created_on,
+          retired_on: d.retired_on,
+          expires_on: d.expires_on,
+        }
+      );
+      if (differences.length && ex.characteristics !== undefined) conflict(`conflict:${sid}`, `class ${d.code}`, differences, [ref(r)], false, "a class's definition never changes in the register (later terms are dated versions)");
+      else already.classes += 1;
       continue;
     }
     let kind = d.kind;
@@ -418,6 +566,8 @@ export function buildPlan(input: PlanInput): Plan {
     info.underlying = data.underlying_class_id;
     classes.push({ ref: cref, source_id: sid, rows: [ref(r)], data });
   }
+  // Share classes first: a right's underlying class exists when the right is written.
+  classes.sort((a, b) => Number(INSTRUMENT_CATEGORY[b.data.kind as InstrumentKind] === "share") - Number(INSTRUMENT_CATEGORY[a.data.kind as InstrumentKind] === "share"));
 
   // 4. Pools (one per name) and their dated authorizations.
   const poolByName = new Map<string, string>();
@@ -425,6 +575,8 @@ export function buildPlan(input: PlanInput): Plan {
   const pools: PlanPool[] = [];
   const authorizations: PlanAuthorization[] = [];
   const countedPools = new Set<string>();
+  const authSources = existing.authorizations.map((a) => a.source_id);
+  const authSourceSet = new Set(authSources);
   for (const r of byRole("pools")) {
     const d = r.data as { name: string; class: string; quantity: number; authorized_on: string; expires_on: string | null; resolution: string | null; returns_lapsed: boolean };
     const n = norm(d.name);
@@ -455,19 +607,28 @@ export function buildPlan(input: PlanInput): Plan {
         pools.push({ ref: pid, source_id: sid, rows: [ref(r)], data: { name: d.name, security_class_id: cls, returns_lapsed: d.returns_lapsed } });
       }
       poolByName.set(n, pid);
-    } else if (!pid.startsWith("@")) {
-      // An existing pool: its authorizations are compared by source id below.
     }
     const asid = ns("authorization", r.source_id);
-    if (existing.authorization_sources.includes(asid)) {
-      already.authorizations += 1;
+    const data = { pool_id: pid, quantity: d.quantity, authorized_on: d.authorized_on, expires_on: d.expires_on, resolution: d.resolution, source_document: rowLabel(files, ref(r)) };
+    if (authSourceSet.has(asid)) {
+      // The authorization as the register has it now: its latest corrected version, else the original.
+      const v = versionOf(asid, authSources);
+      const cur = existing.authorizations.find((a) => a.source_id === (v ? `${asid}~v~${v}` : asid))!;
+      const differences = diff(["pool", "quantity", "authorized_on", "expires_on", "resolution"], { ...cur, pool: labels[cur.pool_id] ?? cur.pool_id }, { ...data, pool: labels[pid] ?? pid });
+      if (differences.length === 0) {
+        already.authorizations += 1;
+        continue;
+      }
+      const why = differences.some((x) => x.field === "pool") ? "it moved to another pool" : undefined;
+      const reason = conflict(`conflict:${asid}`, `pool authorization ${r.source_id} (${d.name})`, differences, [ref(r)], !why, why);
+      if (reason && reason !== "keep") {
+        // Append-only: reverse the authorization as it stands, then add the new one.
+        authorizations.push({ ref: `@z:${asid}~rev~${v + 1}`, source_id: `${asid}~rev~${v + 1}`, rows: [ref(r)], data: { pool_id: cur.pool_id, quantity: -cur.quantity, authorized_on: cur.authorized_on, expires_on: cur.expires_on, resolution: `Correction of ${r.source_id}: ${reason}`.slice(0, 500), source_document: data.source_document } });
+        authorizations.push({ ref: `@z:${asid}~v~${v + 1}`, source_id: `${asid}~v~${v + 1}`, rows: [ref(r)], data });
+      }
       continue;
     }
-    authorizations.push({
-      source_id: asid,
-      rows: [ref(r)],
-      data: { pool_id: pid, quantity: d.quantity, authorized_on: d.authorized_on, expires_on: d.expires_on, resolution: d.resolution, source_document: rowLabel(files, ref(r)) },
-    });
+    authorizations.push({ ref: `@z:${asid}`, source_id: asid, rows: [ref(r)], data });
   }
   const resolvePool = (name: string | null | undefined, at: RowRef): string | null | undefined => {
     if (!name) return undefined;
@@ -488,14 +649,22 @@ export function buildPlan(input: PlanInput): Plan {
   const groups = new Map<string, StagedRow[]>();
   for (const r of byRole("movements")) {
     const sid = ns("op", r.source_id);
-    groups.set(sid, [...(groups.get(sid) ?? []), r]);
+    const arr = groups.get(sid);
+    if (arr) arr.push(r);
+    else groups.set(sid, [r]);
   }
+  const existingOps = new Map(existing.operations.filter((o) => o.source_id).map((o) => [o.source_id as string, o]));
+  const linesByOp = new Map<string, LedgerData["lines"]>();
+  for (const l of existing.ledger.lines) {
+    const arr = linesByOp.get(l.operation_id);
+    if (arr) arr.push(l);
+    else linesByOp.set(l.operation_id, [l]);
+  }
+  const ledgerOps = new Map(existing.ledger.operations.map((o) => [o.id, o]));
+  const correctedBy = new Map(existing.ledger.operations.filter((o) => o.corrects_operation_id && o.status === "posted").map((o) => [o.corrects_operation_id!, o.id]));
   const operations: PlanOperation[] = [];
+  const corrections: PlanOperation[] = [];
   for (const [sid, g] of groups) {
-    if (existing.operation_sources.includes(sid)) {
-      already.operations += 1;
-      continue;
-    }
     const at = g.map(ref);
     const opKey = `op:${sid}`;
     if (decision(opKey)?.action === "exclude") {
@@ -516,6 +685,11 @@ export function buildPlan(input: PlanInput): Plan {
     }
     const numbers = g.map((r) => md(r).number).filter((n): n is number => n !== null);
     const docs = [...new Set(g.map((r) => md(r).document).filter(Boolean))];
+    const inscriptions = [...new Set(g.map((r) => md(r).inscription_date).filter(Boolean))] as string[];
+    if (inscriptions.length > 1) {
+      groupProblem("its rows do not share one inscription date");
+      continue;
+    }
     const op: Record<string, unknown> = {
       kind: d0.kind,
       effective_date: d0.effective_date,
@@ -532,7 +706,77 @@ export function buildPlan(input: PlanInput): Plan {
         .slice(0, 300),
       ...built.op,
     };
-    operations.push({ source_id: sid, source_number: numbers.length ? Math.min(...numbers) : null, rows: at, op, lines: built.lines });
+    const planned: PlanOperation = {
+      ref: `@o:${sid}`,
+      source_id: sid,
+      source_number: numbers.length ? Math.min(...numbers) : null,
+      rows: at,
+      op,
+      lines: built.lines,
+      inscription_date: inscriptions[0] ?? String(d0.effective_date),
+      inscription_inferred: inscriptions.length === 0,
+    };
+    // Known source id: compare with the operation as the register has it (corrected, if it was).
+    const known = existingOps.get(sid);
+    if (known) {
+      const orig = ledgerOps.get(known.id);
+      const asIs = correctedBy.get(known.id) ?? known.id;
+      const regLines = (linesByOp.get(asIs) ?? []).filter((l) => asIs === known.id || !l.reverses_line_id);
+      const lineKey = (l: { account_id: string; security_class_id: string; quantity: number; pool_id?: string | null }) => `${labels[l.account_id] ?? l.account_id} ${labels[l.security_class_id] ?? l.security_class_id} ${l.quantity}${l.pool_id ? ` (pool ${labels[l.pool_id] ?? l.pool_id})` : ""}`;
+      const fileLines = orig?.kind === "split" ? [] : built.lines;
+      const regLineText = orig?.kind === "split" ? "" : regLines.map(lineKey).sort().join(", ");
+      const differences = diff(
+        ["kind", "effective_date", "lines", "ratio", "unit_price", "nominal_value_after"],
+        {
+          kind: orig?.kind,
+          effective_date: orig?.effective_date,
+          lines: regLineText,
+          ratio: orig?.ratio_numerator ? `${orig.ratio_numerator}:${orig.ratio_denominator}` : null,
+          unit_price: known.unit_price,
+          nominal_value_after: orig?.nominal_value_after ?? null,
+        },
+        {
+          kind: op.kind,
+          effective_date: op.effective_date,
+          lines: fileLines.map(lineKey).sort().join(", "),
+          ratio: op.ratio_numerator ? `${op.ratio_numerator}:${op.ratio_denominator}` : null,
+          unit_price: (op.unit_price as number | undefined) ?? null,
+          nominal_value_after: (op.nominal_value_after as number | undefined) ?? null,
+        }
+      );
+      if (differences.length === 0) {
+        already.operations += 1;
+        continue;
+      }
+      // A correction reverses the lines and records new ones on the same date; it cannot change the
+      // kind or the date, correct a split or a pool grant, or correct twice.
+      const why =
+        correctedBy.has(known.id)
+          ? "it was already corrected once"
+          : differences.some((x) => x.field === "kind" || x.field === "effective_date" || x.field === "ratio" || x.field === "nominal_value_after")
+            ? "a correction keeps the operation's kind, date and ratio"
+            : built.lines.some((l) => l.pool_id) || regLines.some((l) => l.pool_id)
+              ? "a pool grant is corrected with a cancellation"
+              : undefined;
+      const reason = conflict(`conflict:${sid}`, `movement ${sid.split(":").pop()}`, differences, at, !why, why);
+      if (reason && reason !== "keep" && decision(`correction:${sid}`)?.action !== "keep")
+        corrections.push({
+          ...planned,
+          ref: `@o:${sid}~v~1`,
+          source_id: `${sid}~v~1`,
+          op: { kind: "correction", corrects_operation_id: known.id, description: `Re-import of ${sid.split(":").pop()}: ${reason}`.slice(0, 2000), source_id: `${sid}~v~1`, source_document: op.source_document },
+          inscription_date: today,
+          inscription_inferred: false,
+          corrects: known.id,
+          reason,
+        });
+      continue;
+    }
+    if (decision(opKey)?.action === "accept") {
+      planned.op.adjustment = true;
+      planned.reason = (decision(opKey) as { reason: string }).reason;
+    }
+    operations.push(planned);
   }
   operations.sort((a, b) => {
     const da = String(a.op.effective_date), db = String(b.op.effective_date);
@@ -545,21 +789,86 @@ export function buildPlan(input: PlanInput): Plan {
   const numbered = operations.filter((o) => o.source_number !== null);
   if (numbered.length && numbered.some((o, i) => i > 0 && o.source_number! <= numbered[i - 1].source_number!))
     notices.push({ message: `the source's operation numbers are not in date order: the register numbers operations in date order, so they will differ (each keeps its source number in its reference)`, rows: [] });
+  const inferred = operations.filter((o) => o.inscription_inferred);
+  if (inferred.length)
+    notices.push({ message: `${inferred.length} movement${inferred.length > 1 ? "s have" : " has"} no inscription date in the source: the movement's date is used and flagged as inferred`, rows: inferred.slice(0, 20).flatMap((o) => o.rows.slice(0, 1)) });
+  const allOps = [...operations, ...corrections];
 
-  // 6. Simulate: the register after publishing, checked for negative balances in register order.
-  const sim = simulate(existing.ledger, classes, pools, authorizations, operations, classByCode, existing.pools);
-  for (const neg of sim.negatives) {
-    const o = operations.find((x) => x.source_id === neg.source_id);
-    problem({
-      key: `op:${neg.source_id}`,
-      kind: "negative_balance",
-      message: `movement ${neg.source_id.split(":").pop()} on ${neg.date} would leave ${labels[neg.account] ?? "a holder"} with ${neg.quantity} ${labels[neg.class] ?? ""}`.trim(),
-      rows: o?.rows ?? [],
-      options: ["exclude"],
-    });
+  // 6. Validate everything at once against the register as it is plus what this import creates:
+  // the same rules as a manual posting (lib/register/validate.ts), one pass over history.
+  const maxAccount = Math.max(0, ...(existing.ledger.accounts ?? []).map((a) => a.account_number));
+  const known = new Set([...existing.ledger.classes.map((c) => c.id), ...classes.map((c) => c.ref)]);
+  const ledger: LedgerData = {
+    ...existing.ledger,
+    classes: [
+      ...existing.ledger.classes,
+      ...classes.map((c) => {
+        const d = c.data as Record<string, unknown> & { kind: InstrumentKind };
+        return {
+          id: c.ref,
+          code: String(d.code),
+          name: String(d.name),
+          kind: d.kind,
+          category: INSTRUMENT_CATEGORY[d.kind],
+          nominal_value: d.nominal_value as number | null,
+          currency: String(d.currency),
+          underlying_class_id: d.underlying_class_id as string | null,
+          exercise_ratio_numerator: d.exercise_ratio_numerator as number | null,
+          exercise_ratio_denominator: d.exercise_ratio_denominator as number | null,
+          exercise_price: d.exercise_price as number | null,
+          characteristics: d.characteristics as string | null,
+          created_on: String(d.created_on),
+          retired_on: d.retired_on as string | null,
+        };
+      }),
+    ],
+    pools: [...existing.ledger.pools, ...pools.map((p) => ({ id: p.ref, name: p.data.name, security_class_id: p.data.security_class_id, returns_lapsed: p.data.returns_lapsed }))],
+    authorizations: [...existing.ledger.authorizations, ...authorizations.map((a) => ({ id: a.ref, pool_id: a.data.pool_id, quantity: a.data.quantity, authorized_on: a.data.authorized_on, expires_on: a.data.expires_on }))],
+    accounts: existing.ledger.accounts ? [...existing.ledger.accounts, ...accounts.map((a, i) => ({ id: a.ref, account_number: maxAccount + i + 1 }))] : undefined,
+  };
+  const validOps = allOps.filter((o) => o.lines.every((l) => known.has(l.security_class_id)) && (!o.op.security_class_id || known.has(String(o.op.security_class_id))));
+  const inputs: PostingInput[] = validOps.map((o) => ({
+    op: {
+      id: o.ref,
+      kind: o.op.kind as OperationKind,
+      effective_date: o.corrects ? null : String(o.op.effective_date),
+      inscription_date: o.inscription_date,
+      security_class_id: (o.op.security_class_id as string | undefined) ?? null,
+      ratio_numerator: (o.op.ratio_numerator as number | undefined) ?? null,
+      ratio_denominator: (o.op.ratio_denominator as number | undefined) ?? null,
+      rounding: (o.op.rounding as Rounding | undefined) ?? null,
+      nominal_value_after: (o.op.nominal_value_after as number | undefined) ?? null,
+      corrects_operation_id: o.corrects ?? null,
+      adjustment: o.op.adjustment === true,
+    },
+    lines: o.lines,
+    origin: "import",
+    reason: o.reason ?? input.reason ?? `Import ${source}`,
+  }));
+  const result = validatePostings(ledger, inputs, { today, newId });
+  if (!result.ok) {
+    for (const issue of result.issues) {
+      const o = issue.index !== undefined ? validOps[issue.index] : undefined;
+      const sid = o?.source_id.replace(/~v~1$/, "");
+      if (o?.corrects) {
+        problem({ key: `correction:${sid}`, kind: issue.code === "pool_over_granted" ? "pool_over_granted" : "negative_balance", message: `correcting movement ${sid!.split(":").pop()} is not possible: ${issue.message}`, rows: o.rows, options: ["keep"] });
+        continue;
+      }
+      const key = o ? `op:${o.source_id}` : "register";
+      const kind = issue.code === "negative_balance" ? "negative_balance" : issue.code === "pool_over_granted" ? "pool_over_granted" : issue.code === "ratio_not_terms" ? "terms_mismatch" : "incomplete_movement";
+      problem({
+        key,
+        kind,
+        message: o ? `movement ${o.source_id.split(":").pop()}: ${issue.message.replace(/@[a-z]:[^ ]+/g, (r) => labels[r] ?? r)}` : issue.message,
+        rows: o?.rows ?? [],
+        options: kind === "terms_mismatch" ? ["exclude", "accept"] : o ? ["exclude"] : [],
+      });
+    }
   }
-  const as_of = input.as_of ?? (operations.length ? String(operations[operations.length - 1].op.effective_date) : null);
-  const preview = as_of && sim.data ? capTable(sim.data, { asOf: as_of }) : null;
+  // Reconciliation date: the payload's last movement (whether new, already there or corrected).
+  const lastMove = byRole("movements").map((r) => md(r).effective_date).filter(Boolean).sort().pop() ?? null;
+  const as_of = input.as_of ?? lastMove;
+  const preview = as_of && operations.length + existing.ledger.operations.length > 0 ? capTable(result.ledger, { asOf: as_of, basis: "effective" }) : null;
 
   // 7. Reconcile with the source's own cap table (by holder and class) and pool figures.
   const differences: Difference[] = [];
@@ -617,6 +926,7 @@ export function buildPlan(input: PlanInput): Plan {
     });
 
   const list = [...problems.values()];
+  const kept = new Set(result.postings.map((p) => p.op.id));
   return {
     source,
     as_of,
@@ -624,13 +934,17 @@ export function buildPlan(input: PlanInput): Plan {
     classes,
     pools,
     authorizations,
-    operations,
+    operations: allOps.filter((o) => kept.has(o.ref)),
+    account_updates,
     already,
+    conflicts,
     excluded_rows,
     problems: list,
     notices,
     differences,
     preview,
+    postings: result.postings,
+    ledger: result.ledger,
     blocking: list.filter((p) => p.blocking).length,
     labels,
   };
@@ -642,6 +956,7 @@ interface MovementData {
   kind: OperationKind | null;
   type_label: string | null;
   effective_date: string;
+  inscription_date: string | null;
   number: number | null;
   from: string | null;
   to: string | null;
@@ -751,124 +1066,6 @@ function buildMovement(kind: OperationKind, g: StagedRow[], rv: Resolvers): Buil
   }
 }
 
-/**
- * The ledger the register would hold after publishing (new records under their refs, operations
- * numbered after the register's last), with split lines computed as the database computes them
- * and every negative balance found in register order.
- */
-function simulate(
-  base: LedgerData,
-  classes: PlanClass[],
-  pools: PlanPool[],
-  authorizations: PlanAuthorization[],
-  operations: PlanOperation[],
-  classByCode: Map<string, { id: string; kind: InstrumentKind | null; ratio: { num: number; den: number } | null; underlying: string | null }>,
-  existingPools: { id: string; returns_lapsed: boolean }[]
-): { data: LedgerData | null; negatives: { source_id: string; date: string; account: string; class: string; quantity: number }[] } {
-  const known = new Set([...base.classes.map((c) => c.id), ...classes.map((c) => c.ref)]);
-  const simClasses: LedgerClass[] = [
-    ...base.classes,
-    ...classes.map((c) => {
-      const d = c.data as Record<string, unknown> & { kind: InstrumentKind };
-      return {
-        id: c.ref,
-        code: String(d.code),
-        name: String(d.name),
-        kind: d.kind,
-        category: INSTRUMENT_CATEGORY[d.kind],
-        nominal_value: d.nominal_value as number | null,
-        currency: String(d.currency),
-        underlying_class_id: d.underlying_class_id as string | null,
-        exercise_ratio_numerator: d.exercise_ratio_numerator as number | null,
-        exercise_ratio_denominator: d.exercise_ratio_denominator as number | null,
-        characteristics: d.characteristics as string | null,
-        created_on: String(d.created_on),
-        retired_on: d.retired_on as string | null,
-      };
-    }),
-  ];
-  void classByCode;
-  const lapsedReturns = new Map<string, boolean>(pools.map((p) => [p.ref, p.data.returns_lapsed]));
-  for (const p of existingPools) lapsedReturns.set(p.id, p.returns_lapsed);
-  let next = Math.max(0, ...base.operations.map((o) => o.operation_number ?? 0));
-  const ops: LedgerOperation[] = [...base.operations];
-  const lines: LedgerLine[] = [...base.lines];
-  const negatives: { source_id: string; date: string; account: string; class: string; quantity: number }[] = [];
-  const order = (o: LedgerOperation) => `${o.effective_date}#${String(o.operation_number ?? 0).padStart(10, "0")}`;
-  for (const p of operations) {
-    if (p.lines.some((l) => !known.has(l.security_class_id))) continue;
-    next += 1;
-    const id = `@o:${p.source_id}`;
-    const op: LedgerOperation = {
-      id,
-      operation_number: next,
-      kind: p.op.kind as OperationKind,
-      status: "posted",
-      effective_date: String(p.op.effective_date),
-      posted_at: null,
-      security_class_id: (p.op.security_class_id as string) ?? null,
-      ratio_numerator: (p.op.ratio_numerator as number) ?? null,
-      ratio_denominator: (p.op.ratio_denominator as number) ?? null,
-      rounding: (p.op.rounding as Rounding) ?? null,
-      nominal_value_after: (p.op.nominal_value_after as number) ?? null,
-      corrects_operation_id: null,
-    };
-    let opLines = p.lines;
-    if (op.kind === "split" && op.security_class_id) {
-      // As register_post: from the balances on the split's date, every holder's increase.
-      const key = order(op);
-      const included = new Set(ops.filter((o) => o.status === "posted" && order(o) < key).map((o) => o.id));
-      const bal = new Map<string, number>();
-      for (const l of lines) if (included.has(l.operation_id) && l.security_class_id === op.security_class_id) bal.set(l.account_id, (bal.get(l.account_id) ?? 0) + l.quantity);
-      opLines = [...bal.entries()]
-        .filter(([, q]) => q > 0)
-        .map(([account_id, q]) => ({ account_id, security_class_id: op.security_class_id!, quantity: applyRatio(q, op.ratio_numerator!, op.ratio_denominator!, op.rounding) - q }))
-        .filter((l) => l.quantity !== 0);
-    }
-    ops.push(op);
-    opLines.forEach((l, i) =>
-      lines.push({
-        operation_id: id,
-        line_no: i + 1,
-        account_id: l.account_id,
-        security_class_id: l.security_class_id,
-        quantity: l.quantity,
-        pool_id: l.pool_id ?? null,
-        pool_effect: l.pool_id
-          ? op.kind === "issuance"
-            ? "grant"
-            : op.kind === "exercise"
-              ? "exercise"
-              : op.kind === "cancellation"
-                ? lapsedReturns.get(l.pool_id) === false
-                  ? "forfeit"
-                  : "return"
-                : null
-          : null,
-      })
-    );
-  }
-  // Running balances in register order (date, number): the first time a balance goes below 0.
-  const byOp = new Map<string, LedgerLine[]>();
-  for (const l of lines) byOp.set(l.operation_id, [...(byOp.get(l.operation_id) ?? []), l]);
-  const bal = new Map<string, number>();
-  const reported = new Set<string>();
-  for (const o of [...ops].filter((x) => x.status === "posted").sort((a, b) => (order(a) < order(b) ? -1 : 1))) {
-    for (const l of byOp.get(o.id) ?? []) {
-      const k = `${l.account_id}|${l.security_class_id}`;
-      const v = (bal.get(k) ?? 0) + l.quantity;
-      bal.set(k, v);
-      if (v < 0 && o.id.startsWith("@o:") && !reported.has(o.id)) {
-        reported.add(o.id);
-        negatives.push({ source_id: o.id.slice(3), date: o.effective_date, account: l.account_id, class: l.security_class_id, quantity: v });
-      }
-    }
-  }
-  const simPools = [...base.pools, ...pools.map((p) => ({ id: p.ref, name: p.data.name, security_class_id: p.data.security_class_id }))];
-  const simAuth = [...base.authorizations, ...authorizations.map((a) => ({ pool_id: a.data.pool_id, quantity: a.data.quantity, authorized_on: a.data.authorized_on }))];
-  return { data: { classes: simClasses, operations: ops, lines, pools: simPools, authorizations: simAuth }, negatives };
-}
-
 /** A plan's decisions must point at records the plan offers: refuse anything else. */
 export function validResolution(v: unknown): v is Resolution {
   if (!v || typeof v !== "object") return false;
@@ -881,7 +1078,10 @@ export function validResolution(v: unknown): v is Resolution {
       return typeof r.id === "string" && r.id.length > 0 && r.id.length <= 300;
     case "kind":
       return typeof r.kind === "string" && (INSTRUMENT_KINDS as readonly string[]).includes(r.kind);
+    case "keep":
+      return Object.keys(r).length === 1;
     case "accept":
+    case "correct":
       return typeof r.reason === "string" && r.reason.trim().length >= 3 && r.reason.length <= 1000;
     default:
       return false;

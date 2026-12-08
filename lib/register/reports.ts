@@ -5,12 +5,13 @@
 //
 // What the register of movements shows for each line, for review against Code de commerce
 // R228-8 and R228-9 (legal review by the company's counsel, not by this code): the operation's
-// sequence number, its effective date and the date it was entered, its nature, the account
+// sequence number, its effective date (decision or event) and its inscription date (written in the
+// account: ownership passes then, L228-1), its nature, the account
 // (number, identity and domicile of the holder), debit or credit, the quantity, the class with its
 // characteristics and its nominal value on that date, the ratio and the price, the supporting
 // documents with their SHA-256, the approver, and the links between an entry and its correction.
 import { INSTRUMENT_LABELS, type InstrumentKind } from "@/lib/instruments";
-import { capTable, nominalValueAt, operationsUpTo, postedInOrder, type Cut, type LedgerData } from "./ledger";
+import { capTable, nominalValueAt, operationsUpTo, postedInOrder, type Basis, type Cut, type LedgerData } from "./ledger";
 
 export type Cell = string | number | null;
 export interface Column {
@@ -201,7 +202,8 @@ export function movementsRegister(input: ReportInput, range: { from?: string; to
   const linesOf = groupLines(input.ledger.lines);
   for (const lo of posted) {
     if (lo.kind === "split" && lo.security_class_id && lo.nominal_value_after !== null) nominal.set(lo.security_class_id, lo.nominal_value_after);
-    if ((range.from && lo.effective_date < range.from) || (range.to && lo.effective_date > range.to)) continue;
+    const inscribed = lo.inscription_date ?? lo.effective_date;
+    if ((range.from && inscribed < range.from) || (range.to && inscribed > range.to)) continue;
     const o = full.get(lo.id)!;
     const lines = linesOf.get(lo.id) ?? [];
     const evidence = evidenceText(input, "operation", o.id, o.evidence_document_id);
@@ -219,7 +221,7 @@ export function movementsRegister(input: ReportInput, range: { from?: string; to
         o.operation_number,
         l.line_no,
         frDate(o.effective_date),
-        o.posted_at ? frDate(o.posted_at.slice(0, 10)) : "",
+        frDate(inscribed),
         NATURE[o.kind] ?? o.kind,
         a ? a.account_number : null,
         a ? identity(a) : l.account_id,
@@ -247,7 +249,7 @@ export function movementsRegister(input: ReportInput, range: { from?: string; to
           { label: "N° d'ordre", width: 8, numeric: true },
           { label: "Ligne", width: 6, numeric: true },
           { label: "Date d'effet", width: 10 },
-          { label: "Inscrite le", width: 10 },
+          { label: "Date d'inscription", width: 10 },
           { label: "Nature", width: 11 },
           { label: "Compte", width: 7, numeric: true },
           { label: "Titulaire (identité, domicile ou siège)", width: 24 },
@@ -269,12 +271,12 @@ export function movementsRegister(input: ReportInput, range: { from?: string; to
 }
 
 /** One account's movements with running balances per class, and its holdings on the date. */
-export function accountStatement(input: ReportInput, accountId: string, asOf: string): Report {
+export function accountStatement(input: ReportInput, accountId: string, asOf: string, basis: Basis = "inscription"): Report {
   const a = accountOf(input).get(accountId);
   if (!a) throw new Error("account not found");
   const cls = classOf(input);
   const full = new Map(input.operations.map((o) => [o.id, o]));
-  const included = operationsUpTo(input.ledger, { asOf });
+  const included = operationsUpTo(input.ledger, { asOf, basis });
   const balance = new Map<string, number>();
   const rows: Cell[][] = [];
   const linesOf = groupLines(input.ledger.lines.filter((x) => x.account_id === accountId));
@@ -286,6 +288,7 @@ export function accountStatement(input: ReportInput, accountId: string, asOf: st
       rows.push([
         o.operation_number,
         frDate(o.effective_date),
+        frDate(lo.inscription_date ?? o.effective_date),
         NATURE[o.kind] ?? o.kind,
         cls.get(l.security_class_id)?.code ?? l.security_class_id,
         l.quantity < 0 ? Math.abs(l.quantity) : null,
@@ -295,18 +298,22 @@ export function accountStatement(input: ReportInput, accountId: string, asOf: st
       ]);
     }
   }
-  const t = capTable(input.ledger, { asOf });
+  const t = capTable(input.ledger, { asOf, basis });
   const held = t.holdings.filter((h) => h.account_id === accountId);
   return {
     name: `releve-compte-${a.account_number}-${asOf}`,
     title: `Relevé de compte n° ${a.account_number}`,
-    meta: [...header(input, `Situation au ${frDate(asOf)} (opérations jusqu'au n° ${t.through_operation ?? "-"} inclus).`), `Titulaire : ${identity(a)}`],
+    meta: [
+      ...header(input, `Situation au ${frDate(asOf)}, ${basis === "inscription" ? "par date d'inscription en compte" : "par date d'effet"} (opérations jusqu'au n° ${t.through_operation ?? "-"} inclus).`),
+      `Titulaire : ${identity(a)}`,
+    ],
     tables: [
       {
         title: "Mouvements du compte",
         columns: [
           { label: "N° d'ordre", width: 5, numeric: true },
           { label: "Date d'effet", width: 7 },
+          { label: "Date d'inscription", width: 7 },
           { label: "Nature", width: 10 },
           { label: "Catégorie", width: 8 },
           { label: "Débit", width: 6, numeric: true },

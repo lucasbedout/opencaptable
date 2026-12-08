@@ -1,6 +1,6 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { attachCodec, encodeInsertRows, isEncryptedTable } from "@/lib/field-codec.server";
+import { attachCodec, blindKey, encodeInsertRows, encodeUpdateBody, isEncryptedTable, type EncryptedTable } from "@/lib/field-codec.server";
 import { decryptBytes, encryptBytes, encryptionEnabled, isEncryptedBytes } from "@/lib/field-crypto.server";
 
 // The ONLY way server code touches company data with the service role (ADR-0006).
@@ -37,9 +37,11 @@ export const TENANT_TABLES = [
   "security_classes",
   "share_pools",
   "pool_authorizations",
+  "register_counters",
   "register_operations",
   "register_lines",
-  "register_import_mappings",
+  "security_class_terms",
+  "register_grant_links",
   "register_import_batches",
   "register_import_files",
   "register_import_rows",
@@ -52,7 +54,14 @@ export type TenantTable = (typeof TENANT_TABLES)[number];
  * Database functions server code may call, always for this company only: tenantDb passes its own
  * company as p_company (a caller cannot name another one). Each runs as one transaction.
  */
-export const TENANT_RPCS = ["register_post", "register_complete_exercise", "register_withdraw_exercise", "register_import_publish"] as const;
+export const TENANT_RPCS = [
+  "register_post_operation",
+  "register_complete_exercise",
+  "register_withdraw_exercise",
+  "register_add_authorization",
+  "register_set_class_retired",
+  "register_import_publish",
+] as const;
 export type TenantRpc = (typeof TENANT_RPCS)[number];
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -139,6 +148,16 @@ export function tenantDb(companyId: string) {
       if (error) throw new Error(error.message);
       return data === true;
     },
+    /**
+     * Rows for a register writer (a SECURITY DEFINER function that inserts what it is given): ids
+     * set, blind indexes computed, encrypted columns encrypted with this company's key. The function
+     * never sees a plaintext value.
+     */
+    encodeRows: <R extends Record<string, unknown>>(table: EncryptedTable, rows: R[]): R[] => encodeInsertRows(table, companyId, rows) as R[],
+    /** One row's columns for an update a writer applies (AAD = its id). */
+    encodeUpdate: (table: EncryptedTable, id: string, values: Record<string, unknown>) => encodeUpdateBody(table, companyId, id, values),
+    /** The blind index to filter on instead of an encrypted column (a source id, a class code). */
+    blindKey: (table: EncryptedTable, column: string, value: string) => blindKey(companyId, table, column, value),
     /** One allow-listed database function, pinned to this company (p_company). */
     rpc: async <T = unknown>(fn: TenantRpc, args: Record<string, unknown>): Promise<{ data: T | null; error: { message: string; code?: string } | null }> => {
       if (!(TENANT_RPCS as readonly string[]).includes(fn)) throw new TenantError(`tenantDb: ${fn} is not allowed`);

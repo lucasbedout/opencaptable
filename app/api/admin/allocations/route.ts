@@ -17,7 +17,8 @@ import { getCompanyFacts } from "@/lib/company-facts.server";
 import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
 import { grantPosition } from "@/lib/allocations";
-import { poolUsage } from "@/lib/company-facts-pool";
+import { poolUsage, withRegister } from "@/lib/company-facts-pool";
+import { grantRegisterWarnings, registerPoolFigures } from "@/lib/register/grants.server";
 import { vestingFromRequest } from "@/lib/vesting-templates";
 import type { VestingTerms } from "@/lib/company-facts";
 import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
@@ -75,9 +76,13 @@ export async function GET() {
       user: person ? { id: person.user_id, email: person.email, fullName: person.full_name } : null,
     };
   });
+  // Once the company keeps its share register here, the register gives the pool and fully diluted
+  // figures; the grants are checked against it (decision 2).
+  const [register, registerLinks] = await Promise.all([registerPoolFigures(db), grantRegisterWarnings(db)]);
   return NextResponse.json({
     allocations,
-    pool: poolUsage(rows, facts),
+    pool: withRegister(poolUsage(rows, facts), register),
+    registerLinks,
     // Admin prompt: "N grants have no vesting: set it".
     withoutVesting: allocations.filter((a) => !a.vesting.recorded).length,
   });

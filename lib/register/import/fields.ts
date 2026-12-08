@@ -72,6 +72,7 @@ export const FIELDS: Record<Role, FieldDef[]> = {
     f("source_id", "Movement ID"),
     f("number", "Number in source register"),
     f("effective_date", "Date", true),
+    f("inscription_date", "Inscription date (in the account)"),
     f("type", "Movement type", true),
     f("from", "From holder"),
     f("to", "To holder"),

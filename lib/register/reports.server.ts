@@ -33,7 +33,7 @@ export async function reportInput(db: TenantDb, generatedBy: string, companyName
       readAll((a, b) =>
         db
           .from("register_operations")
-          .select("id, operation_number, kind, status, effective_date, posted_at, description, unit_price, ratio_numerator, ratio_denominator, rounding, source_document, evidence_document_id, corrects_operation_id, approved_by")
+          .select("id, operation_number, kind, status, effective_date, inscription_date, posted_at, description, unit_price, ratio_numerator, ratio_denominator, rounding, source_document, evidence_document_id, corrects_operation_id, approved_by")
           .order("id")
           .range(a, b)
       ),
@@ -119,7 +119,7 @@ export async function linkEvidence(db: TenantDb, input: unknown, a: Attribution)
     .single();
   if (error) {
     if (error.code === "23505") throw new RegisterError("this document is already linked to that record in that role", 409);
-    if (error.code === "23503") throw new RegisterError(error.message, 404);
+    if (error.code === "23503") throw new RegisterError("the linked record or document is not in this company", 404, "foreign_key");
     throw new RegisterError("could not link the evidence", 500);
   }
   return data;

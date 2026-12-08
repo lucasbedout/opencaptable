@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPlan, validResolution, type ExistingRegister, type Resolution } from "./plan";
+import { buildPlan, validResolution, type ExistingRegister, type Plan, type Resolution } from "./plan";
 import { classifyMovement, parseRatio } from "./normalize";
 import { PAYLOAD_FILE_NAME, RegisterPayload, payloadBytes, payloadRows } from "./payload";
 import { syntheticPayload, type SyntheticOptions } from "./synthetic-payload";
@@ -8,14 +8,42 @@ const empty = (): ExistingRegister => ({
   accounts: [],
   classes: [],
   pools: [],
-  authorization_sources: [],
-  operation_sources: [],
-  ledger: { classes: [], operations: [], lines: [], pools: [], authorizations: [] },
+  authorizations: [],
+  operations: [],
+  ledger: { classes: [], operations: [], lines: [], pools: [], authorizations: [], accounts: [] },
 });
 
 async function plan(o: SyntheticOptions = {}, resolutions: Record<string, Resolution> = {}, existing = empty()) {
   const payload = RegisterPayload.parse(syntheticPayload(o));
-  return { plan: buildPlan({ source: payload.source, files: [PAYLOAD_FILE_NAME], rows: payloadRows(payload), resolutions, existing }) };
+  return { plan: buildPlan({ source: payload.source, files: [PAYLOAD_FILE_NAME], rows: payloadRows(payload), resolutions, existing, today: "2026-12-08" }) };
+}
+
+/** The register as it would be after publishing `p` (refs stand for ids): what a second import is compared with. */
+function asExisting(p: Plan): ExistingRegister {
+  return remap(asExistingRefs(p));
+}
+/** Refs ("@a:...", "@id:3") -> fixed UUID-shaped ids, as the database would give them. */
+const ids = new Map<string, string>();
+const idOf = (ref: string) => {
+  if (!ids.has(ref)) ids.set(ref, `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, "0")}`);
+  return ids.get(ref)!;
+};
+function remap<T>(x: T): T {
+  return JSON.parse(JSON.stringify(x), (_k, v) => (typeof v === "string" && /^@[a-z]+:/.test(v) ? idOf(v) : v));
+}
+function asExistingRefs(p: Plan): ExistingRegister {
+  const unit = new Map(p.operations.map((o) => [o.ref, (o.op.unit_price as number | undefined) ?? null]));
+  return {
+    accounts: p.accounts.map((a) => ({ id: a.ref, source_id: a.source_id, archived_at: null, ...(a.data as Record<string, never>), display_name: String(a.data.display_name) })),
+    classes: p.ledger.classes.map((c) => {
+      const pc = p.classes.find((x) => x.ref === c.id)!;
+      return { ...c, source_id: pc.source_id, expires_on: (pc.data.expires_on as string | null) ?? null };
+    }),
+    pools: p.pools.map((x) => ({ id: x.ref, name: x.data.name, security_class_id: x.data.security_class_id, source_id: x.source_id, returns_lapsed: x.data.returns_lapsed })),
+    authorizations: p.authorizations.map((a) => ({ id: a.ref, source_id: a.source_id, pool_id: a.data.pool_id, quantity: a.data.quantity, authorized_on: a.data.authorized_on, expires_on: a.data.expires_on, resolution: a.data.resolution })),
+    operations: p.operations.map((o) => ({ id: o.ref, source_id: o.source_id, unit_price: unit.get(o.ref) ?? null })),
+    ledger: p.ledger,
+  };
 }
 
 describe("payload", () => {
@@ -60,7 +88,9 @@ describe("payload", () => {
 });
 
 describe("plan", () => {
-  it("the acceptance scenario: 2 accounts, 4 classes, 1 pool, 4 operations, 230 issued, 250 fully diluted, no difference", async () => {
+  // 270 fully diluted, not 250: the 2:1 split of AO adjusts the BSPCE's parity (decision 3,
+  // L228-98): each of the 20 BSPCE in the pool now gives 2 AO.
+  it("the acceptance scenario: 2 accounts, 4 classes, 1 pool, 4 operations, 230 issued, 270 fully diluted (split-adjusted BSPCE), no difference", async () => {
     const { plan: p } = await plan();
     expect(p.problems).toEqual([]);
     expect(p.blocking).toBe(0);
@@ -68,7 +98,8 @@ describe("plan", () => {
     expect(p.operations.map((o) => o.op.kind)).toEqual(["issuance", "issuance", "split", "conversion"]);
     expect(p.operations[3].op).toMatchObject({ ratio_numerator: 30, ratio_denominator: 1, rounding: "down" });
     expect(p.operations[0].op.source_document).toBe("demo no. 1 · register-import.json › movements[0] · document: PV AGE 01/02/2024 (fictif)");
-    expect(p.preview).toMatchObject({ date: "2024-05-01", issued_shares: 230, fully_diluted: 250 });
+    expect(p.preview).toMatchObject({ date: "2024-05-01", issued_shares: 230, fully_diluted: 270 });
+    expect(p.postings[2].terms).toEqual([expect.objectContaining({ effective_date: "2024-04-01", ratio_numerator: 2, ratio_denominator: 1 })]);
     expect(p.differences).toEqual([]);
     expect(p.accounts[0].data).toMatchObject({ kind: "individual", first_name: "Ana", last_name: "Fictive", nationality: "FR", birth_date: "1990-05-17" });
     expect(p.accounts[1].data).toMatchObject({ kind: "legal_entity", legal_name: "Fonds Imaginaire SAS" });
@@ -134,32 +165,89 @@ describe("plan", () => {
     expect(p.differences).toContainEqual({ scope: "pool", pool: "Plan BSPCE 2024", measure: "available", declared: 20, computed: 16 });
   });
 
-  it("an import already in the register adds nothing the second time", async () => {
+  it("an import already in the register adds nothing the second time (identical records are \"already\")", async () => {
     const first = (await plan()).plan;
-    const existing = empty();
-    existing.accounts = first.accounts.map((a, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}`, display_name: first.labels[a.ref], source_id: a.source_id, archived_at: null }));
-    existing.operation_sources = first.operations.map((o) => o.source_id);
-    existing.classes = first.classes.map((c, i) => ({
-      id: `00000000-0000-4000-8000-0000000001${i}0`,
-      code: String(c.data.code),
-      name: String(c.data.name),
-      kind: c.data.kind as never,
-      category: "share",
-      nominal_value: null,
-      currency: "EUR",
-      underlying_class_id: null,
-      exercise_ratio_numerator: null,
-      exercise_ratio_denominator: null,
-      characteristics: null,
-      created_on: "2024-01-01",
-      retired_on: null,
-      source_id: c.source_id,
-    }));
-    existing.pools = [{ id: "00000000-0000-4000-8000-000000000900", name: "Plan BSPCE 2024", security_class_id: existing.classes[3].id, source_id: "demo:pool:plan bspce 2024", returns_lapsed: true }];
-    existing.authorization_sources = first.authorizations.map((a) => a.source_id);
-    const { plan: again } = await plan({}, {}, existing);
+    const { plan: again } = await plan({}, {}, asExisting(first));
     expect([again.accounts.length, again.classes.length, again.pools.length, again.authorizations.length, again.operations.length]).toEqual([0, 0, 0, 0, 0]);
     expect(again.already).toEqual({ accounts: 2, classes: 4, pools: 1, authorizations: 1, operations: 4 });
+    expect(again.problems.filter((x) => x.kind === "conflict")).toEqual([]);
+  });
+
+  it("decision 4: a known source id with different content is a conflict with the field-level difference, never counted as already", async () => {
+    const first = (await plan()).plan;
+    const existing = asExisting(first);
+    const changed = syntheticPayload();
+    changed.movements = changed.movements!.map((m) => (m.source_id === "MV-1" ? { ...m, quantity: 120 } : m));
+    changed.accounts = changed.accounts!.map((a) => (a.source_id === "H-002" ? { ...a, address: "9 quai Fictif, 33000 Bordeaux" } : a));
+    const run = (decisions: Record<string, Resolution>) =>
+      buildPlan({ source: "demo", files: [PAYLOAD_FILE_NAME], rows: payloadRows(RegisterPayload.parse(changed)), resolutions: decisions, existing, today: "2026-12-08" });
+    const p = run({});
+    const op = p.problems.find((x) => x.key === "conflict:demo:op:MV-1")!;
+    expect(op).toMatchObject({ kind: "conflict", blocking: true, options: ["keep", "correct"] });
+    expect(op.differences).toEqual([{ field: "lines", register: "Ana Fictive AO 100", file: "Ana Fictive AO 120" }]);
+    const acct = p.problems.find((x) => x.key === "conflict:demo:holder:H-002")!;
+    expect(acct.differences).toEqual([{ field: "address", register: "2 avenue Inventée, 69000 Lyon", file: "9 quai Fictif, 33000 Bordeaux" }]);
+    expect(p.already.operations).toBe(3);
+    expect(p.already.accounts).toBe(1);
+
+    // Keep: nothing is written for them.
+    const kept = run({ "conflict:demo:op:MV-1": { action: "keep" }, "conflict:demo:holder:H-002": { action: "keep" }, differences: { action: "accept", reason: "kept as registered (fictional)" } });
+    expect(kept.problems.filter((x) => x.blocking)).toEqual([]);
+    expect(kept.operations).toEqual([]);
+    expect(kept.account_updates).toEqual([]);
+    expect(kept.conflicts).toEqual({ kept: 2, corrected: 0 });
+
+    // Correct: a correction operation (reversal + new lines, on the original's date) and an account update.
+    const fixed = run({
+      "conflict:demo:op:MV-1": { action: "correct", reason: "the export had the right count (fictional)" },
+      "conflict:demo:holder:H-002": { action: "correct", reason: "moved (fictional)" },
+      differences: { action: "accept", reason: "after the correction (fictional)" },
+    });
+    expect(fixed.blocking).toBe(0);
+    expect(fixed.operations).toHaveLength(1);
+    expect(fixed.operations[0]).toMatchObject({ corrects: idOf("@o:demo:op:MV-1"), source_id: "demo:op:MV-1~v~1", inscription_date: "2026-12-08" });
+    const corr = fixed.postings[0];
+    expect(corr.op).toMatchObject({ kind: "correction", effective_date: "2024-02-01", inscription_date: "2026-12-08" });
+    expect(corr.lines.map((l) => l.quantity)).toEqual([-100, 120]);
+    expect(fixed.account_updates).toEqual([expect.objectContaining({ id: idOf("@a:demo:holder:H-002"), data: expect.objectContaining({ address: "9 quai Fictif, 33000 Bordeaux" }) })]);
+    // 120 AO from the corrected issue + the split's own +100 (a split is not recomputed by a later
+    // correction of an earlier movement: that needs its own correction) + 30 ADP-A.
+    expect(fixed.preview?.issued_shares).toBe(250);
+  });
+
+  it("decision 4: a corrected movement imported again with the corrected values is \"already\"", async () => {
+    const first = (await plan()).plan;
+    const changed = syntheticPayload();
+    changed.movements = changed.movements!.map((m) => (m.source_id === "MV-1" ? { ...m, quantity: 120 } : m));
+    const rows = payloadRows(RegisterPayload.parse(changed));
+    const fixed = buildPlan({ source: "demo", files: [PAYLOAD_FILE_NAME], rows, resolutions: { "conflict:demo:op:MV-1": { action: "correct", reason: "fictional" }, differences: { action: "accept", reason: "fictional" } }, existing: asExisting(first), today: "2026-12-08" });
+    // The register after the correction, then the same export once more.
+    const after = asExisting(first);
+    after.ledger = remap(fixed.ledger);
+    after.operations = [...after.operations, { id: idOf(fixed.operations[0].ref), source_id: fixed.operations[0].source_id, unit_price: null }];
+    const again = buildPlan({ source: "demo", files: [PAYLOAD_FILE_NAME], rows, resolutions: {}, existing: after, today: "2026-12-08" });
+    expect(again.problems.filter((x) => x.kind === "conflict")).toEqual([]);
+    expect(again.already.operations).toBe(4);
+    expect(again.operations).toEqual([]);
+  });
+
+  it("decision 6: inscription dates come from the file, else the movement's date, flagged", async () => {
+    const payload = syntheticPayload();
+    payload.movements = payload.movements!.map((m, i) => (i === 0 ? { ...m, inscription_date: "2024-02-03" } : m));
+    const p = buildPlan({ source: "demo", files: [PAYLOAD_FILE_NAME], rows: payloadRows(RegisterPayload.parse(payload)), resolutions: {}, existing: empty(), today: "2026-12-08" });
+    expect(p.operations.map((o) => [o.inscription_date, o.inscription_inferred])).toEqual([
+      ["2024-02-03", false],
+      ["2024-03-01", true],
+      ["2024-04-01", true],
+      ["2024-05-01", true],
+    ]);
+    expect(p.postings[0].op).toMatchObject({ effective_date: "2024-02-01", inscription_date: "2024-02-03" });
+    expect(p.notices.some((n) => /no inscription date/.test(n.message))).toBe(true);
+    // An inscription before the movement's own date is refused on the row.
+    const bad = syntheticPayload();
+    bad.movements = bad.movements!.map((m, i) => (i === 0 ? { ...m, inscription_date: "2024-01-15" } : m));
+    const q = buildPlan({ source: "demo", files: [PAYLOAD_FILE_NAME], rows: payloadRows(RegisterPayload.parse(bad)), resolutions: {}, existing: empty(), today: "2026-12-08" });
+    expect(q.problems.find((x) => x.key === "row:0:movements:1")?.message).toMatch(/before the movement's date/);
   });
 
   it("without source ids, ids are derived from the record's content (stable across exports)", async () => {
@@ -175,5 +263,8 @@ describe("plan", () => {
     expect(validResolution({ action: "kind", kind: "bsa_air" })).toBe(true);
     expect(validResolution({ action: "kind", kind: "bond" })).toBe(false);
     expect(validResolution({ action: "accept", reason: "" })).toBe(false);
+    expect(validResolution({ action: "keep" })).toBe(true);
+    expect(validResolution({ action: "correct" })).toBe(false);
+    expect(validResolution({ action: "correct", reason: "new count (fictional)" })).toBe(true);
   });
 });

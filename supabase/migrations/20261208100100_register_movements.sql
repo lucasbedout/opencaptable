@@ -1,47 +1,64 @@
 -- Shareholder register, part 2: movements (ADR-0007).
 --
--- register_operations  one movement of the registre des mouvements de titres: kind, effective date,
---                      posting time, legal sequence number, source id, ratio and rounding, price,
---                      evidence and approver. Numbers are gapless per company and given when the
---                      operation is posted; a correction points at the operation it corrects.
--- register_lines       the sides of an operation: account, class, signed quantity (+ credit,
---                      - debit), and for pool rights the pool and the effect on it.
+-- register_operations    one movement of the registre des mouvements de titres: kind, effective date
+--                        (the decision or event), inscription date (when it is written in the account:
+--                        ownership passes then, Code de commerce L228-1), legal sequence number, source
+--                        id, ratio and rounding, price, evidence and approver. Numbers are gapless per
+--                        company and given when the operation is posted.
+-- register_lines         the sides of an operation: account, class, signed quantity (+ credit,
+--                        - debit), and for pool rights the pool and the effect on it.
+-- security_class_terms   dated versions of a right's terms (ratio, exercise price): a split of the
+--                        underlying class adjusts the parity of the rights on it (L228-98 and following).
+-- register_grant_links   optional link between a register line and an employee grant (allocations).
 --
--- register_post() posts all sides of one operation in ONE transaction, after the checks below, and
--- is the only writer. Balances are never stored: holdings on a date are the sum of the lines of
--- posted operations effective on or before it (ties in operation-number order). Posting refuses
--- any operation that would make a balance negative on ANY date, including through a backdated
--- entry. A pending exercise has lines but no number and counts nowhere until it is completed;
--- completing it posts it once (a second completion fails).
+-- Field encryption (docs/encryption.md): quantities, ratios, rounding, prices, nominal values,
+-- descriptions, reasons and source ids are encrypted by the app, so the database cannot check them.
+-- The register's rules (balanced transfers, ratios, no negative position on any date, pool
+-- coverage by date, split and correction lines) run in the app, in one pure function
+-- (validatePosting, lib/register/validate.ts), against the ledger as it was at version N. The
+-- writers below are thin: they lock the company's register_counters row, refuse the write if the
+-- ledger moved past version N (the app re-reads, re-validates and retries), give gapless numbers,
+-- insert the app's ids and ciphertexts, and bump the version. Nothing else writes these tables.
 --
--- Rows are append-only. The only update allowed is pending -> posted / withdrawn on an exercise.
+-- Rows are append-only. The only update: a pending exercise becomes posted or withdrawn.
 
 -- ---------------------------------------------------------------------------
 -- 1. Tables
 -- ---------------------------------------------------------------------------
 CREATE TABLE public.register_counters (
   company_id uuid PRIMARY KEY REFERENCES public.companies(id),
-  last_operation_number integer NOT NULL DEFAULT 0 CHECK (last_operation_number >= 0)
+  last_operation_number integer NOT NULL DEFAULT 0 CHECK (last_operation_number >= 0),
+  -- Bumped by every register write: the app validates against one version and writes only if it
+  -- is still the current one.
+  ledger_version bigint NOT NULL DEFAULT 0 CHECK (ledger_version >= 0)
 );
-COMMENT ON TABLE public.register_counters IS 'Last legal sequence number per company. Locked by every posting: postings of one company are serialized.';
+COMMENT ON TABLE public.register_counters IS 'Last legal sequence number and ledger version per company. Locked by every register write.';
 
 CREATE TABLE public.register_operations (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  id uuid PRIMARY KEY,
   company_id uuid NOT NULL REFERENCES public.companies(id),
   operation_number integer CHECK (operation_number IS NULL OR operation_number > 0),
   kind text NOT NULL CHECK (kind IN ('issuance', 'transfer', 'conversion', 'split', 'exercise', 'cancellation', 'correction')),
   status text NOT NULL DEFAULT 'posted' CHECK (status IN ('pending', 'posted', 'withdrawn')),
   effective_date date NOT NULL,
+  inscription_date date,
+  -- Imported history without an inscription date in the source: inscription_date = effective_date.
+  inscription_date_inferred boolean NOT NULL DEFAULT false,
   posted_at timestamptz,
   recorded_at timestamptz NOT NULL DEFAULT now(),
-  source_id text CHECK (source_id IS NULL OR char_length(source_id) BETWEEN 1 AND 200),
-  description text CHECK (description IS NULL OR char_length(description) <= 2000),
+  -- encrypted
+  source_id text,
+  description text,
+  ratio_numerator text,
+  ratio_denominator text,
+  rounding text,
+  unit_price text,
+  nominal_value_after text,
+  -- blind index of source_id (idempotent postings and imports)
+  source_key text CHECK (source_key IS NULL OR source_key ~ '^[0-9a-f]{64}$'),
   security_class_id uuid,
-  ratio_numerator bigint CHECK (ratio_numerator IS NULL OR ratio_numerator > 0),
-  ratio_denominator bigint CHECK (ratio_denominator IS NULL OR ratio_denominator > 0),
-  rounding text CHECK (rounding IS NULL OR rounding IN ('down', 'up', 'nearest')),
-  unit_price numeric(20, 6) CHECK (unit_price IS NULL OR unit_price >= 0),
-  nominal_value_after numeric(20, 6) CHECK (nominal_value_after IS NULL OR nominal_value_after >= 0),
+  -- An exercise at a ratio other than the right's terms (reason in change_reason).
+  adjustment boolean NOT NULL DEFAULT false,
   evidence_document_id uuid,
   corrects_operation_id uuid,
   approved_by text NOT NULL,
@@ -55,26 +72,31 @@ CREATE TABLE public.register_operations (
   CONSTRAINT register_operations_class_fkey FOREIGN KEY (company_id, security_class_id) REFERENCES public.security_classes(company_id, id),
   CONSTRAINT register_operations_evidence_fkey FOREIGN KEY (company_id, evidence_document_id) REFERENCES public.documents(company_id, id),
   CONSTRAINT register_operations_corrects_fkey FOREIGN KEY (company_id, corrects_operation_id) REFERENCES public.register_operations(company_id, id),
-  CONSTRAINT register_operations_number_when_posted CHECK ((status = 'posted') = (operation_number IS NOT NULL AND posted_at IS NOT NULL)),
+  CONSTRAINT register_operations_number_when_posted CHECK ((status = 'posted') = (operation_number IS NOT NULL AND posted_at IS NOT NULL AND inscription_date IS NOT NULL)),
   CONSTRAINT register_operations_pending_only_exercise CHECK (status = 'posted' OR kind = 'exercise'),
   CONSTRAINT register_operations_ratio_pair CHECK ((ratio_numerator IS NULL) = (ratio_denominator IS NULL)),
-  CONSTRAINT register_operations_correction_link CHECK ((kind = 'correction') = (corrects_operation_id IS NOT NULL))
+  CONSTRAINT register_operations_correction_link CHECK ((kind = 'correction') = (corrects_operation_id IS NOT NULL)),
+  CONSTRAINT register_operations_dates CHECK (inscription_date IS NULL OR effective_date <= inscription_date),
+  CONSTRAINT register_operations_adjustment CHECK (NOT adjustment OR (kind = 'exercise' AND change_reason IS NOT NULL)),
+  CONSTRAINT register_operations_source_pair CHECK ((source_id IS NULL) = (source_key IS NULL))
 );
-CREATE UNIQUE INDEX register_operations_source_idx ON public.register_operations (company_id, source_id) WHERE source_id IS NOT NULL;
+CREATE UNIQUE INDEX register_operations_source_idx ON public.register_operations (company_id, source_key) WHERE source_key IS NOT NULL;
 CREATE UNIQUE INDEX register_operations_one_correction_idx ON public.register_operations (company_id, corrects_operation_id) WHERE corrects_operation_id IS NOT NULL;
 CREATE INDEX register_operations_date_idx ON public.register_operations (company_id, effective_date, operation_number);
+CREATE INDEX register_operations_inscription_idx ON public.register_operations (company_id, inscription_date, operation_number);
 COMMENT ON COLUMN public.register_operations.operation_number IS 'Legal sequence number (numero d''ordre), gapless per company, given at posting.';
-COMMENT ON COLUMN public.register_operations.effective_date IS 'Date the movement takes effect (date of the decision / transfer order). Holdings on a date use it.';
-COMMENT ON COLUMN public.register_operations.posted_at IS 'When the operation was entered in the register (number given).';
+COMMENT ON COLUMN public.register_operations.effective_date IS 'Date of the decision or event (transfer order, meeting, exercise request).';
+COMMENT ON COLUMN public.register_operations.inscription_date IS 'Date the movement is written in the holder''s account: ownership passes then (L228-1). Holdings on a date use it by default.';
 
 CREATE TABLE public.register_lines (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  id uuid PRIMARY KEY,
   company_id uuid NOT NULL REFERENCES public.companies(id),
   operation_id uuid NOT NULL,
   line_no integer NOT NULL CHECK (line_no > 0),
   account_id uuid NOT NULL,
   security_class_id uuid NOT NULL,
-  quantity bigint NOT NULL CHECK (quantity <> 0),
+  -- encrypted signed integer
+  quantity text NOT NULL,
   pool_id uuid,
   pool_effect text CHECK (pool_effect IS NULL OR pool_effect IN ('grant', 'return', 'forfeit', 'exercise')),
   reverses_line_id uuid,
@@ -88,416 +110,321 @@ CREATE TABLE public.register_lines (
   CONSTRAINT register_lines_pool_pair CHECK ((pool_id IS NULL) = (pool_effect IS NULL))
 );
 CREATE INDEX register_lines_account_idx ON public.register_lines (company_id, account_id, security_class_id);
+CREATE INDEX register_lines_operation_idx ON public.register_lines (company_id, operation_id);
 CREATE INDEX register_lines_pool_idx ON public.register_lines (company_id, pool_id) WHERE pool_id IS NOT NULL;
 
+CREATE TABLE public.security_class_terms (
+  id uuid PRIMARY KEY,
+  company_id uuid NOT NULL REFERENCES public.companies(id),
+  security_class_id uuid NOT NULL,
+  effective_date date NOT NULL,
+  -- encrypted
+  ratio_numerator text,
+  ratio_denominator text,
+  exercise_price text,
+  change_reason text,
+  -- the split (or other operation) that changed the terms
+  source_operation_id uuid,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  changed_via text,
+  approved_by text,
+  UNIQUE (company_id, id),
+  CONSTRAINT security_class_terms_class_fkey FOREIGN KEY (company_id, security_class_id) REFERENCES public.security_classes(company_id, id),
+  CONSTRAINT security_class_terms_operation_fkey FOREIGN KEY (company_id, source_operation_id) REFERENCES public.register_operations(company_id, id),
+  CONSTRAINT security_class_terms_ratio_pair CHECK ((ratio_numerator IS NULL) = (ratio_denominator IS NULL))
+);
+CREATE INDEX security_class_terms_class_idx ON public.security_class_terms (company_id, security_class_id, effective_date);
+COMMENT ON TABLE public.security_class_terms IS 'Dated terms of a right (exercise ratio and price), e.g. adjusted by a split of the underlying class. Append-only.';
+
+CREATE TABLE public.register_grant_links (
+  id uuid PRIMARY KEY,
+  company_id uuid NOT NULL REFERENCES public.companies(id),
+  line_id uuid NOT NULL,
+  allocation_id uuid NOT NULL,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  removed_at timestamptz,
+  removed_by text,
+  changed_via text,
+  change_reason text,
+  UNIQUE (company_id, id),
+  CONSTRAINT register_grant_links_line_fkey FOREIGN KEY (company_id, line_id) REFERENCES public.register_lines(company_id, id),
+  CONSTRAINT register_grant_links_allocation_fkey FOREIGN KEY (company_id, allocation_id) REFERENCES public.allocations(company_id, id),
+  CONSTRAINT register_grant_links_removed CHECK ((removed_at IS NULL) = (removed_by IS NULL))
+);
+CREATE UNIQUE INDEX register_grant_links_line_idx ON public.register_grant_links (company_id, line_id) WHERE removed_at IS NULL;
+CREATE INDEX register_grant_links_allocation_idx ON public.register_grant_links (company_id, allocation_id) WHERE removed_at IS NULL;
+COMMENT ON TABLE public.register_grant_links IS 'A register line (issuance, exercise...) that records an employee grant. Never created automatically.';
+
 -- ---------------------------------------------------------------------------
--- 2. Append-only
+-- 2. Append-only, and only through the writers
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.register_operations_guard()
 RETURNS trigger LANGUAGE plpgsql SET search_path = public AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    RAISE EXCEPTION 'register operations are never deleted: post a correction';
+    RAISE EXCEPTION 'register: operations are never deleted (post a correction)' USING ERRCODE = 'OC409';
   END IF;
+  IF NOT public.in_register_writer() THEN
+    RAISE EXCEPTION 'register: write through the register functions' USING ERRCODE = 'OC403';
+  END IF;
+  IF TG_OP = 'INSERT' THEN RETURN NEW; END IF;
   -- Only a pending exercise moves, once, to posted or withdrawn; nothing else on the row changes
-  -- except what posting sets (number, posting time, effective date, approver, evidence).
+  -- except what posting sets (number, dates, approver, evidence).
   IF OLD.status <> 'pending' OR NEW.status NOT IN ('posted', 'withdrawn') THEN
-    RAISE EXCEPTION 'register operation % is final: post a correction', coalesce(OLD.operation_number::text, OLD.id::text);
+    RAISE EXCEPTION 'register: operation is final (post a correction)' USING ERRCODE = 'OC409';
   END IF;
-  IF (NEW.id, NEW.company_id, NEW.kind, NEW.recorded_at, NEW.source_id, NEW.security_class_id, NEW.ratio_numerator,
-      NEW.ratio_denominator, NEW.rounding, NEW.unit_price, NEW.nominal_value_after, NEW.corrects_operation_id, NEW.created_by)
+  IF (NEW.id, NEW.company_id, NEW.kind, NEW.recorded_at, NEW.source_id, NEW.source_key, NEW.security_class_id, NEW.ratio_numerator,
+      NEW.ratio_denominator, NEW.rounding, NEW.unit_price, NEW.nominal_value_after, NEW.corrects_operation_id, NEW.created_by,
+      NEW.description, NEW.adjustment, NEW.change_reason, NEW.source_document)
      IS DISTINCT FROM
-     (OLD.id, OLD.company_id, OLD.kind, OLD.recorded_at, OLD.source_id, OLD.security_class_id, OLD.ratio_numerator,
-      OLD.ratio_denominator, OLD.rounding, OLD.unit_price, OLD.nominal_value_after, OLD.corrects_operation_id, OLD.created_by) THEN
-    RAISE EXCEPTION 'only the status, date, approver and evidence of a pending exercise can change';
+     (OLD.id, OLD.company_id, OLD.kind, OLD.recorded_at, OLD.source_id, OLD.source_key, OLD.security_class_id, OLD.ratio_numerator,
+      OLD.ratio_denominator, OLD.rounding, OLD.unit_price, OLD.nominal_value_after, OLD.corrects_operation_id, OLD.created_by,
+      OLD.description, OLD.adjustment, OLD.change_reason, OLD.source_document) THEN
+    RAISE EXCEPTION 'register: only the status, dates, approver and evidence of a pending exercise change' USING ERRCODE = 'OC409';
   END IF;
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER register_operations_guard BEFORE UPDATE OR DELETE ON public.register_operations
+CREATE TRIGGER register_operations_guard BEFORE INSERT OR UPDATE OR DELETE ON public.register_operations
   FOR EACH ROW EXECUTE FUNCTION public.register_operations_guard();
 CREATE TRIGGER register_operations_no_truncate BEFORE TRUNCATE ON public.register_operations
   FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 CREATE TRIGGER register_operations_audit AFTER INSERT OR UPDATE ON public.register_operations
   FOR EACH ROW EXECUTE FUNCTION public.audit_equity_change();
 
-CREATE TRIGGER register_lines_append_only BEFORE UPDATE OR DELETE ON public.register_lines
-  FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
-CREATE TRIGGER register_lines_no_truncate BEFORE TRUNCATE ON public.register_lines
-  FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['register_lines', 'security_class_terms']
+  LOOP
+    EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation()', t || '_append_only', t);
+    EXECUTE format('CREATE TRIGGER %I BEFORE TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation()', t || '_no_truncate', t);
+    EXECUTE format('CREATE TRIGGER %I BEFORE INSERT ON public.%I FOR EACH ROW EXECUTE FUNCTION public.require_register_writer()', t || '_writer', t);
+  END LOOP;
+END $$;
+CREATE TRIGGER security_class_terms_audit AFTER INSERT ON public.security_class_terms
+  FOR EACH ROW EXECUTE FUNCTION public.audit_equity_change();
 CREATE TRIGGER register_counters_no_delete BEFORE DELETE ON public.register_counters
   FOR EACH ROW EXECUTE FUNCTION public.forbid_delete();
 
+-- Grant links: only a removal is recorded after insert.
+CREATE OR REPLACE FUNCTION public.register_grant_links_guard()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public AS $$
+BEGIN
+  IF OLD.removed_at IS NOT NULL OR NEW.removed_at IS NULL
+     OR (to_jsonb(NEW) - ARRAY['removed_at', 'removed_by', 'change_reason', 'changed_via'])
+        IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['removed_at', 'removed_by', 'change_reason', 'changed_via']) THEN
+    RAISE EXCEPTION 'register: a grant link never changes (remove it and link again)' USING ERRCODE = 'OC409';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER register_grant_links_guard BEFORE UPDATE ON public.register_grant_links FOR EACH ROW EXECUTE FUNCTION public.register_grant_links_guard();
+CREATE TRIGGER register_grant_links_audit AFTER INSERT OR UPDATE ON public.register_grant_links FOR EACH ROW EXECUTE FUNCTION public.audit_equity_change();
+CREATE TRIGGER register_grant_links_company_immutable BEFORE UPDATE ON public.register_grant_links FOR EACH ROW EXECUTE FUNCTION public.company_id_immutable();
+CREATE TRIGGER register_grant_links_no_delete BEFORE DELETE ON public.register_grant_links FOR EACH ROW EXECUTE FUNCTION public.forbid_delete();
+
 -- ---------------------------------------------------------------------------
--- 3. Helpers
+-- 3. The writers. Errors carry a code and a generic message, never a quantity, an account number or
+--    an amount: OC001 the ledger moved (retry), OC404 not found, OC409 not in a state that allows it,
+--    OC400 malformed call.
 -- ---------------------------------------------------------------------------
--- q * num / den with the operation's rounding (down = toward zero for the absolute value).
-CREATE OR REPLACE FUNCTION public.register_round(q numeric, num bigint, den bigint, mode text)
-RETURNS bigint LANGUAGE sql IMMUTABLE SET search_path = public AS $$
-  SELECT (sign(q) * CASE coalesce(mode, 'down')
-    WHEN 'up' THEN ceil(abs(q) * num / den)
-    WHEN 'nearest' THEN round(abs(q) * num / den)
-    ELSE floor(abs(q) * num / den)
-  END)::bigint;
+-- Lock the company's register, check the version the app validated against, open the writer.
+CREATE OR REPLACE FUNCTION public.register_lock(p_company uuid, p_version bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v bigint;
+BEGIN
+  IF p_company IS NULL THEN RAISE EXCEPTION 'register: company required' USING ERRCODE = 'OC400'; END IF;
+  INSERT INTO public.register_counters (company_id) VALUES (p_company) ON CONFLICT (company_id) DO NOTHING;
+  SELECT ledger_version INTO v FROM public.register_counters WHERE company_id = p_company FOR UPDATE;
+  IF p_version IS NOT NULL AND v <> p_version THEN
+    RAISE EXCEPTION 'register: the register changed, validate again' USING ERRCODE = 'OC001';
+  END IF;
+  PERFORM set_config('opencaptable.register_writer', 'on', true);
+  RETURN v;
+END;
 $$;
 
--- Fails when, for one of the given (account, class) pairs, the running balance over posted
--- operations, in effective-date then number order, goes below zero on any date.
-CREATE OR REPLACE FUNCTION public.register_assert_no_negative(p_company uuid, p_pairs jsonb)
-RETURNS void LANGUAGE plpgsql SET search_path = public AS $$
-DECLARE bad record;
+CREATE OR REPLACE FUNCTION public.register_bump(p_company uuid, p_numbers integer)
+RETURNS TABLE (first_number integer, version bigint) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
-  WITH pairs AS (
-    SELECT DISTINCT (p->>'account_id')::uuid AS account_id, (p->>'security_class_id')::uuid AS security_class_id
-    FROM jsonb_array_elements(p_pairs) p
-  ),
-  per_op AS (
-    SELECT l.account_id, l.security_class_id, o.effective_date, o.operation_number, sum(l.quantity) AS q
-    FROM public.register_lines l
-    JOIN public.register_operations o ON o.id = l.operation_id AND o.company_id = l.company_id
-    JOIN pairs p ON p.account_id = l.account_id AND p.security_class_id = l.security_class_id
-    WHERE l.company_id = p_company AND o.status = 'posted'
-    GROUP BY 1, 2, 3, 4
-  ),
-  running AS (
-    SELECT *, sum(q) OVER (PARTITION BY account_id, security_class_id ORDER BY effective_date, operation_number) AS balance
-    FROM per_op
+  RETURN QUERY
+  UPDATE public.register_counters
+  SET last_operation_number = last_operation_number + p_numbers, ledger_version = ledger_version + 1
+  WHERE company_id = p_company
+  RETURNING last_operation_number - p_numbers + 1, ledger_version;
+END;
+$$;
+
+-- Insert operations and lines built and encrypted by the app. Operations are numbered in array
+-- order (pending ones get no number). Shared by register_post_operation and register_import_publish.
+CREATE OR REPLACE FUNCTION public.register_insert_movements(p_company uuid, p_ops jsonb, p_lines jsonb, p_first integer)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n integer := 0;
+BEGIN
+  WITH ops AS (
+    SELECT x.*, r.ord,
+           CASE WHEN coalesce(x.pending, false) THEN NULL
+                ELSE p_first + (count(*) FILTER (WHERE NOT coalesce(x.pending, false)) OVER (ORDER BY r.ord) - 1)::integer END AS num
+    FROM jsonb_array_elements(p_ops) WITH ORDINALITY AS r(elem, ord)
+    CROSS JOIN LATERAL jsonb_to_record(r.elem) AS x(
+      id uuid, kind text, pending boolean, effective_date date, inscription_date date, inscription_date_inferred boolean,
+      source_id text, source_key text, description text, ratio_numerator text, ratio_denominator text, rounding text,
+      unit_price text, nominal_value_after text, security_class_id uuid, adjustment boolean, evidence_document_id uuid,
+      corrects_operation_id uuid, approved_by text, created_by text, changed_via text, change_reason text, source_document text)
+  ), ins AS (
+    INSERT INTO public.register_operations (
+      id, company_id, operation_number, kind, status, effective_date, inscription_date, inscription_date_inferred, posted_at,
+      source_id, source_key, description, ratio_numerator, ratio_denominator, rounding, unit_price, nominal_value_after,
+      security_class_id, adjustment, evidence_document_id, corrects_operation_id, approved_by, created_by, changed_via,
+      change_reason, source_document)
+    SELECT id, p_company, num, kind, CASE WHEN num IS NULL THEN 'pending' ELSE 'posted' END, effective_date,
+           CASE WHEN num IS NULL THEN NULL ELSE inscription_date END, coalesce(inscription_date_inferred, false),
+           CASE WHEN num IS NULL THEN NULL ELSE now() END,
+           source_id, source_key, description, ratio_numerator, ratio_denominator, rounding, unit_price, nominal_value_after,
+           security_class_id, coalesce(adjustment, false), evidence_document_id, corrects_operation_id, approved_by, created_by,
+           changed_via, change_reason, source_document
+    FROM ops ORDER BY ord
+    RETURNING 1
   )
-  SELECT r.*, a.account_number, c.code INTO bad
-  FROM running r
-  JOIN public.shareholder_accounts a ON a.id = r.account_id
-  JOIN public.security_classes c ON c.id = r.security_class_id
-  WHERE r.balance < 0
-  ORDER BY r.effective_date, r.operation_number
-  LIMIT 1;
-  IF FOUND THEN
-    RAISE EXCEPTION 'negative balance: account % would hold % % on % (after operation %)',
-      bad.account_number, bad.balance, bad.code, bad.effective_date, bad.operation_number
-      USING ERRCODE = 'check_violation';
-  END IF;
+  SELECT count(*) INTO n FROM ins;
+  INSERT INTO public.register_lines (id, company_id, operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect, reverses_line_id)
+  SELECT l.id, p_company, l.operation_id, l.line_no, l.account_id, l.security_class_id, l.quantity, l.pool_id, l.pool_effect, l.reverses_line_id
+  FROM jsonb_to_recordset(coalesce(p_lines, '[]'::jsonb)) AS l(
+    id uuid, operation_id uuid, line_no integer, account_id uuid, security_class_id uuid, quantity text,
+    pool_id uuid, pool_effect text, reverses_line_id uuid);
+  RETURN n;
 END;
 $$;
 
--- Fails when a pool grant is not covered by the authorizations open on its date. Replays the
--- pool's posted grants and returns in order (the same rule as allocatePool in
--- lib/register/ledger.ts): an authorization is open from authorized_on through expires_on; a grant
--- draws on open ones, the one expiring first first; rights returned go back to the open
--- authorization expiring last, or lapse when none is open. p_from is kept for the callers; the
--- whole history is replayed since a backdated grant can change what later ones may draw on.
-CREATE OR REPLACE FUNCTION public.register_assert_pool(p_company uuid, p_pool uuid, p_from date)
-RETURNS void LANGUAGE plpgsql SET search_path = public AS $$
-DECLARE
-  ids uuid[]; qty numeric[]; lft numeric[]; froms date[]; tos date[];
-  m record; i integer; need numeric; take numeric;
+CREATE OR REPLACE FUNCTION public.register_insert_terms(p_company uuid, p_terms jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
-  SELECT coalesce(array_agg(id ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
-         coalesce(array_agg(quantity ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
-         coalesce(array_agg(authorized_on ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
-         coalesce(array_agg(coalesce(expires_on, 'infinity'::date) ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}')
-    INTO ids, qty, froms, tos
-    FROM public.pool_authorizations WHERE company_id = p_company AND pool_id = p_pool;
-  lft := qty;
-  FOR m IN
-    SELECT o.effective_date AS d,
-           coalesce(sum(abs(l.quantity)) FILTER (WHERE l.pool_effect = 'grant'), 0) AS granted,
-           coalesce(sum(abs(l.quantity)) FILTER (WHERE l.pool_effect = 'return'), 0) AS returned
-    FROM public.register_lines l
-    JOIN public.register_operations o ON o.id = l.operation_id AND o.company_id = l.company_id
-    WHERE l.company_id = p_company AND l.pool_id = p_pool AND o.status = 'posted'
-      AND l.pool_effect IN ('grant', 'return')
-    GROUP BY o.effective_date, o.operation_number
-    ORDER BY o.effective_date, o.operation_number
-  LOOP
-    need := m.returned;
-    FOR i IN REVERSE coalesce(array_length(ids, 1), 0) .. 1 LOOP
-      EXIT WHEN need = 0;
-      IF froms[i] <= m.d AND tos[i] >= m.d THEN
-        take := least(need, qty[i] - lft[i]); lft[i] := lft[i] + take; need := need - take;
-      END IF;
-    END LOOP;
-    need := m.granted;
-    FOR i IN 1 .. coalesce(array_length(ids, 1), 0) LOOP
-      EXIT WHEN need = 0;
-      IF froms[i] <= m.d AND tos[i] >= m.d THEN
-        take := least(need, lft[i]); lft[i] := lft[i] - take; need := need - take;
-      END IF;
-    END LOOP;
-    IF need > 0 THEN
-      RAISE EXCEPTION 'pool over-granted: % more than the authorizations open on % allow', need, m.d
-        USING ERRCODE = 'check_violation';
-    END IF;
-  END LOOP;
+  INSERT INTO public.security_class_terms (id, company_id, security_class_id, effective_date, ratio_numerator, ratio_denominator,
+    exercise_price, change_reason, source_operation_id, created_by, changed_via, approved_by)
+  SELECT t.id, p_company, t.security_class_id, t.effective_date, t.ratio_numerator, t.ratio_denominator, t.exercise_price,
+         t.change_reason, t.source_operation_id, t.created_by, t.changed_via, t.approved_by
+  FROM jsonb_to_recordset(coalesce(p_terms, '[]'::jsonb)) AS t(
+    id uuid, security_class_id uuid, effective_date date, ratio_numerator text, ratio_denominator text, exercise_price text,
+    change_reason text, source_operation_id uuid, created_by text, changed_via text, approved_by text);
 END;
 $$;
 
--- ---------------------------------------------------------------------------
--- 4. Posting
--- ---------------------------------------------------------------------------
--- p_op:    { kind, effective_date, source_id?, description?, security_class_id?, ratio_numerator?,
---            ratio_denominator?, rounding?, unit_price?, nominal_value_after?, evidence_document_id?,
---            corrects_operation_id?, pending?, approved_by, created_by, changed_via?, change_reason?,
---            source_document? }
--- p_lines: [{ account_id, security_class_id, quantity, pool_id? }]  (split: [], computed here;
---            correction: the replacement lines only, the reversal is computed here)
--- Returns  { id, operation_number, status, duplicate }. A known source_id returns the existing
--- operation with duplicate = true and posts nothing (safe retries).
-CREATE OR REPLACE FUNCTION public.register_post(p_company uuid, p_op jsonb, p_lines jsonb)
-RETURNS jsonb LANGUAGE plpgsql SET search_path = public AS $$
+-- One operation (with its lines, and the terms versions a split creates), validated by the app
+-- against p_version. A known source_key returns the existing operation (duplicate) and writes nothing.
+CREATE OR REPLACE FUNCTION public.register_post_operation(p_company uuid, p_version bigint, p_op jsonb, p_lines jsonb, p_terms jsonb DEFAULT '[]'::jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
-  v_kind text := p_op->>'kind';
-  v_date date := (p_op->>'effective_date')::date;
-  v_pending boolean := coalesce((p_op->>'pending')::boolean, false);
-  v_num bigint := (p_op->>'ratio_numerator')::bigint;
-  v_den bigint := (p_op->>'ratio_denominator')::bigint;
-  v_round text := p_op->>'rounding';
-  v_class uuid := (p_op->>'security_class_id')::uuid;
-  v_corrects uuid := (p_op->>'corrects_operation_id')::uuid;
   v_existing record;
-  v_orig record;
-  v_number integer;
-  v_id uuid := gen_random_uuid();
-  v_line jsonb;
-  v_lines jsonb := coalesce(p_lines, '[]'::jsonb);
-  v_no integer := 0;
-  r record;
-  v_src_class uuid;
-  v_dst_class uuid;
+  v_pending boolean := coalesce((p_op->>'pending')::boolean, false);
+  b record;
 BEGIN
-  IF p_company IS NULL THEN RAISE EXCEPTION 'company required'; END IF;
-  IF v_kind = 'correction' AND v_date IS NULL THEN
-    -- By default a correction takes effect on the corrected operation's date: history on every date
-    -- then shows the corrected state, while its own number and posting time show when it was entered.
-    SELECT effective_date INTO v_date FROM public.register_operations WHERE company_id = p_company AND id = v_corrects;
-  END IF;
-  IF v_date IS NULL THEN RAISE EXCEPTION 'effective_date required'; END IF;
   IF coalesce(p_op->>'approved_by', '') = '' OR coalesce(p_op->>'created_by', '') = '' THEN
-    RAISE EXCEPTION 'approved_by and created_by are required';
+    RAISE EXCEPTION 'register: approver and author are required' USING ERRCODE = 'OC400';
   END IF;
-  IF v_pending AND v_kind <> 'exercise' THEN RAISE EXCEPTION 'only an exercise can be pending'; END IF;
-
-  -- Serialize every posting of this company, and hold the sequence.
-  INSERT INTO public.register_counters (company_id) VALUES (p_company) ON CONFLICT (company_id) DO NOTHING;
-  PERFORM 1 FROM public.register_counters WHERE company_id = p_company FOR UPDATE;
-
-  IF p_op->>'source_id' IS NOT NULL THEN
+  PERFORM public.register_lock(p_company, NULL);
+  IF p_op->>'source_key' IS NOT NULL THEN
     SELECT id, operation_number, status INTO v_existing FROM public.register_operations
-    WHERE company_id = p_company AND source_id = p_op->>'source_id';
+    WHERE company_id = p_company AND source_key = p_op->>'source_key';
     IF FOUND THEN
-      RETURN jsonb_build_object('id', v_existing.id, 'operation_number', v_existing.operation_number,
-                                'status', v_existing.status, 'duplicate', true);
+      RETURN jsonb_build_object('id', v_existing.id, 'operation_number', v_existing.operation_number, 'status', v_existing.status, 'duplicate', true);
     END IF;
   END IF;
-
-  -- Lines generated here
-  IF v_kind = 'split' THEN
-    IF jsonb_array_length(v_lines) > 0 THEN RAISE EXCEPTION 'a split computes its own lines'; END IF;
-    IF v_class IS NULL OR v_num IS NULL THEN RAISE EXCEPTION 'a split needs security_class_id and a ratio'; END IF;
-    SELECT jsonb_agg(jsonb_build_object('account_id', b.account_id, 'security_class_id', v_class,
-             'quantity', public.register_round(b.balance, v_num, v_den, v_round) - b.balance) ORDER BY a.account_number)
-      INTO v_lines
-    FROM (
-      SELECT l.account_id, sum(l.quantity) AS balance
-      FROM public.register_lines l JOIN public.register_operations o ON o.id = l.operation_id
-      WHERE l.company_id = p_company AND l.security_class_id = v_class AND o.status = 'posted' AND o.effective_date <= v_date
-      GROUP BY l.account_id HAVING sum(l.quantity) <> 0
-    ) b JOIN public.shareholder_accounts a ON a.id = b.account_id
-    WHERE public.register_round(b.balance, v_num, v_den, v_round) <> b.balance;
-    v_lines := coalesce(v_lines, '[]'::jsonb);
-    IF jsonb_array_length(v_lines) = 0 THEN RAISE EXCEPTION 'nothing to split: no holder of this class on %', v_date; END IF;
-  ELSIF v_kind = 'correction' THEN
-    SELECT * INTO v_orig FROM public.register_operations WHERE company_id = p_company AND id = v_corrects;
-    IF NOT FOUND THEN RAISE EXCEPTION 'the operation to correct is not in this company'; END IF;
-    IF v_orig.status <> 'posted' THEN RAISE EXCEPTION 'only a posted operation can be corrected'; END IF;
-    -- Reversal of every original line (same pool, same effect), then the replacement lines.
-    SELECT coalesce(jsonb_agg(jsonb_build_object('account_id', l.account_id, 'security_class_id', l.security_class_id,
-             'quantity', -l.quantity, 'pool_id', l.pool_id, 'pool_effect', l.pool_effect, 'reverses_line_id', l.id) ORDER BY l.line_no), '[]'::jsonb)
-             || v_lines
-      INTO v_lines
-    FROM public.register_lines l WHERE l.company_id = p_company AND l.operation_id = v_corrects;
-  END IF;
-
-  IF jsonb_array_length(v_lines) = 0 THEN RAISE EXCEPTION 'an operation needs at least one line'; END IF;
-
-  -- Every class must exist on the date; nothing new is credited to a retired class.
-  FOR r IN
-    SELECT DISTINCT c.id, c.code, c.created_on, c.retired_on, (l->>'quantity')::bigint > 0 AS credit
-    FROM jsonb_array_elements(v_lines) l
-    JOIN public.security_classes c ON c.company_id = p_company AND c.id = (l->>'security_class_id')::uuid
-  LOOP
-    IF r.created_on > v_date THEN RAISE EXCEPTION 'class % does not exist yet on %', r.code, v_date; END IF;
-    IF r.credit AND r.retired_on IS NOT NULL AND r.retired_on <= v_date AND v_kind NOT IN ('correction', 'split') THEN
-      RAISE EXCEPTION 'class % is retired since %', r.code, r.retired_on;
-    END IF;
-  END LOOP;
-
-  -- Kind rules
-  IF v_kind = 'issuance' THEN
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_lines) l WHERE (l->>'quantity')::bigint <= 0) THEN
-      RAISE EXCEPTION 'an issuance only credits';
-    END IF;
-  ELSIF v_kind = 'cancellation' THEN
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_lines) l WHERE (l->>'quantity')::bigint >= 0) THEN
-      RAISE EXCEPTION 'a cancellation only debits';
-    END IF;
-  ELSIF v_kind = 'transfer' THEN
-    IF EXISTS (
-      SELECT 1 FROM jsonb_array_elements(v_lines) l GROUP BY l->>'security_class_id'
-      HAVING sum((l->>'quantity')::bigint) <> 0 OR min((l->>'quantity')::bigint) > 0 OR max((l->>'quantity')::bigint) < 0
-    ) THEN
-      RAISE EXCEPTION 'a transfer debits and credits the same quantity of each class';
-    END IF;
-  ELSIF v_kind IN ('conversion', 'exercise') THEN
-    -- One source class (debits) and one target class (credits); per holder,
-    -- target = round(source * ratio). An exercise uses the right's own terms by default.
-    SELECT min(l->>'security_class_id') FILTER (WHERE (l->>'quantity')::bigint < 0),
-           min(l->>'security_class_id') FILTER (WHERE (l->>'quantity')::bigint > 0)
-      INTO v_src_class, v_dst_class
-    FROM jsonb_array_elements(v_lines) l;
-    IF v_src_class IS NULL OR v_dst_class IS NULL OR v_src_class = v_dst_class OR (
-      SELECT count(DISTINCT l->>'security_class_id') FROM jsonb_array_elements(v_lines) l) <> 2 THEN
-      RAISE EXCEPTION 'a % debits one class and credits another', v_kind;
-    END IF;
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_lines) l
-               WHERE ((l->>'security_class_id')::uuid = v_src_class) <> ((l->>'quantity')::bigint < 0)) THEN
-      RAISE EXCEPTION 'a % debits one class and credits another', v_kind;
-    END IF;
-    IF v_kind = 'exercise' THEN
-      SELECT c.* INTO r FROM public.security_classes c WHERE c.company_id = p_company AND c.id = v_src_class;
-      IF r.category <> 'right' OR r.underlying_class_id IS DISTINCT FROM v_dst_class THEN
-        RAISE EXCEPTION 'an exercise turns a right into its underlying share class';
-      END IF;
-      v_num := coalesce(v_num, r.exercise_ratio_numerator);
-      v_den := coalesce(v_den, r.exercise_ratio_denominator);
-    END IF;
-    IF v_num IS NULL THEN RAISE EXCEPTION 'a % needs its ratio', v_kind; END IF;
-    IF EXISTS (
-      SELECT 1 FROM (
-        SELECT l->>'account_id' AS acct,
-               sum(CASE WHEN (l->>'quantity')::bigint < 0 THEN -(l->>'quantity')::bigint ELSE 0 END) AS src,
-               sum(CASE WHEN (l->>'quantity')::bigint > 0 THEN (l->>'quantity')::bigint ELSE 0 END) AS dst
-        FROM jsonb_array_elements(v_lines) l GROUP BY 1
-      ) x WHERE x.dst <> public.register_round(x.src, v_num, v_den, v_round)
-    ) THEN
-      RAISE EXCEPTION 'each holder must receive round(quantity x %/%) (%) of the new class', v_num, v_den, coalesce(v_round, 'down');
-    END IF;
-  ELSIF v_kind = 'split' THEN
-    NULL; -- computed above
-  ELSIF v_kind = 'correction' THEN
-    NULL; -- reversal computed above; replacement lines are checked by the balance rules below
-  ELSE
-    RAISE EXCEPTION 'unknown kind %', v_kind;
-  END IF;
-
-  -- Number and insert
-  IF NOT v_pending THEN
-    UPDATE public.register_counters SET last_operation_number = last_operation_number + 1
-    WHERE company_id = p_company RETURNING last_operation_number INTO v_number;
-  END IF;
-
-  INSERT INTO public.register_operations (
-    id, company_id, operation_number, kind, status, effective_date, posted_at, source_id, description,
-    security_class_id, ratio_numerator, ratio_denominator, rounding, unit_price, nominal_value_after,
-    evidence_document_id, corrects_operation_id, approved_by, created_by, changed_via, change_reason, source_document
-  ) VALUES (
-    v_id, p_company, v_number, v_kind, CASE WHEN v_pending THEN 'pending' ELSE 'posted' END, v_date,
-    CASE WHEN v_pending THEN NULL ELSE now() END, p_op->>'source_id', p_op->>'description',
-    v_class, v_num, v_den, v_round, (p_op->>'unit_price')::numeric, (p_op->>'nominal_value_after')::numeric,
-    (p_op->>'evidence_document_id')::uuid, v_corrects, p_op->>'approved_by', p_op->>'created_by',
-    p_op->>'changed_via', p_op->>'change_reason', p_op->>'source_document'
-  );
-
-  FOR v_line IN SELECT * FROM jsonb_array_elements(v_lines) LOOP
-    v_no := v_no + 1;
-    INSERT INTO public.register_lines (company_id, operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect, reverses_line_id)
-    VALUES (
-      p_company, v_id, v_no, (v_line->>'account_id')::uuid, (v_line->>'security_class_id')::uuid, (v_line->>'quantity')::bigint,
-      (v_line->>'pool_id')::uuid,
-      CASE
-        WHEN v_line->>'pool_id' IS NULL THEN NULL
-        WHEN v_line ? 'pool_effect' THEN v_line->>'pool_effect'
-        WHEN v_kind = 'issuance' THEN 'grant'
-        WHEN v_kind = 'exercise' THEN 'exercise'
-        WHEN v_kind = 'cancellation' THEN
-          CASE WHEN (SELECT returns_lapsed FROM public.share_pools WHERE company_id = p_company AND id = (v_line->>'pool_id')::uuid)
-               THEN 'return' ELSE 'forfeit' END
-        ELSE NULL
-      END,
-      (v_line->>'reverses_line_id')::uuid
-    );
-  END LOOP;
-
-  IF EXISTS (SELECT 1 FROM public.register_lines l WHERE l.operation_id = v_id AND l.pool_id IS NOT NULL AND l.pool_effect IS NULL) THEN
-    RAISE EXCEPTION 'a pool can only be named on an issuance, an exercise, a cancellation or a correction';
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM public.register_lines l JOIN public.share_pools p ON p.company_id = l.company_id AND p.id = l.pool_id
-    WHERE l.operation_id = v_id AND p.security_class_id <> l.security_class_id
-  ) THEN
-    RAISE EXCEPTION 'a pool line must be in the pool''s own class';
-  END IF;
-
-  IF NOT v_pending THEN
-    PERFORM public.register_assert_no_negative(p_company, (
-      SELECT jsonb_agg(jsonb_build_object('account_id', account_id, 'security_class_id', security_class_id))
-      FROM public.register_lines WHERE operation_id = v_id));
-    FOR r IN SELECT DISTINCT pool_id FROM public.register_lines WHERE operation_id = v_id AND pool_id IS NOT NULL LOOP
-      PERFORM public.register_assert_pool(p_company, r.pool_id, v_date);
-    END LOOP;
-  END IF;
-
-  RETURN jsonb_build_object('id', v_id, 'operation_number', v_number,
-                            'status', CASE WHEN v_pending THEN 'pending' ELSE 'posted' END, 'duplicate', false);
+  PERFORM public.register_lock(p_company, p_version);
+  SELECT * INTO b FROM public.register_bump(p_company, CASE WHEN v_pending THEN 0 ELSE 1 END);
+  PERFORM public.register_insert_movements(p_company, jsonb_build_array(p_op), p_lines, b.first_number);
+  PERFORM public.register_insert_terms(p_company, p_terms);
+  RETURN jsonb_build_object('id', p_op->>'id', 'operation_number', CASE WHEN v_pending THEN NULL ELSE b.first_number END,
+                            'status', CASE WHEN v_pending THEN 'pending' ELSE 'posted' END, 'duplicate', false, 'version', b.version);
 END;
 $$;
 
--- Complete a pending exercise: posts it once, with its number. A second call fails.
-CREATE OR REPLACE FUNCTION public.register_complete_exercise(p_company uuid, p_operation uuid, p_approved_by text,
-  p_effective_date date DEFAULT NULL, p_evidence_document_id uuid DEFAULT NULL)
-RETURNS jsonb LANGUAGE plpgsql SET search_path = public AS $$
-DECLARE v_op record; v_number integer; r record;
+-- Complete a pending exercise: posts it once, with its number. A second call fails (OC409).
+CREATE OR REPLACE FUNCTION public.register_complete_exercise(p_company uuid, p_version bigint, p_operation uuid, p_approved_by text,
+  p_effective_date date, p_inscription_date date, p_evidence_document_id uuid DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_status text; b record;
 BEGIN
-  IF coalesce(p_approved_by, '') = '' THEN RAISE EXCEPTION 'approved_by required'; END IF;
-  INSERT INTO public.register_counters (company_id) VALUES (p_company) ON CONFLICT (company_id) DO NOTHING;
-  PERFORM 1 FROM public.register_counters WHERE company_id = p_company FOR UPDATE;
-  SELECT * INTO v_op FROM public.register_operations WHERE company_id = p_company AND id = p_operation FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'exercise not found in this company' USING ERRCODE = 'no_data_found'; END IF;
-  IF v_op.status <> 'pending' THEN
-    RAISE EXCEPTION 'this exercise is already % (operation %)', v_op.status, v_op.operation_number USING ERRCODE = 'check_violation';
-  END IF;
-  UPDATE public.register_counters SET last_operation_number = last_operation_number + 1
-  WHERE company_id = p_company RETURNING last_operation_number INTO v_number;
+  IF coalesce(p_approved_by, '') = '' THEN RAISE EXCEPTION 'register: approver required' USING ERRCODE = 'OC400'; END IF;
+  IF p_inscription_date IS NULL THEN RAISE EXCEPTION 'register: inscription date required' USING ERRCODE = 'OC400'; END IF;
+  PERFORM public.register_lock(p_company, NULL);
+  SELECT status INTO v_status FROM public.register_operations WHERE company_id = p_company AND id = p_operation FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'register: exercise not found' USING ERRCODE = 'OC404'; END IF;
+  IF v_status <> 'pending' THEN RAISE EXCEPTION 'register: exercise already %', v_status USING ERRCODE = 'OC409'; END IF;
+  PERFORM public.register_lock(p_company, p_version);
+  SELECT * INTO b FROM public.register_bump(p_company, 1);
   UPDATE public.register_operations SET
-    status = 'posted', operation_number = v_number, posted_at = now(),
-    effective_date = coalesce(p_effective_date, effective_date),
+    status = 'posted', operation_number = b.first_number, posted_at = now(),
+    effective_date = coalesce(p_effective_date, effective_date), inscription_date = p_inscription_date,
     approved_by = p_approved_by, approved_at = now(),
     evidence_document_id = coalesce(p_evidence_document_id, evidence_document_id)
-  WHERE id = p_operation;
-  PERFORM public.register_assert_no_negative(p_company, (
-    SELECT jsonb_agg(jsonb_build_object('account_id', account_id, 'security_class_id', security_class_id))
-    FROM public.register_lines WHERE operation_id = p_operation));
-  FOR r IN SELECT DISTINCT pool_id FROM public.register_lines WHERE operation_id = p_operation AND pool_id IS NOT NULL LOOP
-    PERFORM public.register_assert_pool(p_company, r.pool_id, coalesce(p_effective_date, v_op.effective_date));
-  END LOOP;
-  RETURN jsonb_build_object('id', p_operation, 'operation_number', v_number, 'status', 'posted');
+  WHERE company_id = p_company AND id = p_operation;
+  RETURN jsonb_build_object('id', p_operation, 'operation_number', b.first_number, 'status', 'posted', 'version', b.version);
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.register_withdraw_exercise(p_company uuid, p_operation uuid, p_approved_by text)
-RETURNS jsonb LANGUAGE plpgsql SET search_path = public AS $$
-DECLARE v_status text;
+CREATE OR REPLACE FUNCTION public.register_withdraw_exercise(p_company uuid, p_version bigint, p_operation uuid, p_approved_by text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_status text; b record;
 BEGIN
+  IF coalesce(btrim(p_approved_by), '') = '' THEN RAISE EXCEPTION 'register: approver required' USING ERRCODE = 'OC400'; END IF;
+  PERFORM public.register_lock(p_company, NULL);
   SELECT status INTO v_status FROM public.register_operations WHERE company_id = p_company AND id = p_operation FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'exercise not found in this company' USING ERRCODE = 'no_data_found'; END IF;
-  IF v_status <> 'pending' THEN RAISE EXCEPTION 'this exercise is already %', v_status USING ERRCODE = 'check_violation'; END IF;
-  UPDATE public.register_operations SET status = 'withdrawn', approved_by = p_approved_by, approved_at = now() WHERE id = p_operation;
-  RETURN jsonb_build_object('id', p_operation, 'status', 'withdrawn');
+  IF NOT FOUND THEN RAISE EXCEPTION 'register: exercise not found' USING ERRCODE = 'OC404'; END IF;
+  IF v_status <> 'pending' THEN RAISE EXCEPTION 'register: exercise already %', v_status USING ERRCODE = 'OC409'; END IF;
+  PERFORM public.register_lock(p_company, p_version);
+  SELECT * INTO b FROM public.register_bump(p_company, 0);
+  UPDATE public.register_operations SET status = 'withdrawn', approved_by = p_approved_by, approved_at = now()
+  WHERE company_id = p_company AND id = p_operation;
+  RETURN jsonb_build_object('id', p_operation, 'status', 'withdrawn', 'version', b.version);
+END;
+$$;
+
+-- A pool authorization (or reduction), validated by the app (the pool stays covered on every date).
+CREATE OR REPLACE FUNCTION public.register_add_authorization(p_company uuid, p_version bigint, p_row jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_existing uuid; b record;
+BEGIN
+  PERFORM public.register_lock(p_company, NULL);
+  IF p_row->>'source_key' IS NOT NULL THEN
+    SELECT id INTO v_existing FROM public.pool_authorizations WHERE company_id = p_company AND source_key = p_row->>'source_key';
+    IF FOUND THEN RETURN jsonb_build_object('id', v_existing, 'duplicate', true); END IF;
+  END IF;
+  PERFORM public.register_lock(p_company, p_version);
+  SELECT * INTO b FROM public.register_bump(p_company, 0);
+  INSERT INTO public.pool_authorizations (id, company_id, pool_id, quantity, authorized_on, expires_on, resolution, source_id, source_key,
+    created_by, change_reason, changed_via, approved_by, source_document, document_id)
+  SELECT x.id, p_company, x.pool_id, x.quantity, x.authorized_on, x.expires_on, x.resolution, x.source_id, x.source_key,
+         x.created_by, x.change_reason, x.changed_via, x.approved_by, x.source_document, x.document_id
+  FROM jsonb_to_record(p_row) AS x(id uuid, pool_id uuid, quantity text, authorized_on date, expires_on date, resolution text,
+    source_id text, source_key text, created_by text, change_reason text, changed_via text, approved_by text, source_document text, document_id uuid);
+  RETURN jsonb_build_object('id', p_row->>'id', 'duplicate', false, 'version', b.version);
+END;
+$$;
+
+-- Retire (or un-retire) a class, validated by the app (nothing credited to it after that date).
+CREATE OR REPLACE FUNCTION public.register_set_class_retired(p_company uuid, p_version bigint, p_class uuid, p_retired_on date,
+  p_actor text, p_via text, p_reason text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE b record;
+BEGIN
+  IF coalesce(p_actor, '') = '' THEN RAISE EXCEPTION 'register: actor required' USING ERRCODE = 'OC400'; END IF;
+  PERFORM public.register_lock(p_company, p_version);
+  SELECT * INTO b FROM public.register_bump(p_company, 0);
+  UPDATE public.security_classes SET retired_on = p_retired_on, updated_by = p_actor, changed_via = p_via, approved_by = p_actor, change_reason = p_reason
+  WHERE company_id = p_company AND id = p_class;
+  IF NOT FOUND THEN RAISE EXCEPTION 'register: class not found' USING ERRCODE = 'OC404'; END IF;
+  RETURN jsonb_build_object('id', p_class, 'version', b.version);
 END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- 5. Access
+-- 4. Access. A holder reads, with their own session, the lines on their own account(s) and the
+--    operations those lines belong to, and only these columns: number, kind, status, dates, quantity
+--    (ciphertext the app decrypts), class. Not descriptions, prices, ratios, source ids, approvers.
 -- ---------------------------------------------------------------------------
--- A holder reads the lines on their own account(s) and the operations those lines belong to.
 CREATE OR REPLACE FUNCTION public.owns_register_account(account uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT auth.uid() IS NOT NULL AND EXISTS (
@@ -519,16 +446,24 @@ $$;
 ALTER TABLE public.register_counters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.register_operations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.register_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.security_class_terms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.register_grant_links ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Admins and parties read register operations" ON public.register_operations
   FOR SELECT TO authenticated USING (public.can_read_register_operation(id));
 CREATE POLICY "Admins read register lines, holders their own" ON public.register_lines
   FOR SELECT TO authenticated USING (public.is_company_admin(company_id) OR public.owns_register_account(account_id));
+CREATE POLICY "Admins read class terms" ON public.security_class_terms
+  FOR SELECT TO authenticated USING (public.is_company_admin(company_id));
+CREATE POLICY "Admins read grant links" ON public.register_grant_links
+  FOR SELECT TO authenticated USING (public.is_company_admin(company_id));
 -- register_counters: no policy. Service role only.
 
-REVOKE ALL ON public.register_counters, public.register_operations, public.register_lines FROM anon, authenticated;
-GRANT SELECT ON public.register_operations, public.register_lines TO authenticated;
-GRANT ALL ON public.register_counters, public.register_operations, public.register_lines TO service_role;
+REVOKE ALL ON public.register_counters, public.register_operations, public.register_lines, public.security_class_terms, public.register_grant_links FROM anon, authenticated;
+GRANT SELECT (id, company_id, operation_number, kind, status, effective_date, inscription_date) ON public.register_operations TO authenticated;
+GRANT SELECT (id, company_id, operation_id, line_no, account_id, security_class_id, quantity) ON public.register_lines TO authenticated;
+GRANT SELECT ON public.security_class_terms, public.register_grant_links TO authenticated;
+GRANT ALL ON public.register_counters, public.register_operations, public.register_lines, public.security_class_terms, public.register_grant_links TO service_role;
 
 DO $$
 DECLARE f text;
@@ -539,9 +474,11 @@ BEGIN
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO authenticated, service_role', f);
   END LOOP;
   FOREACH f IN ARRAY ARRAY[
-    'register_post(uuid, jsonb, jsonb)', 'register_complete_exercise(uuid, uuid, text, date, uuid)',
-    'register_withdraw_exercise(uuid, uuid, text)', 'register_assert_no_negative(uuid, jsonb)',
-    'register_assert_pool(uuid, uuid, date)', 'register_round(numeric, bigint, bigint, text)']
+    'register_lock(uuid, bigint)', 'register_bump(uuid, integer)', 'register_insert_movements(uuid, jsonb, jsonb, integer)',
+    'register_insert_terms(uuid, jsonb)', 'register_post_operation(uuid, bigint, jsonb, jsonb, jsonb)',
+    'register_complete_exercise(uuid, bigint, uuid, text, date, date, uuid)', 'register_withdraw_exercise(uuid, bigint, uuid, text)',
+    'register_add_authorization(uuid, bigint, jsonb)', 'register_set_class_retired(uuid, bigint, uuid, date, text, text, text)',
+    'register_operations_guard()', 'register_grant_links_guard()', 'in_register_writer()']
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO service_role', f);

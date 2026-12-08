@@ -2,41 +2,46 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 // Register import through the company-scoped client. The input is JSON (payload.ts), sent by an
 // agent through /api/mcp: the agent reads whatever the company exports, the app knows no product.
-//   check    -> checkImport(): the plan for a payload (what would be written, open problems,
-//               differences with the source's cap table, the register after); stores nothing
-//   import   -> importPayload(): the same check; with no open problem, keep an ENCRYPTED copy of
-//               the payload and one staged row per record (a batch), then publish it
-//   publish  -> register_import_publish(): everything in one database transaction, or nothing;
-//               then keep the payload as an admin-only import_source document (hash checked)
-//   abandon  -> close a batch; the same payload can be imported again
-//   purge    -> past staging_expires_at, remove the encrypted copy and empty the staged rows
+//   check    -> checkImport(): the plan for a payload (what would be written, open problems and
+//               conflicts, differences with the source's cap table, the register after); stores nothing
+//   import   -> importPayload(): the same check; with no open problem, keep the payload (Storage,
+//               encrypted by tenantDb.storage) and one staged row per record (encrypted), then publish
+//   publish  -> the plan validated in memory against ledger version N, every value encrypted with
+//               ids chosen here, then register_import_publish() inserts it in ONE transaction (or
+//               nothing), numbers the operations, deletes the staged rows and closes the batch. The
+//               ledger moved since N: build and validate again, at most 3 times. Then the payload is
+//               kept as an admin-only import_source document (hash checked)
+//   abandon  -> close a batch, delete its staged rows; the same payload can be imported again
+//   purge    -> past staging_expires_at (daily cron), remove the staging copy and the staged rows
 // No AI: no record is sent to a model. Nothing here invites or emails anyone.
 import type { TenantDb } from "@/lib/tenant-db";
 import type { DbRegisterImportBatch, DbRegisterImportFile } from "@/lib/database.types";
 import { finalizeUpload, newStoragePath, sha256Hex, stageDocumentBytes, DocumentError } from "@/lib/documents.server";
-import { decryptBytes, encryptBytes, secretsConfigured } from "@/lib/secrets.server";
 import type { CapTable } from "../ledger";
-import { loadLedger } from "../ledger.server";
+import { encodePosting, loadLedger, todayUTC } from "../ledger.server";
 import { readAll } from "../read-all.server";
 import { RegisterError, type Attribution } from "../setup.server";
+import { dbErrorCode, withVersionRetry, type Attempt } from "../errors";
 import type { StagedRow } from "./normalize";
 import { PAYLOAD_FILE_NAME, payloadBytes, payloadDecisions, payloadRows, type RegisterPayload } from "./payload";
 import { buildPlan, rowLabel, validResolution, type ExistingRegister, type Plan, type Resolution, type RowRef } from "./plan";
 
 export const STAGING_BUCKET = "register-import-staging";
-const PURPOSE = "register-import-staging";
 
-const aad = (batchId: string, fileIndex: number) => `register-import:${batchId}:${fileIndex}`;
+const importReason = (source: string, batchId?: string) => `Import ${source}${batchId ? ` (batch ${batchId})` : ""}`;
 
 /** The plan for a payload against the register as it is now. Stores nothing. */
 export async function planPayload(db: TenantDb, payload: RegisterPayload): Promise<Plan> {
+  const existing = await loadExisting(db);
   return buildPlan({
     source: payload.source,
     files: [PAYLOAD_FILE_NAME],
     rows: payloadRows(payload),
     resolutions: payloadDecisions(payload),
-    existing: await loadExisting(db),
+    existing,
     as_of: payload.as_of ?? null,
+    today: todayUTC(),
+    reason: importReason(payload.source),
   });
 }
 
@@ -50,8 +55,16 @@ export function summarizePlan(plan: Plan) {
   return {
     ready: plan.blocking === 0,
     blocking: plan.blocking,
-    to_create: { accounts: plan.accounts.length, classes: plan.classes.length, pools: plan.pools.length, authorizations: plan.authorizations.length, operations: plan.operations.length },
+    to_create: {
+      accounts: plan.accounts.length,
+      classes: plan.classes.length,
+      pools: plan.pools.length,
+      authorizations: plan.authorizations.length,
+      operations: plan.operations.filter((o) => !o.corrects).length,
+    },
+    corrections: { operations: plan.operations.filter((o) => o.corrects).length, accounts: plan.account_updates.length },
     already_in_register: plan.already,
+    conflicts: plan.conflicts,
     excluded_records: plan.excluded_rows,
     problems: plan.problems.map((x) => ({
       key: x.key,
@@ -60,6 +73,7 @@ export function summarizePlan(plan: Plan) {
       blocking: x.blocking,
       records: x.rows.slice(0, 20).map(recordRef),
       options: x.options,
+      ...(x.differences ? { differences: x.differences } : {}),
       ...(x.candidates ? { candidates: x.candidates.slice(0, 50) } : {}),
       ...(x.resolution ? { decided: x.resolution } : {}),
     })),
@@ -75,7 +89,7 @@ export function summarizePlan(plan: Plan) {
     },
     how_to_decide:
       plan.blocking > 0
-        ? "Fix the records, or answer each blocking problem in `decisions`: {\"<key>\": {\"action\": \"create\"|\"use\"|\"kind\"|\"exclude\"|\"accept\", ...}} (use: \"id\" from candidates; kind: \"kind\"; accept: \"reason\"), then check again."
+        ? "Fix the records, or answer each blocking problem in `decisions`: {\"<key>\": {\"action\": \"create\"|\"use\"|\"kind\"|\"exclude\"|\"accept\"|\"keep\"|\"correct\", ...}} (use: \"id\" from candidates; kind: \"kind\"; accept and correct: \"reason\"; a conflict is kept as in the register or corrected with the file's values), then check again."
         : undefined,
   };
 }
@@ -85,16 +99,15 @@ export async function checkImport(db: TenantDb, payload: RegisterPayload) {
 }
 
 /**
- * Keep the payload (encrypted) and one staged row per record as a batch. The same payload (same
- * bytes) in a batch that is not abandoned is refused.
+ * Keep the payload (encrypted with the company key) and one staged row per record (encrypted) as a
+ * batch. The same payload (same bytes) in a batch that is not abandoned is refused.
  */
 export async function stagePayload(db: TenantDb, payload: RegisterPayload, a: Attribution): Promise<{ batch_id: string }> {
-  if (!secretsConfigured()) throw new RegisterError("SECRETS_ENCRYPTION_KEY is not set: staged imports are kept encrypted, so the import needs it", 503);
   const bytes = payloadBytes(payload);
   const sha256 = sha256Hex(bytes);
   const rows = payloadRows(payload);
   const dup = await duplicates(db, [sha256]);
-  if (dup.has(sha256)) throw new RegisterError(`this payload is already in import batch ${dup.get(sha256)}`, 409);
+  if (dup.has(sha256)) throw new RegisterError(`this payload is already in import batch ${dup.get(sha256)}`, 409, "duplicate");
   const { data: batch, error } = await db
     .from("register_import_batches")
     .insert({
@@ -113,12 +126,12 @@ export async function stagePayload(db: TenantDb, payload: RegisterPayload, a: At
   const batchId = batch.id as string;
   try {
     const path = db.storage.path(`import-staging/${randomUUID()}.bin`);
-    const up = await db.storage.upload(STAGING_BUCKET, path, encryptBytes(bytes, db.companyId, PURPOSE, aad(batchId, 0)), { contentType: "application/octet-stream", upsert: false });
+    const up = await db.storage.upload(STAGING_BUCKET, path, bytes, { contentType: "application/octet-stream", upsert: false });
     if (up.error) throw new RegisterError("could not store the staging copy", 503);
     const ins = await db.from("register_import_files").insert({ batch_id: batchId, file_index: 0, file_name: PAYLOAD_FILE_NAME, sha256, size_bytes: bytes.byteLength, staging_path: path });
     if (ins.error) {
       await db.storage.removeStaging([path]);
-      if (ins.error.code === "23505") throw new RegisterError("this payload is already being imported", 409);
+      if (ins.error.code === "23505") throw new RegisterError("this payload is already being imported", 409, "duplicate");
       throw new RegisterError("could not record the payload", 500);
     }
     for (let i = 0; i < rows.length; i += 500) {
@@ -138,7 +151,7 @@ export async function stagePayload(db: TenantDb, payload: RegisterPayload, a: At
     }
   } catch (e) {
     // Staging is not one transaction: close the half-made batch so the payload can be sent again.
-    await abandonBatch(db, batchId, { ...a, reason: `Staging failed: ${e instanceof Error ? e.message : "error"}` }).catch(() => undefined);
+    await abandonBatch(db, batchId, { ...a, reason: "Staging failed" }).catch(() => undefined);
     throw e;
   }
   return { batch_id: batchId };
@@ -183,22 +196,30 @@ async function getBatch(db: TenantDb, batchId: string): Promise<DbRegisterImport
   return data as DbRegisterImportBatch;
 }
 
-async function loadExisting(db: TenantDb): Promise<ExistingRegister> {
+/** The register as the plan needs it, decrypted, with the ledger's version. */
+async function loadExisting(db: TenantDb): Promise<ExistingRegister & { version: number }> {
   const [ledger, accounts, classes, pools, auths, ops] = await Promise.all([
     loadLedger(db),
-    readAll((x, y) => db.from("shareholder_accounts").select("id, display_name, source_id, archived_at").order("id").range(x, y)),
-    readAll((x, y) => db.from("security_classes").select("id, source_id").order("id").range(x, y)),
+    readAll((x, y) =>
+      db
+        .from("shareholder_accounts")
+        .select("id, display_name, source_id, archived_at, kind, first_name, last_name, birth_date, birth_place, nationality, legal_name, legal_form, registration_number, representative, address, email")
+        .order("id")
+        .range(x, y)
+    ),
+    readAll((x, y) => db.from("security_classes").select("id, source_id, expires_on").order("id").range(x, y)),
     readAll((x, y) => db.from("share_pools").select("id, name, security_class_id, source_id, returns_lapsed").order("id").range(x, y)),
-    readAll((x, y) => db.from("pool_authorizations").select("source_id").not("source_id", "is", null).order("id").range(x, y)),
-    readAll((x, y) => db.from("register_operations").select("source_id").not("source_id", "is", null).order("id").range(x, y)),
+    readAll((x, y) => db.from("pool_authorizations").select("id, source_id, pool_id, quantity, authorized_on, expires_on, resolution").order("id").range(x, y)),
+    readAll((x, y) => db.from("register_operations").select("id, source_id, unit_price").not("source_key", "is", null).order("id").range(x, y)),
   ]);
-  const src = new Map(classes.map((c) => [c.id, c.source_id as string | null]));
+  const meta = new Map(classes.map((c) => [c.id, c]));
   return {
+    version: ledger.version,
     accounts: accounts as ExistingRegister["accounts"],
-    classes: ledger.classes.map((c) => ({ ...c, source_id: src.get(c.id) ?? null })),
+    classes: ledger.classes.map((c) => ({ ...c, source_id: (meta.get(c.id)?.source_id as string | null) ?? null, expires_on: (meta.get(c.id)?.expires_on as string | null) ?? null })),
     pools: pools as ExistingRegister["pools"],
-    authorization_sources: auths.map((x) => x.source_id as string),
-    operation_sources: ops.map((x) => x.source_id as string),
+    authorizations: auths.map((x) => ({ ...x, quantity: Number(x.quantity) })) as ExistingRegister["authorizations"],
+    operations: ops.map((o) => ({ id: o.id as string, source_id: o.source_id as string | null, unit_price: o.unit_price === null ? null : Number(o.unit_price) })),
     ledger,
   };
 }
@@ -207,7 +228,7 @@ async function stagedRows(db: TenantDb, batchId: string): Promise<StagedRow[]> {
   const rows = await readAll((x, y) =>
     db
       .from("register_import_rows")
-      .select("file_index, sheet, row_number, role, source_id, source_id_derived, data, issues, purged_at")
+      .select("id, file_index, sheet, row_number, role, source_id, source_id_derived, data, issues")
       .eq("batch_id", batchId)
       .order("file_index")
       .order("sheet")
@@ -230,25 +251,31 @@ export interface Review {
   batch: Omit<DbRegisterImportBatch, "publish_result"> & { publish_result: unknown };
   files: Pick<DbRegisterImportFile, "file_index" | "file_name" | "sha256" | "size_bytes" | "document_id" | "purged_at">[];
   plan: Plan | null;
+  /** The ledger version the plan was validated against. */
+  version: number;
 }
 
-export async function reviewBatch(db: TenantDb, batchId: string): Promise<Review> {
+export async function reviewBatch(db: TenantDb, batchId: string, opts: { newId?: () => string } = {}): Promise<Review> {
   const batch = await getBatch(db, batchId);
   const { data: files } = await db
     .from("register_import_files")
-    .select("file_index, file_name, sha256, size_bytes, document_id, purged_at")
+    .select("id, file_index, file_name, sha256, size_bytes, document_id, purged_at")
     .eq("batch_id", batchId)
     .order("file_index");
-  if (batch.status !== "staged") return { batch, files: files ?? [], plan: null };
+  if (batch.status !== "staged") return { batch, files: files ?? [], plan: null, version: -1 };
+  const existing = await loadExisting(db);
   const plan = buildPlan({
     source: batch.source,
     files: (files ?? []).map((f) => f.file_name),
     rows: await stagedRows(db, batchId),
     resolutions: batch.resolutions as Record<string, Resolution>,
-    existing: await loadExisting(db),
+    existing,
     as_of: batch.as_of,
+    today: todayUTC(),
+    reason: importReason(batch.source, batchId),
+    newId: opts.newId,
   });
-  return { batch, files: files ?? [], plan };
+  return { batch, files: files ?? [], plan, version: existing.version };
 }
 
 export async function listBatches(db: TenantDb) {
@@ -286,17 +313,135 @@ export async function setAsOf(db: TenantDb, batchId: string, asOf: string | null
   if (error) throw new RegisterError("could not set the date", 500);
 }
 
-/** What register_import_publish() receives: the plan, pinned to the batch version it was built from. */
-export function publishPayload(batch: Pick<DbRegisterImportBatch, "id" | "updated_at">, plan: Plan, files: string[]) {
+/**
+ * What register_import_publish() receives: every record of the plan with the id it will have, its
+ * values encrypted with this company's key (AAD = table, column, id), pinned to the batch version it
+ * was built from. The database never sees a plaintext value.
+ */
+export function encryptedPlan(db: TenantDb, batch: Pick<DbRegisterImportBatch, "id" | "updated_at" | "source">, plan: Plan, files: string[], a: Attribution) {
+  // Refs ("@a:", "@c:", "@p:", "@z:", "@o:") -> the ids the records get.
+  const ids = new Map<string, string>();
+  const id = (v: string | null | undefined): string | null => {
+    if (v === null || v === undefined) return null;
+    if (!v.startsWith("@")) return v;
+    let x = ids.get(v);
+    if (!x) ids.set(v, (x = randomUUID()));
+    return x;
+  };
+  const reason = importReason(batch.source, batch.id);
+  const accounts = db.encodeRows(
+    "shareholder_accounts",
+    plan.accounts.map((x) => {
+      const d = x.data as Record<string, unknown>;
+      return {
+        id: id(x.ref)!,
+        kind: d.kind,
+        display_name: d.display_name,
+        first_name: d.first_name ?? null,
+        last_name: d.last_name ?? null,
+        birth_date: d.birth_date ?? null,
+        birth_place: d.birth_place ?? null,
+        nationality: d.nationality ?? null,
+        legal_name: d.legal_name ?? null,
+        legal_form: d.legal_form ?? null,
+        registration_number: d.registration_number ?? null,
+        representative: d.representative ?? null,
+        address: d.address ?? null,
+        email: d.email ?? null,
+        note: d.note ?? null,
+        source_id: x.source_id,
+        change_reason: reason,
+        source_document: rowLabel(files, x.rows[0]),
+      };
+    })
+  );
+  const classes = db.encodeRows(
+    "security_classes",
+    plan.classes.map((x) => {
+      const d = x.data as Record<string, unknown>;
+      return {
+        id: id(x.ref)!,
+        code: d.code,
+        name: d.name,
+        kind: d.kind,
+        nominal_value: d.nominal_value ?? null,
+        currency: d.currency ?? null,
+        underlying_class_id: id(d.underlying_class_id as string | null),
+        exercise_ratio_numerator: d.exercise_ratio_numerator ?? null,
+        exercise_ratio_denominator: d.exercise_ratio_denominator ?? null,
+        exercise_price: d.exercise_price ?? null,
+        attached_to_class_id: id(d.attached_to_class_id as string | null),
+        characteristics: d.characteristics ?? null,
+        created_on: d.created_on,
+        retired_on: d.retired_on ?? null,
+        expires_on: d.expires_on ?? null,
+        source_id: x.source_id,
+        change_reason: reason,
+      };
+    })
+  );
+  const pools = db.encodeRows(
+    "share_pools",
+    plan.pools.map((x) => ({ id: id(x.ref)!, name: x.data.name, security_class_id: id(x.data.security_class_id), returns_lapsed: x.data.returns_lapsed, source_id: x.source_id, change_reason: reason }))
+  );
+  const authorizations = db.encodeRows(
+    "pool_authorizations",
+    plan.authorizations.map((x) => ({
+      id: id(x.ref)!,
+      pool_id: id(x.data.pool_id),
+      quantity: x.data.quantity,
+      authorized_on: x.data.authorized_on,
+      expires_on: x.data.expires_on,
+      resolution: x.data.resolution,
+      source_id: x.source_id,
+      change_reason: reason,
+      source_document: x.data.source_document,
+    }))
+  );
+  const byRef = new Map(plan.operations.map((o) => [o.ref, o]));
+  const operations: Record<string, unknown>[] = [];
+  const lines: Record<string, unknown>[] = [];
+  const terms: Record<string, unknown>[] = [];
+  for (const p of plan.postings) {
+    const o = byRef.get(p.op.id);
+    if (!o) continue;
+    const resolved = {
+      op: { ...p.op, id: id(p.op.id)!, security_class_id: id(p.op.security_class_id), corrects_operation_id: id(p.op.corrects_operation_id) },
+      lines: p.lines.map((l) => ({ ...l, id: id(l.id)!, operation_id: id(l.operation_id)!, account_id: id(l.account_id)!, security_class_id: id(l.security_class_id)!, pool_id: id(l.pool_id), reverses_line_id: id(l.reverses_line_id ?? null) })),
+      terms: p.terms.map((t) => ({ ...t, id: id(t.id)!, security_class_id: id(t.security_class_id)!, source_operation_id: id(t.source_operation_id ?? null) })),
+    };
+    const rows = encodePosting(
+      db,
+      resolved,
+      {
+        pending: false,
+        source_id: o.source_id,
+        description: (o.op.description as string | undefined) ?? null,
+        unit_price: (o.op.unit_price as number | undefined) ?? null,
+        source_document: (o.op.source_document as string | undefined) ?? null,
+        inscription_date_inferred: o.inscription_inferred,
+      },
+      { ...a, reason: o.reason ?? reason }
+    );
+    operations.push(rows.op);
+    lines.push(...rows.lines);
+    terms.push(...rows.terms);
+  }
+  const account_updates = plan.account_updates.map((u) => ({ id: u.id, ...db.encodeUpdate("shareholder_accounts", u.id, { ...u.data, change_reason: `Re-import: ${u.reason}` }) }));
   return {
     batch_id: batch.id,
     batch_updated_at: batch.updated_at,
     blocking: plan.blocking,
-    accounts: plan.accounts.map((x) => ({ ref: x.ref, source_id: x.source_id, data: x.data, source_document: rowLabel(files, x.rows[0]) })),
-    classes: plan.classes.map((x) => ({ ref: x.ref, source_id: x.source_id, data: x.data })),
-    pools: plan.pools.map((x) => ({ ref: x.ref, source_id: x.source_id, data: x.data })),
-    authorizations: plan.authorizations.map((x) => ({ source_id: x.source_id, data: x.data })),
-    operations: plan.operations.map((x) => ({ source_id: x.source_id, where: rowLabel(files, x.rows[0]), op: x.op, lines: x.lines })),
+    corrections: plan.operations.filter((o) => o.corrects).length,
+    change_reason: db.encodeUpdate("register_import_batches", batch.id, { change_reason: "Published" }).change_reason,
+    accounts,
+    classes,
+    pools,
+    authorizations,
+    operations,
+    lines,
+    terms,
+    account_updates,
   };
 }
 
@@ -309,33 +454,53 @@ export interface PublishResult {
   retained: { file: string; document_id: string }[];
 }
 
+/** Keep only an error code on the batch (never a value). */
+async function recordFailure(db: TenantDb, batchId: string, code: string, a: Attribution) {
+  const { error } = await db
+    .from("register_import_batches")
+    .update({ last_error: code.slice(0, 200), last_error_at: new Date().toISOString(), updated_by: a.actor, changed_via: a.via, change_reason: "Publish failed" })
+    .eq("id", batchId)
+    .eq("status", "staged");
+  if (error) console.error("[register import] could not record a publish failure", error.code ?? "error");
+}
+
 /** Publish a reviewed batch, whole. A retry (or a concurrent click) returns the first result. */
 export async function publishBatch(db: TenantDb, batchId: string, a: Attribution): Promise<PublishResult> {
-  const review = await reviewBatch(db, batchId);
-  const { batch } = review;
-  if (batch.status === "published") return { ...(batch.publish_result as PublishResult), duplicate: true, retained: await retainOriginals(db, batchId, a) };
-  if (batch.status !== "staged" || !review.plan) throw new RegisterError(`import batch is ${batch.status}`, 409);
-  const plan = review.plan;
-  if (plan.blocking > 0) throw new RegisterError(`${plan.blocking} problem${plan.blocking > 1 ? "s" : ""} still need a decision`, 409);
-  const payload = publishPayload(batch, plan, review.files.map((f) => f.file_name));
-  const { data, error } = await db.rpc<Omit<PublishResult, "retained">>("register_import_publish", { p_batch: batchId, p_plan: payload, p_actor: a.actor, p_via: a.via });
-  if (error) {
-    // Nothing was written (one transaction). Keep the reason on the batch for the next review.
-    await db
-      .from("register_import_batches")
-      .update({ last_error: error.message.slice(0, 2000), last_error_at: new Date().toISOString(), updated_by: a.actor, changed_via: a.via, change_reason: "Publish failed" })
-      .eq("id", batchId)
-      .eq("status", "staged");
-    const status = error.code === "P0002" ? 404 : error.code === "P0001" || error.code === "23514" || error.code === "23505" ? 409 : error.code === "23503" ? 400 : 500;
-    throw new RegisterError(`nothing was published: ${error.message}`, status);
-  }
-  return { ...(data as Omit<PublishResult, "retained">), retained: await retainOriginals(db, batchId, a) };
+  const result = await withVersionRetry(async (): Promise<Attempt<Omit<PublishResult, "retained">>> => {
+    const review = await reviewBatch(db, batchId, { newId: randomUUID });
+    const { batch } = review;
+    if (batch.status === "published") return { done: { ...(batch.publish_result as PublishResult), duplicate: true } };
+    if (batch.status !== "staged" || !review.plan) throw new RegisterError(`import batch is ${batch.status}`, 409, "state_conflict");
+    const plan = review.plan;
+    if (plan.blocking > 0) {
+      await recordFailure(db, batchId, "open_problems", a);
+      throw new RegisterError(`${plan.blocking} problem${plan.blocking > 1 ? "s" : ""} still need a decision`, 409, "open_problems");
+    }
+    const payload = encryptedPlan(db, batch, plan, review.files.map((f) => f.file_name), a);
+    const { data, error } = await db.rpc<Omit<PublishResult, "retained">>("register_import_publish", { p_batch: batchId, p_version: review.version, p_plan: payload, p_actor: a.actor, p_via: a.via });
+    if (error) {
+      const { code, status } = dbErrorCode(error);
+      if (code === "version_conflict") return { conflict: true };
+      // Nothing was written (one transaction). Keep the code on the batch for the next review.
+      await recordFailure(db, batchId, code, a);
+      throw new RegisterError(`nothing was published (${code})`, status, code);
+    }
+    return { done: data as Omit<PublishResult, "retained"> };
+  }).catch(async (e) => {
+    if (e instanceof RegisterError) throw e;
+    if ((e as { code?: string }).code === "version_conflict") {
+      await recordFailure(db, batchId, "version_conflict", a);
+      throw new RegisterError("the register kept changing while publishing: try again", 409, "version_conflict");
+    }
+    throw e;
+  });
+  return { ...result, retained: await retainOriginals(db, batchId, a) };
 }
 
 /**
  * Keep each published file as an admin-only import_source document, after checking that the
- * decrypted staging copy still hashes to what was staged. Idempotent and safe to run concurrently:
- * the document takes the file record's id (and its path), so a second caller converges on it.
+ * staging copy still hashes to what was staged. Idempotent and safe to run concurrently: the
+ * document takes the file record's id (and its path), so a second caller converges on it.
  */
 export async function retainOriginals(db: TenantDb, batchId: string, a: Attribution): Promise<{ file: string; document_id: string }[]> {
   const { data: files } = await db.from("register_import_files").select("*").eq("batch_id", batchId).order("file_index");
@@ -347,7 +512,7 @@ export async function retainOriginals(db: TenantDb, batchId: string, a: Attribut
         if (!f.staging_path) continue; // purged before it could be kept: the review shows no document
         const { data: blob, error } = await db.storage.download(STAGING_BUCKET, f.staging_path);
         if (error || !blob) throw new RegisterError("could not read the staging copy", 503);
-        const bytes = decryptBytes(new Uint8Array(await blob.arrayBuffer()), db.companyId, PURPOSE, aad(batchId, f.file_index));
+        const bytes = new Uint8Array(await blob.arrayBuffer());
         if (sha256Hex(bytes) !== f.sha256) throw new RegisterError(`${f.file_name}: the staging copy no longer matches its hash`, 500);
         // Concurrent publishers race to upload the same object. Storage can drop it when a losing
         // upload cleans up after itself, so a missing object is uploaded again (a few times).
@@ -392,6 +557,12 @@ export async function retainOriginals(db: TenantDb, batchId: string, a: Attribut
   return out;
 }
 
+/** Delete a batch's staged records (personal data): after publishing, abandoning or expiry. */
+async function deleteStagedRows(db: TenantDb, batchId: string) {
+  const { error } = await db.from("register_import_rows").delete().eq("batch_id", batchId);
+  if (error) throw new RegisterError("could not delete the staged records", 500, dbErrorCode(error).code);
+}
+
 export async function abandonBatch(db: TenantDb, batchId: string, a: Attribution) {
   const batch = await getBatch(db, batchId);
   if (batch.status === "abandoned") return;
@@ -402,12 +573,15 @@ export async function abandonBatch(db: TenantDb, batchId: string, a: Attribution
     .eq("id", batchId)
     .eq("status", "staged");
   if (error) throw new RegisterError("could not abandon the batch", 500);
-  await db.from("register_import_files").update({ released_at: new Date().toISOString() }).eq("batch_id", batchId).is("released_at", null);
+  const rel = await db.from("register_import_files").update({ released_at: new Date().toISOString() }).eq("batch_id", batchId).is("released_at", null);
+  if (rel.error) throw new RegisterError("could not release the payload", 500);
+  await deleteStagedRows(db, batchId);
 }
 
 /**
- * Staging past its expiry: remove the encrypted copies and empty the staged rows (their file,
- * sheet and row references stay). Published originals are kept: they are documents, not staging.
+ * Staging past its expiry: remove the staging copies and delete the staged rows. Published
+ * originals are kept: they are documents, not staging. Every step's error is checked; a batch that
+ * fails is logged (code only) and left for the next run, the others go on.
  */
 export async function purgeExpiredStaging(db: TenantDb, now = new Date(), a: Attribution = { actor: "system:staging-expiry", via: "system" }) {
   const { data: batches, error } = await db
@@ -417,22 +591,32 @@ export async function purgeExpiredStaging(db: TenantDb, now = new Date(), a: Att
     .is("purged_at", null);
   if (error) throw new RegisterError("could not list expired staging", 500);
   let purged = 0;
+  let failed = 0;
+  const check = (r: { error: { code?: string } | null }, step: string) => {
+    if (r.error) throw new RegisterError(`purge: ${step}`, 500, dbErrorCode(r.error).code);
+  };
   for (const b of batches ?? []) {
-    if (b.status === "published") await retainOriginals(db, b.id, a); // never lose an original that should be kept
-    const { data: files } = await db.from("register_import_files").select("id, staging_path").eq("batch_id", b.id).not("staging_path", "is", null);
-    const paths = (files ?? []).map((f) => f.staging_path as string);
-    if (paths.length) {
-      const rm = await db.storage.removeStaging(paths);
-      if (rm.error) throw new RegisterError("could not remove staging copies", 503);
+    try {
+      if (b.status === "published") await retainOriginals(db, b.id, a); // never lose an original that should be kept
+      const files = await db.from("register_import_files").select("id, staging_path").eq("batch_id", b.id).not("staging_path", "is", null);
+      check(files, "list files");
+      const paths = (files.data ?? []).map((f) => f.staging_path as string);
+      if (paths.length) {
+        const rm = await db.storage.removeStaging(paths);
+        if (rm.error) throw new RegisterError("purge: remove staging copies", 503, "storage");
+      }
+      const stamp = now.toISOString();
+      check(await db.from("register_import_files").update({ staging_path: null, purged_at: stamp }).eq("batch_id", b.id).not("staging_path", "is", null), "files");
+      await deleteStagedRows(db, b.id);
+      if (b.status === "staged")
+        check(await db.from("register_import_batches").update({ status: "abandoned", updated_by: a.actor, changed_via: a.via, change_reason: "Staging expired" }).eq("id", b.id).eq("status", "staged"), "abandon");
+      check(await db.from("register_import_files").update({ released_at: stamp }).eq("batch_id", b.id).is("released_at", null).is("document_id", null), "release");
+      check(await db.from("register_import_batches").update({ purged_at: stamp, updated_by: a.actor, changed_via: a.via, change_reason: "Staging purged" }).eq("id", b.id), "mark purged");
+      purged += 1;
+    } catch (e) {
+      failed += 1;
+      console.error("[register import purge]", e instanceof RegisterError ? e.code : e instanceof Error ? e.name : "error");
     }
-    const stamp = now.toISOString();
-    await db.from("register_import_files").update({ staging_path: null, purged_at: stamp }).eq("batch_id", b.id).not("staging_path", "is", null);
-    await db.from("register_import_rows").update({ data: {} as never, issues: [] as never, purged_at: stamp }).eq("batch_id", b.id).is("purged_at", null);
-    if (b.status === "staged")
-      await db.from("register_import_batches").update({ status: "abandoned", updated_by: a.actor, changed_via: a.via, change_reason: "Staging expired" }).eq("id", b.id).eq("status", "staged");
-    await db.from("register_import_files").update({ released_at: stamp }).eq("batch_id", b.id).is("released_at", null).is("document_id", null);
-    await db.from("register_import_batches").update({ purged_at: stamp, updated_by: a.actor, changed_via: a.via, change_reason: "Staging purged" }).eq("id", b.id);
-    purged += 1;
   }
-  return { purged };
+  return { purged, failed };
 }

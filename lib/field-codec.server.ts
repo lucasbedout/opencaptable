@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { decryptText, encryptText, encryptionEnabled, isEncryptedText, storesPlaintext } from "@/lib/field-crypto.server";
+import { blindIndex, decryptText, encryptText, encryptionEnabled, isEncryptedText, storesPlaintext } from "@/lib/field-crypto.server";
 
 // Field codec (docs/encryption.md): which columns hold cap-table values, and how they are encrypted
 // on the way into the database and decrypted on the way out. tenantDb (lib/tenant-db.ts) applies it
@@ -35,7 +35,93 @@ export const ENCRYPTED_COLUMNS = {
     source_document: "text",
   },
   documents: { title: "text", file_name: "text", note: "text" },
+  // Shareholder register (ADR-0007). The holder's identity is cap-table data: the shareholder list
+  // is the cap table. Readable: ids, account numbers, kinds, dates, statuses, pool effects, FKs.
+  shareholder_accounts: {
+    display_name: "text",
+    first_name: "text",
+    last_name: "text",
+    birth_date: "text",
+    birth_place: "text",
+    nationality: "text",
+    legal_name: "text",
+    legal_form: "text",
+    registration_number: "text",
+    representative: "text",
+    address: "text",
+    email: "text",
+    source_id: "text",
+    note: "text",
+    change_reason: "text",
+    source_document: "text",
+  },
+  security_classes: {
+    code: "text",
+    name: "text",
+    nominal_value: "num",
+    exercise_ratio_numerator: "int",
+    exercise_ratio_denominator: "int",
+    exercise_price: "num",
+    characteristics: "text",
+    source_id: "text",
+    change_reason: "text",
+    source_document: "text",
+  },
+  security_class_terms: { ratio_numerator: "int", ratio_denominator: "int", exercise_price: "num", change_reason: "text" },
+  share_pools: { name: "text", source_id: "text", change_reason: "text" },
+  pool_authorizations: { quantity: "int", resolution: "text", source_id: "text", change_reason: "text", source_document: "text" },
+  register_operations: {
+    source_id: "text",
+    description: "text",
+    ratio_numerator: "int",
+    ratio_denominator: "int",
+    rounding: "text",
+    unit_price: "num",
+    nominal_value_after: "num",
+    change_reason: "text",
+    source_document: "text",
+  },
+  register_lines: { quantity: "int" },
+  register_grant_links: { change_reason: "text" },
+  register_import_batches: { label: "text", resolutions: "json", sheets: "json", change_reason: "text" },
+  register_import_files: { file_name: "text" },
+  register_import_rows: { source_id: "text", data: "json", issues: "json" },
+  register_evidence: { signers: "text", signature_reference: "text", note: "text", change_reason: "text" },
+  register_valuations: { price_per_unit: "num", basis: "text", source_id: "text", change_reason: "text" },
 } as const satisfies Record<string, Record<string, FieldKind>>;
+
+/** Tables encrypted since field encryption shipped (allocations...): the backfill handles these only. */
+export const LEGACY_ENCRYPTED_TABLES = ["allocations", "company_facts", "pending_changes", "documents"] as const;
+
+/**
+ * Blind indexes: `<key column>: <encrypted column>`. A keyed HMAC of the plaintext (company key),
+ * computed by the codec on insert and update, so the database can enforce uniqueness and the app can
+ * find a record by its source id or code without the operator learning the value.
+ */
+export const BLIND_INDEXES: Partial<Record<EncryptedTable, Record<string, string>>> = {
+  shareholder_accounts: { source_key: "source_id" },
+  security_classes: { code_key: "code", source_key: "source_id" },
+  share_pools: { name_key: "name", source_key: "source_id" },
+  pool_authorizations: { source_key: "source_id" },
+  register_operations: { source_key: "source_id" },
+  register_valuations: { source_key: "source_id" },
+};
+
+/** The blind index of one value: what to filter on instead of the encrypted column. */
+export function blindKey(companyId: string, table: EncryptedTable, column: string, value: string): string {
+  return blindIndex(companyId, `${table}.${column}`, value);
+}
+
+function addBlindKeys(table: string, companyId: string, r: Record<string, unknown>) {
+  const idx = BLIND_INDEXES[table as EncryptedTable];
+  if (!idx) return;
+  for (const [key, col] of Object.entries(idx)) {
+    if (!(col in r)) continue;
+    const v = r[col];
+    if (v === null || v === undefined) r[key] = null;
+    else if (!isEncryptedText(v)) r[key] = blindKey(companyId, table as EncryptedTable, col, String(v));
+  }
+}
 
 export type EncryptedTable = keyof typeof ENCRYPTED_COLUMNS;
 
@@ -44,12 +130,38 @@ const INSERT_DEFAULTS: Partial<Record<EncryptedTable, Record<string, unknown>>> 
   allocations: { exercised_shares: 0, lapsed_shares: 0, pending_exercise_shares: 0 },
 };
 
-/** equity_audit_log.reason is copied by the audit trigger from this column of the audited row. */
-const AUDIT_REASON_SOURCE: Partial<Record<EncryptedTable, string>> = {
-  allocations: "change_reason",
-  company_facts: "note",
-  documents: "note",
+/**
+ * equity_audit_log.reason is copied by the audit trigger from coalesce(change_reason, note) of the
+ * audited row: the columns it may come from, in that order (the first that decrypts wins).
+ */
+const AUDIT_REASON_SOURCE: Partial<Record<EncryptedTable, string[]>> = {
+  allocations: ["change_reason"],
+  company_facts: ["note"],
+  documents: ["note"],
+  shareholder_accounts: ["change_reason", "note"],
+  security_classes: ["change_reason"],
+  security_class_terms: ["change_reason"],
+  share_pools: ["change_reason"],
+  pool_authorizations: ["change_reason"],
+  register_operations: ["change_reason"],
+  register_grant_links: ["change_reason"],
+  register_import_batches: ["change_reason"],
+  register_evidence: ["change_reason", "note"],
+  register_valuations: ["change_reason"],
 };
+
+function decodeAuditReason(companyId: string, entity: EncryptedTable, entityId: string, value: unknown): unknown {
+  const cols = AUDIT_REASON_SOURCE[entity] ?? [];
+  if (!isEncryptedText(value)) return value;
+  for (let i = 0; i < cols.length; i++) {
+    try {
+      return decodeValue(companyId, "text", value, aadFor(entity, cols[i], entityId));
+    } catch (e) {
+      if (i === cols.length - 1) throw e;
+    }
+  }
+  return value;
+}
 
 export function isEncryptedTable(t: string): t is EncryptedTable {
   return Object.prototype.hasOwnProperty.call(ENCRYPTED_COLUMNS, t);
@@ -100,6 +212,7 @@ export function encodeInsertRows(table: string, companyId: string, values: unkno
     if (typeof r.id !== "string") r.id = randomUUID();
     const defaults = INSERT_DEFAULTS[table as EncryptedTable] ?? {};
     for (const [c, v] of Object.entries(defaults)) if (r[c] === undefined) r[c] = v;
+    addBlindKeys(table, companyId, r);
     for (const [c, kind] of Object.entries(cols)) if (c in r) r[c] = encodeValue(companyId, kind, r[c], aadFor(table, c, r.id as string));
     return r;
   };
@@ -117,6 +230,7 @@ export function encodeUpdateBody(table: string, companyId: string, rowId: string
   const cols = columnsOf(table);
   if (!cols) return values;
   const out = { ...values };
+  addBlindKeys(table, companyId, out);
   for (const [c, kind] of Object.entries(cols)) if (c in out) out[c] = encodeValue(companyId, kind, out[c], aadFor(table, c, rowId));
   return out;
 }
@@ -160,8 +274,7 @@ export function decodeAuditRow(companyId: string, r: Record<string, unknown>): R
   const out = { ...r };
   if ("before" in r) out.before = decodeRow(entity, companyId, r.before);
   if ("after" in r) out.after = decodeRow(entity, companyId, r.after);
-  const reasonCol = AUDIT_REASON_SOURCE[entity];
-  if (reasonCol && "reason" in r) out.reason = decodeValue(companyId, "text", r.reason, aadFor(entity, reasonCol, entityId));
+  if (AUDIT_REASON_SOURCE[entity] && "reason" in r) out.reason = decodeAuditReason(companyId, entity, entityId, r.reason);
   const cols = ENCRYPTED_COLUMNS[entity] as Record<string, FieldKind>;
   if ("source_document" in cols && "source_document" in r)
     out.source_document = decodeValue(companyId, "text", r.source_document, aadFor(entity, "source_document", entityId));
@@ -181,7 +294,7 @@ export function encodeLegacyAuditRow(companyId: string, r: Record<string, unknow
       return v !== null && v !== undefined && !isEncryptedText(v);
     });
   for (const side of ["before", "after"] as const) if (rowNeeds(r[side])) change[side] = encodeRowCopy(entity, companyId, r[side]);
-  const reasonCol = AUDIT_REASON_SOURCE[entity];
+  const reasonCol = AUDIT_REASON_SOURCE[entity]?.[0];
   if (reasonCol && typeof r.reason === "string" && !isEncryptedText(r.reason))
     change.reason = encodeValue(companyId, "text", r.reason, aadFor(entity, reasonCol, entityId));
   if ("source_document" in cols && typeof r.source_document === "string" && !isEncryptedText(r.source_document))

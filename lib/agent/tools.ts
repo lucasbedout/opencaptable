@@ -34,7 +34,7 @@ import {
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
 import { STRIKE_PRICE_REQUIRED } from "@/lib/vesting-defaults";
-import { poolUsage } from "@/lib/company-facts-pool";
+import { poolUsage, withRegister } from "@/lib/company-facts-pool";
 import {
   MAX_PRICE_PER_SHARE,
   MAX_VESTING_MONTHS,
@@ -551,10 +551,11 @@ async function newGrantChecks(holderId: string | null, shares: number, facts: Co
   const { data, error } = await db().from("allocations").select("*").is("cancelled_at", null);
   if (error) throw dbFail(error);
   const rows = (data ?? []) as DbAllocation[];
-  const pool = poolUsage(rows, facts);
+  const { registerPoolFigures } = await import("@/lib/register/grants.server");
+  const pool = withRegister(poolUsage(rows, facts), await registerPoolFigures(db()));
   const warnings = grantSizeWarnings(shares, {
     poolAvailable: pool.poolSize > 0 ? pool.available : null,
-    fullyDiluted: pool.fullyDilutedEntered || null,
+    fullyDiluted: (pool.source === "register" ? pool.fullyDilutedComputed : pool.fullyDilutedEntered) || null,
   });
   const departures = holderId
     ? rows.filter((r) => r.user_id === holderId && r.termination_date).map((r) => r.termination_date as string).sort()
@@ -755,7 +756,9 @@ const TOOL_DEFS: ToolDef[] = [
       const active = rows.filter((r) => !r.cancelled_at).map((r) => ({ row: r, api: dbToApi(r) }));
       // Pool and per-grant figures from the same helpers as the admin screen: lapsed shares and a
       // leaver's forfeited unvested shares return to the pool, exercised shares stay used.
-      const pool = poolUsage(rows, facts);
+      const { registerPoolFigures } = await import("@/lib/register/grants.server");
+      const grantPool = poolUsage(rows, facts);
+      const pool = withRegister(grantPool, await registerPoolFigures(db()));
       const figures = new Map(active.map((g) => [g.api.id, grantFigures(g.row, facts)]));
       const held = (g: { api: ApiAllocation }) => figures.get(g.api.id)?.held ?? 0;
       const signed = active.filter((g) => g.api.status === "signed").reduce((s, g) => s + held(g), 0);
@@ -816,9 +819,9 @@ const TOOL_DEFS: ToolDef[] = [
           /** Shares on the letters of active grants, before lapses and forfeits. */
           granted_shares: pool.granted,
           /** Held: granted - lapsed - forfeited (what the pool counts as used). */
-          active_granted_shares: pool.used,
+          active_granted_shares: grantPool.used,
           signed_shares: signed,
-          promised_shares: pool.used - signed,
+          promised_shares: grantPool.used - signed,
           exercised_shares: pool.exercised,
           lapsed_shares: pool.lapsed,
           forfeited_shares: pool.forfeited,
@@ -829,8 +832,10 @@ const TOOL_DEFS: ToolDef[] = [
           pool_used: pool.used,
           pool_remaining: pool.available,
           pool_used_pct: pool.usedPct === null ? null : Math.round(pool.usedPct * 100) / 100,
-          fully_diluted_shares: pool.fullyDilutedEntered,
+          fully_diluted_shares: pool.source === "register" ? pool.fullyDilutedComputed : pool.fullyDilutedEntered,
           fully_diluted_computed: pool.fullyDilutedComputed,
+          /** "register": pool and fully diluted come from the share register; "facts": from the entered figures. */
+          pool_figures_source: pool.source,
           grants_without_vesting: noVesting.length,
           holders: holders.length,
         },
