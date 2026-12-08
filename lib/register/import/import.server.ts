@@ -349,29 +349,37 @@ export async function retainOriginals(db: TenantDb, batchId: string, a: Attribut
         if (error || !blob) throw new RegisterError("could not read the staging copy", 503);
         const bytes = decryptBytes(new Uint8Array(await blob.arrayBuffer()), db.companyId, PURPOSE, aad(batchId, f.file_index));
         if (sha256Hex(bytes) !== f.sha256) throw new RegisterError(`${f.file_name}: the staging copy no longer matches its hash`, 500);
-        let storagePath: string;
-        try {
-          storagePath = (await stageDocumentBytes(db, { bytes, fileName: f.file_name, folder: "import_source", id: f.id, registerPayload: true })).storagePath;
-        } catch {
-          // Another caller uploaded it first: register the object it put there (if not done yet).
-          storagePath = newStoragePath(db, "import_source", f.file_name, f.id);
-        }
-        try {
-          await finalizeUpload(db, {
-            storagePath,
-            fileName: f.file_name,
-            title: `Import: ${f.file_name}`,
-            folder: "import_source",
-            note: `Register import, batch ${batchId}`,
-            createdBy: a.actor,
-            via: a.via,
-            id: f.id,
-            expectedSha256: f.sha256,
-            registerPayload: true,
-          });
-        } catch (e) {
-          const { data: again } = await db.from("documents").select("id").eq("id", f.id).maybeSingle();
-          if (!again) throw e instanceof DocumentError ? new RegisterError(`${f.file_name}: ${e.message}`, e.status) : e;
+        // Concurrent publishers race to upload the same object. Storage can drop it when a losing
+        // upload cleans up after itself, so a missing object is uploaded again (a few times).
+        for (let attempt = 1; ; attempt++) {
+          let storagePath: string;
+          try {
+            storagePath = (await stageDocumentBytes(db, { bytes, fileName: f.file_name, folder: "import_source", id: f.id, registerPayload: true })).storagePath;
+          } catch {
+            // Another caller uploaded it first: register the object it put there (if not done yet).
+            storagePath = newStoragePath(db, "import_source", f.file_name, f.id);
+          }
+          try {
+            await finalizeUpload(db, {
+              storagePath,
+              fileName: f.file_name,
+              title: `Import: ${f.file_name}`,
+              folder: "import_source",
+              note: `Register import, batch ${batchId}`,
+              createdBy: a.actor,
+              via: a.via,
+              id: f.id,
+              expectedSha256: f.sha256,
+              registerPayload: true,
+            });
+            break;
+          } catch (e) {
+            const { data: again } = await db.from("documents").select("id").eq("id", f.id).maybeSingle();
+            if (again) break;
+            const missing = e instanceof DocumentError && e.status === 404;
+            if (!missing || attempt >= 4) throw e instanceof DocumentError ? new RegisterError(`${f.file_name}: ${e.message}`, e.status) : e;
+            await new Promise((r) => setTimeout(r, 50 * attempt + Math.floor(Math.random() * 50)));
+          }
         }
       } else if (existing.sha256 !== f.sha256) {
         throw new RegisterError(`${f.file_name}: the kept original does not match the staged file`, 500);
