@@ -31,6 +31,7 @@ import { ChangesPanel } from "@/components/admin/changes-panel";
 import { DocumentsPanel } from "@/components/admin/documents-panel";
 import { ActivityPanel } from "@/components/admin/activity-panel";
 import { CompanyPanel } from "@/components/admin/company-panel";
+import { ExportButtons } from "@/components/admin/export-buttons";
 import { useBrand } from "@/components/company-brand";
 import { allowedEmailDomains, domainsLabel } from "@/lib/auth-config";
 import { formatAmount } from "@/lib/pending-exercise";
@@ -777,12 +778,15 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                     Overview of all equity allocations across team members.
                   </CardDescription>
                 </div>
-                {!showAddForm && (
-                  <Button onClick={() => setShowAddForm(true)} size="sm">
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add Allocation
-                  </Button>
-                )}
+                <div className="flex items-center gap-2">
+                  <ExportButtons />
+                  {!showAddForm && (
+                    <Button onClick={() => setShowAddForm(true)} size="sm">
+                      <Plus className="h-4 w-4 mr-2" />
+                      Add Allocation
+                    </Button>
+                  )}
+                </div>
               </div>
             </CardHeader>
             <CardContent>

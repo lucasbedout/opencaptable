@@ -8,12 +8,12 @@ import { buildFixtures } from "./fixtures";
 
 type Persona = "anon" | "acmeHolder" | "acmeAdmin" | "acmeAdminNoMfa" | "globexHolder" | "globexAdmin" | "zoeBoth" | "chloe";
 const cookies = {} as Record<Persona, string>;
-const tokens = { acme: "", globex: "", acmeLive: "", globexLive: "", revoked: "" };
+const tokens = { acme: "", globex: "", acmeLive: "", globexLive: "", revoked: "", acmeRead: "", globexRead: "" };
 const ids = { globexToken: "", acmeToken: "", acmeChange: "", globexChange: "", acmeDoc: "", globexDoc: "", acmeBrunoDoc: "" };
 
 const PDF = new TextEncoder().encode("%PDF-1.4\n% fictitious\n");
 
-async function makeToken(company: string, mode: "approval" | "live", revoked = false) {
+async function makeToken(company: string, mode: "approval" | "live", revoked = false, scopes: string[] = ["read", "write"]) {
   const token = "eqa_" + randomBytes(32).toString("base64url");
   const { data, error } = await serviceClient()
     .from("agent_tokens")
@@ -21,7 +21,7 @@ async function makeToken(company: string, mode: "approval" | "live", revoked = f
       company_id: company,
       name: `iso-${randomUUID().slice(0, 8)}`,
       token_hash: createHash("sha256").update(token).digest("hex"),
-      scopes: ["read", "write"],
+      scopes,
       mode,
       revoked_at: revoked ? new Date().toISOString() : null,
     })
@@ -65,6 +65,8 @@ beforeAll(async () => {
   tokens.acmeLive = (await makeToken(ACME, "live")).token;
   tokens.globexLive = (await makeToken(GLOBEX, "live")).token;
   tokens.revoked = (await makeToken(ACME, "live", true)).token;
+  tokens.acmeRead = (await makeToken(ACME, "live", false, ["read"])).token;
+  tokens.globexRead = (await makeToken(GLOBEX, "live", false, ["read"])).token;
   ids.acmeChange = await makeChange(ACME);
   ids.globexChange = await makeChange(GLOBEX);
   ids.acmeDoc = await makeDoc(ACME, "Acme minutes (iso)", null);
@@ -85,7 +87,17 @@ const json = async (r: Response) => (await r.text()) || "";
 const GLOBEX_MARKERS = [GLOBEX, PEOPLE.helene.email, PEOPLE.igor.email, PEOPLE.gaston.email, GRANTS.globexHelene, GRANTS.globexIgor, "Globex"];
 const ACME_MARKERS = [ACME, PEOPLE.bruno.email, PEOPLE.alice.email, PEOPLE.chloe.email, GRANTS.acmeBruno, "Acme"];
 
-const ADMIN_READS = ["/api/admin/members", "/api/admin/allocations", "/api/admin/documents", "/api/admin/activity", "/api/admin/changes?status=pending", "/api/admin/agents"];
+const ADMIN_READS = [
+  "/api/admin/members",
+  "/api/admin/allocations",
+  "/api/admin/documents",
+  "/api/admin/activity",
+  "/api/admin/changes?status=pending",
+  "/api/admin/agents",
+  // CSV exports: holders 403, admins only ever get their own company's rows.
+  "/api/admin/export/cap-table.csv",
+  "/api/admin/export/holders.csv",
+];
 
 describe("Admin API reads", () => {
   for (const path of ADMIN_READS) {
@@ -241,6 +253,8 @@ describe("Agent tokens are scoped to their company", () => {
     ["search_documents", { include_superseded: true, limit: 200 }],
     ["list_pending_changes", { status: "pending" }],
     ["list_pending_changes", { status: "history" }],
+    ["export_cap_table", { format: "csv" }],
+    ["export_cap_table", { format: "json", view: "holders" }],
   ];
   for (const [tool, args] of READS) {
     it(`Acme token ${tool}: nothing of Globex`, async () => {
@@ -394,4 +408,51 @@ describe("Cron cleanup route (N3)", () => {
       expect(body).not.toHaveProperty("deleted");
     });
   }
+});
+
+describe("Cap table export: read tokens, company scope, audit", () => {
+  it("a read-only token can call export_cap_table, for its own company only", async () => {
+    const r = await mcp(tokens.acmeRead, "export_cap_table", { format: "csv" });
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain(PEOPLE.bruno.email);
+    for (const m of GLOBEX_MARKERS) expect(r.text).not.toContain(m);
+    const g = await mcp(tokens.globexRead, "export_cap_table", { format: "json" });
+    expect(g.isError).toBe(false);
+    for (const m of ACME_MARKERS) expect(g.text).not.toContain(m);
+  });
+
+  it("a read-only token cannot write", async () => {
+    const r = await mcp(tokens.acmeRead, "cancel_grant", { grant_id: GRANTS.acmeChloe, source_document: "iso test", reason: "iso test" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/forbidden|scope/i);
+  });
+
+  it("REST mirror: the export answers with the token's company only", async () => {
+    const r = await appFetch("/api/agent/export_cap_table", { bearer: tokens.globexRead, method: "POST", body: JSON.stringify({ format: "csv" }) });
+    expect(r.status).toBe(200);
+    const text = await r.text();
+    for (const m of ACME_MARKERS) expect(text).not.toContain(m);
+  });
+
+  it("a company id in the export arguments is refused", async () => {
+    const r = await mcp(tokens.acmeRead, "export_cap_table", { company_id: GLOBEX });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/Unknown argument/);
+  });
+
+  it("every export lands in the exporting company's audit log, never the other's", async () => {
+    await appFetch("/api/admin/export/cap-table.csv", { cookie: cookies.acmeAdmin });
+    const svc = serviceClient();
+    const { data: acme } = await svc.from("equity_audit_log").select("company_id, actor, entity").eq("entity", "exports").eq("company_id", ACME);
+    expect((acme ?? []).some((e) => String(e.actor).startsWith("admin:"))).toBe(true);
+    const { data: globex } = await svc.from("equity_audit_log").select("actor").eq("entity", "exports").eq("company_id", GLOBEX);
+    expect((globex ?? []).some((e) => String(e.actor).includes(PEOPLE.alice.email))).toBe(false);
+  });
+
+  it("the OpenAPI document is public and holds no company data", async () => {
+    const r = await appFetch("/api/openapi.json");
+    expect(r.status).toBe(200);
+    const text = await r.text();
+    for (const m of [...GLOBEX_MARKERS, ...ACME_MARKERS]) expect(text).not.toContain(m);
+  });
 });

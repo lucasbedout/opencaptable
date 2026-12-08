@@ -45,8 +45,27 @@ agent tokens only the company that issued them.
 | `/signup`, `/onboarding` | Hosted: create an account and a company, set up the authenticator, import the cap table |
 | `/onboarding/import` | Upload .xlsx / .csv (column mapping, totals check) or PDF grant letters (AI); every row becomes a draft |
 | `/mfa` | Enroll or verify the authenticator (TOTP) |
-| `/api/mcp` | MCP server for agents (bearer token). REST mirror at `/api/agent/<tool>` |
+| `/api/mcp` | MCP server for agents (bearer token). REST mirror at `/api/agent/<tool>`, described by `/api/openapi.json` |
+| `/admin` → People & grants → Export CSV | The cap table as a spreadsheet, one row per grant (also a holders summary). Every export is audited |
 | `/help` | Help center (articles in `content/help/*.md`, search with ⌘K) and optional AI help chat |
+
+## REST API and OpenAPI
+
+Agents can use plain HTTP instead of MCP: every tool is `POST /api/agent/<tool>` with a JSON body
+and an agent token. `GET /api/openapi.json` is the OpenAPI 3.1 description of the whole API
+(generated from the tool definitions, public, no company data). Details, error codes and the CSV
+export: [`docs/agents-mcp.md`](docs/agents-mcp.md#rest-api-and-openapi).
+
+```bash
+curl -s https://app.opencaptable.dev/api/openapi.json | jq '.info.title, (.paths | length)'
+
+curl -s -X POST https://app.opencaptable.dev/api/agent/get_cap_table \
+  -H "Authorization: Bearer eqa_..." -H "Content-Type: application/json" -d '{}'
+
+curl -s -X POST https://app.opencaptable.dev/api/agent/export_cap_table \
+  -H "Authorization: Bearer eqa_..." -H "Content-Type: application/json" \
+  -d '{"format": "csv"}' | jq -r .result.csv > cap-table.csv
+```
 
 ## Local setup
 
