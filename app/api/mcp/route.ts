@@ -14,6 +14,7 @@ import { brandFor } from "@/lib/brand.server";
 import { companyById } from "@/lib/tenant";
 import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
 import { checkAgentRateLimit, rateLimitMessage } from "@/lib/agent/rate-limit";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -142,6 +143,7 @@ export async function POST(request: Request) {
   // The company comes from the token only. Every tool call below is pinned to it (runTool).
   const company = await companyById(agent.companyId);
   if (!company) return NextResponse.json(rpcError(null, -32001, "Unauthorized"), { status: 401 });
+  kickWebhooks(agent.companyId);
   const brand = brandFor({ company });
 
   let body: unknown;

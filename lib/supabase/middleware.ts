@@ -33,9 +33,9 @@ const getAllowedOrigins = () => {
   });
 };
 
-// Agent routes authenticate with a bearer token (no cookies), so they are neither
+// Agent and cron routes authenticate with a bearer token (no cookies), so they are neither
 // CSRF-exposed nor in need of a Supabase session refresh.
-const AGENT_PATHS = ["/api/mcp", "/api/agent/"];
+const AGENT_PATHS = ["/api/mcp", "/api/agent/", "/api/cron/"];
 
 // Form endpoints: posted by a page, never called as an API. A refused request gets a redirect to
 // /login with the reason, whatever the client (a browser that sends Origin: null without

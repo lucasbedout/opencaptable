@@ -19,6 +19,7 @@ import { getCompanyFacts } from "@/lib/company-facts.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
 import { holderDeparture } from "@/lib/allocations";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +48,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   let body: { memberId?: unknown; role?: unknown };
   try {
     body = await request.json();
@@ -87,6 +89,7 @@ function emailFromInput(raw: unknown): { email: string } | { error: string } {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const limited = await limitOr429(`invite:${auth.ctx.companyId}`, 50, 3600);
   if (limited) return limited;
   let body: Record<string, unknown>;
@@ -186,6 +189,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const memberId = new URL(request.url).searchParams.get("id") ?? "";
   if (!UUID_RE.test(memberId)) return NextResponse.json({ error: "Invalid member ID format" }, { status: 400 });
   if (memberId === auth.user.id) return NextResponse.json({ error: "You cannot remove yourself" }, { status: 400 });

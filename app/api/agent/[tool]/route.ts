@@ -6,6 +6,7 @@ import { authenticateAgent } from "@/lib/agent/auth";
 import { TOOLS, ToolError, runTool } from "@/lib/agent/tools";
 import { checkAgentRateLimit, rateLimitMessage } from "@/lib/agent/rate-limit";
 import { TOOL_ERROR_STATUS } from "@/lib/openapi";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -50,6 +51,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ too
   const g = await gate(request);
   if ("response" in g) return g.response;
   const { agent } = g;
+  kickWebhooks(agent.companyId);
   const { tool } = await params;
 
   let args: unknown = {};

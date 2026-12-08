@@ -60,6 +60,7 @@ adding a table or a route.
 | Company config: valuation, share price, vesting schedule, strike tiers, rounds | **Supabase `company_facts`** | Written by agents (ADR-0003/0004). Missing keys fall back to neutral zeros (`lib/default-facts.ts`). |
 | Signed documents | **Storage bucket `equity-documents`** + `documents` / `document_links` | Private. Linked to grants, holders or facts (ADR-0004). |
 | Agent proposals and import drafts | **Supabase `pending_changes`** | Approval inbox, per company. Imports share a `batch_id`. Nothing applies until an admin does. |
+| Outbound webhooks | **Supabase `webhook_endpoints`** (secret AES-256-GCM, service role only) + **`webhook_deliveries`** (outbox) | Events queued by triggers in the same transaction as the write, sent after the response and by `/api/cron/webhooks`. [webhooks.md](webhooks.md) |
 | A company's own LLM key | **Supabase `company_secrets`** | AES-256-GCM, bound to the company, service role only, never returned. |
 | Free AI usage | **Supabase `company_usage`** | Documents and pages per company per month. |
 | Deployment identity (self-host name, logo, domains, admins, currency; hosted product name) | **Environment variables** | `lib/app-config.ts`, documented in `.env.local.example`. Hosted company names come from `companies`. |
@@ -80,7 +81,7 @@ adding a table or a route.
   DELETE grant for `anon` or `authenticated`.
 - A holder sees their own grants, membership and profile, the company facts, and documents linked
   to them. Owners and admins (with aal2 when required) see their whole company.
-- `agent_tokens`, `company_secrets`, `rate_limits`: no policy, service role only.
+- `agent_tokens`, `company_secrets`, `webhook_endpoints`, `rate_limits`: no policy, service role only.
 - Storage: objects under `<company_id>/`, readable through the same document rule, written only by
   the server (signed upload URLs for that prefix).
 

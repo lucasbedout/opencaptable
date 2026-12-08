@@ -24,6 +24,7 @@ import type { VestingTerms } from "@/lib/company-facts";
 function vestingColumns(t: VestingTerms) {
   return { cliff_months: t.cliffMonths, vesting_months: t.totalMonths, vesting_yearly_pct: t.yearlyPercentages };
 }
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 
@@ -83,6 +84,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   let body: Record<string, unknown>;
   try {
     body = await request.json();
@@ -148,6 +150,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const id = new URL(request.url).searchParams.get("id") ?? "";
   if (!UUID_RE.test(id)) return NextResponse.json({ error: "Invalid allocation ID format" }, { status: 400 });
 
@@ -176,6 +179,7 @@ export async function DELETE(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   let body: { id?: unknown; status?: unknown; vesting?: unknown };
   try {
     body = await request.json();

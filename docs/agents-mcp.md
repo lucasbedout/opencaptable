@@ -24,7 +24,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (26)
+### Tools (27)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -37,6 +37,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
 | `get_change` | read | One proposed change: preview, status, the admin's note, the result |
+| `list_webhooks` | read | The company's outbound webhooks (URL, events, health) and the last 20 deliveries. Never a secret. Admins manage webhooks in /admin, see [webhooks.md](webhooks.md) |
 | `upsert_holder` | write | Add a holder to this company (login created if needed, no email sent) or rename them here |
 | `change_holder_email` | write | Move a holder to a new email; grants stay attached. Refused if the person belongs to another company |
 | `create_grant` | write | Record a grant from a signed or promised document |
@@ -265,7 +266,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 26 tools
+                    lib/agent/tools.ts  validation + the 27 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id

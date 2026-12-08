@@ -149,6 +149,17 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
       const rows = Number.isFinite(n(row.rows)) ? `, ${fmt(row.rows)} rows` : "";
       return `exported ${what} (${format}${rows})`;
     }
+    case "webhook_endpoints": {
+      const url = String(row.url ?? "a webhook");
+      if (e.action === "INSERT") return `added the webhook ${url}`;
+      if (after.secret_rotated) return `rotated the signing secret of the webhook ${url}`;
+      if (before.active === true && after.active === false)
+        return n(after.failure_count) > 0
+          ? `disabled the webhook ${url} after ${fmt(after.failure_count)} failed deliveries in a row`
+          : `disabled the webhook ${url}`;
+      if (before.active === false && after.active === true) return `enabled the webhook ${url}`;
+      return `updated the webhook ${url}`;
+    }
     case "mfa_factors":
       return after.method === "recovery_code"
         ? "reset their authenticator with a recovery code"
