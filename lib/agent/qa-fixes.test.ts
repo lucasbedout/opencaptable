@@ -454,4 +454,56 @@ describe("QA round 2: strike 0 is a missing strike (#19 / #43)", () => {
     expect(summary).toMatch(/^Link "Grant letter" to grant Casey · BSPCE · 10,000 shares/);
     expect(summary).not.toContain(GRANT_ID);
   });
+
+  const ACCOUNT_ID = "00000000-0000-4000-8000-0000000000a7";
+  const DOC_ID = "00000000-0000-4000-8000-0000000000d1";
+
+  it("link_document takes a shareholder account by number and drafts the link like any other", async () => {
+    state.respond = (c) => {
+      if (c.table === "documents") return { data: { id: DOC_ID, title: "Subscription form", file_name: "s.pdf", superseded_at: null }, error: null };
+      if (c.table === "shareholder_accounts") return { data: { id: ACCOUNT_ID, account_number: 7, display_name: "Fictive Holding SAS" }, error: null };
+      return { data: null, error: null, count: 0 };
+    };
+    const p = (await previewTool("link_document", { document_id: DOC_ID, account_number: 7, reason: "QA" }, { agent: agent() })) as {
+      summary: string;
+      entity: string;
+      after: unknown;
+    };
+    expect(p.summary).toBe('Link "Subscription form" to shareholder account 7 (Fictive Holding SAS)');
+    expect(p.entity).toBe("document_links");
+    expect(p.after).toEqual({ document_id: DOC_ID, shareholder_account_id: ACCOUNT_ID });
+    const lookup = state.calls.find((c) => c.table === "shareholder_accounts")!;
+    expect(lookup.ops).toContainEqual({ method: "eq", args: ["account_number", 7] });
+  });
+
+  it("link_document refuses an unknown account number and two targets at once", async () => {
+    state.respond = (c) => {
+      if (c.table === "documents") return { data: { id: DOC_ID, title: "Subscription form", file_name: "s.pdf", superseded_at: null }, error: null };
+      return { data: null, error: null };
+    };
+    const missing = (await runTool("link_document", { document_id: DOC_ID, account_number: 99, reason: "QA" }, { agent: agent("live") }).catch((e) => e)) as { code: string };
+    expect(missing.code).toBe("not_found");
+    const two = (await runTool("link_document", { document_id: DOC_ID, account_number: 7, grant_id: GRANT_ID, reason: "QA" }, { agent: agent("live") }).catch((e) => e)) as { message: string };
+    expect(two.message).toMatch(/exactly one of grant_id, holder_email, company_fact_id, account_number/);
+    expect(state.calls.some((c) => c.table === "document_links" && c.ops.some((o) => o.method === "insert"))).toBe(false);
+  });
+
+  it("search_documents by account_number reads the account's links, own document and evidence", async () => {
+    state.respond = (c) => {
+      if (c.table === "shareholder_accounts" && c.terminal === "maybeSingle" && c.ops.some((o) => o.method === "eq" && o.args[0] === "account_number"))
+        return { data: { id: ACCOUNT_ID, account_number: 7, display_name: "Fictive Holding SAS" }, error: null };
+      if (c.table === "shareholder_accounts") return { data: { document_id: "doc-own" }, error: null };
+      if (c.table === "document_links") return { data: [{ document_id: "doc-link" }], error: null };
+      if (c.table === "register_evidence") return { data: [{ document_id: "doc-ev" }], error: null };
+      if (c.table === "documents") return { data: [], error: null };
+      return { data: null, error: null };
+    };
+    await runTool("search_documents", { account_number: 7 }, { agent: agent() });
+    const docs = state.calls.find((c) => c.table === "documents")!;
+    const inIds = docs.ops.find((o) => o.method === "in")!;
+    expect(inIds.args[0]).toBe("id");
+    expect(new Set(inIds.args[1] as string[])).toEqual(new Set(["doc-link", "doc-own", "doc-ev"]));
+    const links = state.calls.find((c) => c.table === "document_links")!;
+    expect(links.ops).toContainEqual({ method: "eq", args: ["shareholder_account_id", ACCOUNT_ID] });
+  });
 });

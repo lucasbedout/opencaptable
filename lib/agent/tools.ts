@@ -328,18 +328,17 @@ async function resolveDocument(id: string, ctx: ToolContext): Promise<DocumentRe
   return now;
 }
 
-/** Link a document to a grant / holder / fact as part of a write. Idempotent. */
-async function linkDocument(
-  documentId: string | null,
-  target: { allocation_id?: string; profile_id?: string; company_fact_id?: string },
-  ctx: ToolContext
-) {
+type LinkTarget = { allocation_id?: string; profile_id?: string; company_fact_id?: string; shareholder_account_id?: string };
+
+/** Link a document to a grant / holder / fact / shareholder account as part of a write. Idempotent. */
+async function linkDocument(documentId: string | null, target: LinkTarget, ctx: ToolContext) {
   if (!documentId) return;
   const supabase = db();
   let q = supabase.from("document_links").select("id").eq("document_id", documentId).is("removed_at", null);
   q = target.allocation_id ? q.eq("allocation_id", target.allocation_id) : q.is("allocation_id", null);
   q = target.profile_id ? q.eq("profile_id", target.profile_id) : q.is("profile_id", null);
   q = target.company_fact_id ? q.eq("company_fact_id", target.company_fact_id) : q.is("company_fact_id", null);
+  q = target.shareholder_account_id ? q.eq("shareholder_account_id", target.shareholder_account_id) : q.is("shareholder_account_id", null);
   const { data: existing } = await q.maybeSingle();
   if (existing) return;
   const { error } = await supabase
@@ -407,6 +406,18 @@ export function matchesDocumentText(d: { title: string; file_name: string }, que
 
 function escapeLike(s: string) {
   return s.replace(/[\\%_]/g, (m) => `\\${m}`);
+}
+
+/** A shareholder account of this company by its register number, or not_found. */
+async function requireAccount(accountNumber: number): Promise<{ id: string; account_number: number; display_name: string }> {
+  const { data, error } = await db()
+    .from("shareholder_accounts")
+    .select("id, account_number, display_name")
+    .eq("account_number", accountNumber)
+    .maybeSingle();
+  if (error) throw dbFail(error);
+  if (!data) throw new ToolError(`No shareholder account number ${accountNumber}`, "not_found");
+  return data;
 }
 
 async function findHolder(email: string): Promise<Holder | null> {
@@ -996,7 +1007,9 @@ const TOOL_DEFS: ToolDef[] = [
     title: "Search documents",
     scope: "read",
     description:
-      "Find documents in the store by text (title, file name), folder, grant or holder. Returns metadata and links, newest first. Superseded versions are excluded unless include_superseded; archived documents are excluded unless include_archived.",
+      "Find documents in the store by text (title, file name), folder, grant, holder or shareholder account. Returns metadata, newest first. " +
+      "account_number (register account) finds the documents linked to that account, the account's own document and its register evidence. " +
+      "Filters combine (a document must match all of them). Superseded versions are excluded unless include_superseded; archived documents are excluded unless include_archived.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1004,6 +1017,7 @@ const TOOL_DEFS: ToolDef[] = [
         folder: { type: "string", enum: [...DOCUMENT_FOLDERS] },
         grant_id: { type: "string" },
         holder_email: { type: "string" },
+        account_number: { type: "integer", minimum: 1, description: "Shareholder account number in the register." },
         include_superseded: { type: "boolean" },
         include_archived: { type: "boolean", description: "Include documents an owner archived (default false)." },
         limit: { type: "integer", minimum: 1, maximum: 200 },
@@ -1013,6 +1027,7 @@ const TOOL_DEFS: ToolDef[] = [
     handler: async (args) => {
       const supabase = db();
       let ids: string[] | null = null;
+      const accountNumber = numArg(args, "account_number", { integer: true, min: 1 });
       if (has(args, "grant_id") || has(args, "holder_email")) {
         let lq = supabase.from("document_links").select("document_id").is("removed_at", null);
         if (has(args, "grant_id")) lq = lq.eq("allocation_id", uuidArg(args, "grant_id"));
@@ -1025,6 +1040,19 @@ const TOOL_DEFS: ToolDef[] = [
         const { data, error } = await lq;
         if (error) throw dbFail(error);
         ids = [...new Set((data ?? []).map((l) => l.document_id))];
+        if (ids.length === 0) return [];
+      }
+      if (accountNumber !== undefined) {
+        const account = await requireAccount(accountNumber);
+        const [{ data: links, error: lErr }, { data: own, error: oErr }, { data: evidence, error: eErr }] = await Promise.all([
+          supabase.from("document_links").select("document_id").eq("shareholder_account_id", account.id).is("removed_at", null),
+          supabase.from("shareholder_accounts").select("document_id").eq("id", account.id).maybeSingle(),
+          supabase.from("register_evidence").select("document_id").eq("entity", "account").eq("entity_id", account.id).is("removed_at", null),
+        ]);
+        if (lErr || oErr || eErr) throw dbFail((lErr ?? oErr ?? eErr)!);
+        const forAccount = new Set([...(links ?? []), ...(evidence ?? [])].map((l) => l.document_id));
+        if (own?.document_id) forAccount.add(own.document_id);
+        ids = ids ? ids.filter((id) => forAccount.has(id)) : [...forAccount];
         if (ids.length === 0) return [];
       }
       const limit = Math.min(numArg(args, "limit", { integer: true, min: 1 }) ?? 50, 200);
@@ -1067,7 +1095,7 @@ const TOOL_DEFS: ToolDef[] = [
       if (error) throw dbFail(error);
       if (!doc) throw new ToolError(`Document ${id} not found`, "not_found");
       const [{ data: links }, { data: newer }] = await Promise.all([
-        supabase.from("document_links").select("allocation_id, profile_id, company_fact_id, created_by, created_at").eq("document_id", id).is("removed_at", null),
+        supabase.from("document_links").select("allocation_id, profile_id, company_fact_id, shareholder_account_id, created_by, created_at").eq("document_id", id).is("removed_at", null),
         supabase.from("documents").select("id, created_at").eq("replaces_id", id).maybeSingle(),
       ]);
       return {
@@ -1907,8 +1935,9 @@ const TOOL_DEFS: ToolDef[] = [
     title: "Link a document",
     scope: "write",
     description:
-      "Attach an uploaded document to a grant (grant_id), a holder (holder_email) or a company fact (company_fact_id). " +
-      "A holder sees the documents linked to their own grants and profile on their dashboard, so link only what concerns them.",
+      "Attach an uploaded document to a grant (grant_id), a holder (holder_email), a company fact (company_fact_id) or a shareholder account of the register (account_number). " +
+      "A holder sees the documents linked to their own grants and profile on their dashboard, so link only what concerns them. " +
+      "A document linked to a shareholder account is for admins only: the account's holder does not see it through that link.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1916,6 +1945,7 @@ const TOOL_DEFS: ToolDef[] = [
         grant_id: { type: "string" },
         holder_email: { type: "string" },
         company_fact_id: { type: "string" },
+        account_number: { type: "integer", minimum: 1, description: "Shareholder account number in the register." },
         reason: { type: "string" },
       },
       required: ["document_id", "reason"],
@@ -1924,13 +1954,13 @@ const TOOL_DEFS: ToolDef[] = [
     handler: async (args, ctx) => {
       const documentId = uuidArg(args, "document_id");
       str(args, "reason", true);
-      const targets = ["grant_id", "holder_email", "company_fact_id"].filter((k) => has(args, k));
-      if (targets.length !== 1) throw new ToolError("Pass exactly one of grant_id, holder_email, company_fact_id");
+      const targets = ["grant_id", "holder_email", "company_fact_id", "account_number"].filter((k) => has(args, k));
+      if (targets.length !== 1) throw new ToolError("Pass exactly one of grant_id, holder_email, company_fact_id, account_number");
       const doc = await resolveDocument(documentId, { ...ctx, dryRun: true });
       if (!doc) throw new ToolError(`Document ${documentId} not found`, "not_found");
       if (doc.superseded_at) throw new ToolError("This document was replaced by a newer version. Link the latest version.", "conflict");
 
-      let target: { allocation_id?: string; profile_id?: string; company_fact_id?: string };
+      let target: LinkTarget;
       let label: string;
       if (has(args, "grant_id")) {
         const g = await getGrant(uuidArg(args, "grant_id"));
@@ -1942,6 +1972,10 @@ const TOOL_DEFS: ToolDef[] = [
         const h = await requireHolder(emailArg(args, "holder_email"));
         target = { profile_id: h.id };
         label = `holder ${h.full_name ?? h.email}`;
+      } else if (has(args, "account_number")) {
+        const account = await requireAccount(numArg(args, "account_number", { required: true, integer: true, min: 1 })!);
+        target = { shareholder_account_id: account.id };
+        label = `shareholder account ${account.account_number} (${account.display_name})`;
       } else {
         const factId = uuidArg(args, "company_fact_id");
         const { data: fact } = await db().from("company_facts").select("id, key, effective_date").eq("id", factId).maybeSingle();

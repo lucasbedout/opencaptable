@@ -33,7 +33,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `list_holders` | read | All profiles with the same share figures as `get_holder` |
 | `get_company_facts` | read | Facts in effect with provenance; `default_vesting` says "not recorded" when none is; `include_history` for every row |
 | `get_audit_log` | read | Writes (before/after, `via`, `approved_by`, `document_id`) and drafts (status, proposer, client, decider), newest first. `include_drafts: false` for writes only |
-| `search_documents` | read | Find documents by text, folder, grant or holder. Archived documents only with `include_archived: true` |
+| `search_documents` | read | Find documents by text, folder, grant, holder or shareholder account (`account_number`). Archived documents only with `include_archived: true` |
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
 | `get_change` | read | One proposed change: preview, status, the admin's note, the result |
@@ -48,7 +48,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `record_exercise` | write | Shares exercised and/or lapsed. Totals per grant, not increments. Clears a pending exercise |
 | `set_pending_exercise` | write | Shares committed to exercise, proof not yet on file. `pending_shares: 0` clears it |
 | `set_company_fact` | write | New dated fact: price, FMV, valuation, FD shares, pool, vesting, strike tiers, rounds, scenarios |
-| `link_document` | write | Attach a stored document to a grant, a holder or a company fact |
+| `link_document` | write | Attach a stored document to a grant, a holder, a company fact or a shareholder account (`account_number`; admins only see it, not the account's holder) |
 | `attach_document` | write | Upload a file (base64, max 3 MB inline). In approval mode the upload is a draft too, see below |
 | `import_grant` | write | One holder + grant in one change (adds the holder if new). **Always a draft**, whatever the mode |
 | `import_cap_table` | write | A whole .xlsx / .csv / PDF: stores the file, one `import_grant` draft per row, totals. **Always drafts** |
