@@ -56,6 +56,7 @@ import { ToolError, dbFail, documentFail } from "./tool-error";
 import { KNOWLEDGE_TOOLS } from "./knowledge";
 import { EXPORT_TOOLS } from "./tools-export";
 import { WEBHOOK_TOOLS } from "./tools-webhooks";
+import { OCF_TOOLS } from "./tools-ocf";
 
 export { ToolError } from "./tool-error";
 
@@ -1834,6 +1835,7 @@ const TOOL_DEFS: ToolDef[] = [
   ...KNOWLEDGE_TOOLS,
   ...EXPORT_TOOLS,
   ...WEBHOOK_TOOLS,
+  ...OCF_TOOLS,
 ];
 
 /** Every tool, with the approval / live note on each write tool's description. */

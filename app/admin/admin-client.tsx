@@ -26,6 +26,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { CompanyFacts } from "@/lib/company-facts";
+import { ExportOcfButton } from "@/components/admin/export-ocf-button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChangesPanel } from "@/components/admin/changes-panel";
 import { DocumentsPanel } from "@/components/admin/documents-panel";
@@ -531,6 +532,9 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
 
         {tab === "people" && (
         <div className="space-y-6">
+          <div className="flex justify-end gap-2">
+            <ExportOcfButton />
+          </div>
           <InviteCard onInvited={fetchMembers} />
           {/* Team Members Management */}
           <Card>

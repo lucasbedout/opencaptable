@@ -32,6 +32,12 @@ const MIME_BY_EXT: Record<string, string> = {
   csv: "text/csv",
 };
 
+/**
+ * OCF cap-table packages (.zip, or a manifest .json). Accepted ONLY as the source file of a cap-table
+ * import (StoreDocumentInput.ocfPackage), never as an ordinary document upload.
+ */
+const OCF_MIME_BY_EXT: Record<string, string> = { zip: "application/zip", json: "application/json" };
+
 export class DocumentError extends Error {
   constructor(message: string, public status = 400) {
     super(message);
@@ -58,8 +64,21 @@ export function isFolder(v: unknown): v is DocumentFolder {
 }
 
 /** MIME type from the extension, confirmed by the file's first bytes. Rejects anything else. */
-export function detectMimeType(fileName: string, bytes: Uint8Array): string {
+export function detectMimeType(fileName: string, bytes: Uint8Array, opts: { ocfPackage?: boolean } = {}): string {
   const ext = fileExtension(sanitizeFilename(fileName));
+  if (opts.ocfPackage && OCF_MIME_BY_EXT[ext]) {
+    const zip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+    let json = false;
+    if (ext === "json") {
+      try {
+        json = typeof JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, "")) === "object";
+      } catch {
+        json = false;
+      }
+    }
+    if ((ext === "zip" && !zip) || (ext === "json" && !json)) throw new DocumentError(`The file content does not match its .${ext} extension.`);
+    return OCF_MIME_BY_EXT[ext];
+  }
   const mime = MIME_BY_EXT[ext];
   if (!mime) throw new DocumentError(`Unsupported file type .${ext}. Use PDF, PNG, JPEG, DOCX, XLSX or CSV.`);
   if (mime === "text/csv") {
@@ -107,13 +126,15 @@ export interface StoreDocumentInput {
   via: string;
   /** Upload a new version of this document: the old one is marked superseded. */
   replacesId?: string | null;
+  /** The source of an OCF cap-table import: .zip / .json are accepted (lib/import/ocf.server.ts only). */
+  ocfPackage?: boolean;
 }
 
 /** Upload bytes to the private bucket and register them. Returns the document row. */
 export async function storeDocument(db: TenantDb, input: StoreDocumentInput): Promise<DbDocument> {
   if (input.bytes.byteLength === 0) throw new DocumentError("The file is empty.");
   if (input.bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("The file is larger than 25 MB.");
-  const mime = detectMimeType(input.fileName, input.bytes);
+  const mime = detectMimeType(input.fileName, input.bytes, { ocfPackage: input.ocfPackage === true });
   const path = newStoragePath(db, input.folder, input.fileName);
   const { error: upErr } = await db.storage.upload(DOCUMENT_BUCKET, path, input.bytes, { contentType: mime, upsert: false });
   if (upErr) throw storageFailure("upload", upErr);
