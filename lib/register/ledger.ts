@@ -56,6 +56,8 @@ export interface LedgerOperation {
   rounding: Rounding | null;
   nominal_value_after: number | null;
   corrects_operation_id: string | null;
+  /** Price per unit recorded on the operation (issuance, transfer); absent when not loaded. */
+  unit_price?: number | null;
 }
 export interface LedgerLine {
   id?: string;

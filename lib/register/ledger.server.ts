@@ -52,7 +52,7 @@ export async function loadLedger(db: TenantDb): Promise<VersionedLedger> {
   // Every row, in a stable order: a register can hold more rows than one response returns.
   const [classes, operations, lines, pools, authorizations, terms, accounts] = await Promise.all([
     all((a, b) => db.from("security_classes").select("id, code, name, kind, category, nominal_value, currency, underlying_class_id, exercise_ratio_numerator, exercise_ratio_denominator, exercise_price, characteristics, created_on, retired_on").order("id").range(a, b)),
-    all((a, b) => db.from("register_operations").select("id, operation_number, kind, status, effective_date, inscription_date, adjustment, posted_at, security_class_id, ratio_numerator, ratio_denominator, rounding, nominal_value_after, corrects_operation_id").order("id").range(a, b)),
+    all((a, b) => db.from("register_operations").select("id, operation_number, kind, status, effective_date, inscription_date, adjustment, posted_at, security_class_id, ratio_numerator, ratio_denominator, rounding, unit_price, nominal_value_after, corrects_operation_id").order("id").range(a, b)),
     all((a, b) => db.from("register_lines").select("id, operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect, reverses_line_id").order("id").range(a, b)),
     all((a, b) => db.from("share_pools").select("id, name, security_class_id, returns_lapsed").order("id").range(a, b)),
     all((a, b) => db.from("pool_authorizations").select("id, pool_id, quantity, authorized_on, expires_on").order("id").range(a, b)),
@@ -73,6 +73,7 @@ export async function loadLedger(db: TenantDb): Promise<VersionedLedger> {
       ...o,
       ratio_numerator: num(o.ratio_numerator),
       ratio_denominator: num(o.ratio_denominator),
+      unit_price: num(o.unit_price),
       nominal_value_after: num(o.nominal_value_after),
     })) as LedgerData["operations"],
     lines: (lines.data ?? []).map((l) => ({ ...l, quantity: Number(l.quantity) })) as LedgerData["lines"],
