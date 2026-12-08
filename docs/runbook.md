@@ -102,6 +102,9 @@ pnpm test:isolation                            # rls + api + mcp + signup flow
 OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (needs AI_GATEWAY_API_KEY in the app)
 ```
 
+When the app runs with `DATA_ENCRYPTION_KEY`, export the same value for `pnpm test:isolation`: the
+register tests call server modules in the test process and read rows the app wrote encrypted.
+
 | File | Proves |
 |---|---|
 | `tests/isolation/rls.test.ts` | Postgres alone: each persona reads only its company's rows, cannot write any table, cannot read, list, guess or upload another company's storage objects; composite keys refuse cross-company links |

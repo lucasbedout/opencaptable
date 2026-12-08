@@ -180,7 +180,12 @@ describe("staging data: encrypted, expiring, admins only", () => {
   it("the staging copy is encrypted with a key of this company", async () => {
     const { data: f } = await serviceClient().from("register_import_files").select("staging_path, file_index").eq("batch_id", batch).single();
     const { data: blob } = await serviceClient().storage.from("register-import-staging").download(f!.staging_path!);
-    const bytes = new Uint8Array(await blob!.arrayBuffer());
+    const stored = new Uint8Array(await blob!.arrayBuffer());
+    // With DATA_ENCRYPTION_KEY set, tenantDb wraps every stored object in a second layer: take it off first.
+    const { isEncryptedBytes, decryptBytes: unwrap } = await import("@/lib/field-crypto.server");
+    const { objectAad } = await import("@/lib/tenant-db");
+    expect(Buffer.from(stored).toString()).not.toContain("Fictive");
+    const bytes = isEncryptedBytes(stored) ? unwrap(company, stored, objectAad("register-import-staging", f!.staging_path!)) : stored;
     expect(Buffer.from(bytes.subarray(0, 4)).toString()).toBe("OCT1"); // not readable JSON
     expect(Buffer.from(bytes).toString()).not.toContain("Fictive");
     const { decryptBytes } = await import("@/lib/secrets.server");
@@ -324,8 +329,9 @@ describe("agent tools: check_register_import and import_register", () => {
     expect(r.isError).toBe(false);
     expect(r.json.status).toBe("pending_approval");
     expect(await count(company, "register_operations")).toBe(0);
-    const { data: change } = await serviceClient().from("pending_changes").select("company_id, summary").eq("id", r.json.change_id).single();
-    expect(change).toEqual({ company_id: company, summary: "Import into the register (demo): 2 holders, 4 classes, 1 pools, 4 movements" });
+    // Through tenantDb: the summary is an encrypted column when DATA_ENCRYPTION_KEY is set.
+    const { data: change } = await (await db(company)).from("pending_changes").select("id, company_id, summary").eq("id", r.json.change_id).single();
+    expect(change).toMatchObject({ company_id: company, summary: "Import into the register (demo): 2 holders, 4 classes, 1 pools, 4 movements" });
     const { applyChange } = await import("@/lib/agent/approvals");
     const applied = await applyChange(company, r.json.change_id, "admin:register-test@fictional.test");
     expect(applied.status).toBe("applied");
