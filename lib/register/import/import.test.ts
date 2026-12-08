@@ -159,7 +159,7 @@ describe("plan", () => {
     existing.authorization_sources = first.authorizations.map((a) => a.source_id);
     const { plan: again } = await plan({}, {}, existing);
     expect([again.accounts.length, again.classes.length, again.pools.length, again.authorizations.length, again.operations.length]).toEqual([0, 0, 0, 0, 0]);
-    expect(again.already).toEqual({ accounts: 2, classes: 4, pools: 0, authorizations: 1, operations: 4 });
+    expect(again.already).toEqual({ accounts: 2, classes: 4, pools: 1, authorizations: 1, operations: 4 });
   });
 
   it("without source ids, ids are derived from the record's content (stable across exports)", async () => {
