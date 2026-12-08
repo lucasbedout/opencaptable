@@ -26,7 +26,7 @@ The same code runs both ways ([ADR-0006](docs/adr/0006-multi-company-tenancy.md)
 | Who | Any startup, free, at app.opencaptable.dev | One company, on its own Supabase + Vercel |
 | Sign up | `/signup`: magic link (or Google), then create the company: you are its owner | First sign-in joins the single company if `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` allows it |
 | Admins | Per company: owner and admins invite admins or holders by email | `ADMIN_EMAILS`, plus roles set in `/admin` |
-| Authenticator (TOTP) | Required for owners and admins | Optional (`SELF_HOST_REQUIRE_MFA`) |
+| Second factor (passkey or authenticator app) | Required for owners and admins, asked after the first import | Optional (`SELF_HOST_REQUIRE_MFA`) |
 | Onboarding | `/onboarding/import`: Excel / CSV or PDF grant letters become drafts you apply | Same page, plus agents and the admin forms |
 | Isolation | Every row has `company_id`; RLS by membership and a company-pinned server client; proven by `pnpm test:isolation` | Same code, one company |
 
@@ -43,9 +43,9 @@ agent tokens only the company that issued them.
 | `/admin` → Documents | Private store (bylaws, board & shareholder meetings, equity plans, grant letters, share register, fundraising, import files), versions, links |
 | `/admin` → Activity | Every change in plain English: who, how ("via MCP (Claude Code)"), approved by, document |
 | `/admin` → Company | Company facts in effect with their source, agent tokens (owners create and revoke), the model used to read PDFs |
-| `/signup`, `/onboarding` | Hosted: create an account and a company, set up the authenticator, import the cap table |
+| `/signup`, `/onboarding` | Hosted: 1. your company 2. import the cap table as drafts 3. secure your account (second factor), then apply |
 | `/onboarding/import` | Upload .xlsx / .csv (column mapping, totals check) or PDF grant letters (AI); every row becomes a draft |
-| `/mfa` | Enroll or verify the authenticator (TOTP) |
+| `/mfa` | Add or verify the second factor: a passkey (Face ID, Touch ID, this device) or an authenticator app (TOTP) |
 | `/api/mcp` | MCP server for agents (bearer token). REST mirror at `/api/agent/<tool>`, described by `/api/openapi.json` |
 | `/admin` → People & grants → Export CSV | The cap table as a spreadsheet, one row per grant (also a holders summary). Every export is audited |
 | `/help` | Help center (articles in `content/help/*.md`, search with ⌘K) and optional AI help chat |
@@ -125,7 +125,7 @@ In the Supabase dashboard:
 | Auth → Email Templates → Magic Link | Body = the content of `supabase/templates/magic-link.html` |
 | Auth → Email Templates → Confirm signup | Same file. The link opens `/auth/confirm` and only its Continue button uses the token, so email scanners cannot burn it |
 | Auth → SMTP Settings | Your sender (host, port, user, password, from address). The default Supabase mailer sends only a few emails an hour |
-| Auth → Multi-Factor | TOTP on (enroll and verify). Needed for admins when `SELF_HOST_REQUIRE_MFA=true` |
+| Auth → Multi-Factor | TOTP on (enroll and verify), WebAuthn on for passkeys (enroll and verify). Needed for admins when `SELF_HOST_REQUIRE_MFA=true` |
 
 `<app>` is the host your team opens, e.g. `equity.example.com`.
 
@@ -149,7 +149,7 @@ In the Supabase dashboard:
 | `HOSTED_MODE` | Optional | true: multi-company with self-serve signup (ADR-0006). Unset: self-host, one company. |
 | `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Self-host | Comma-separated email domains allowed to sign in. |
 | `ADMIN_EMAILS` | Self-host | Comma-separated admin emails. The first one to sign in becomes owner. |
-| `SELF_HOST_REQUIRE_MFA` | Self-host | true: admins must use an authenticator (TOTP). |
+| `SELF_HOST_REQUIRE_MFA` | Self-host | true: admins must use a second factor (passkey or authenticator app). |
 | `NEXT_PUBLIC_COMPANY_NAME` | Optional | Company name (self-host) or product name on public pages (hosted). |
 | `NEXT_PUBLIC_COMPANY_SHORT_NAME` | Optional | Short name. |
 | `NEXT_PUBLIC_LOGO_PATH` | Optional | Logo under /public. |
@@ -161,6 +161,7 @@ In the Supabase dashboard:
 | `DB_ALERT_SECRET` | Hosted | Shared with the database (private.ops_config alert_secret): lets it ask the app to email ALERT_EMAIL when someone logs in to the database directly. |
 | `AI_GATEWAY_API_KEY` | Optional | Vercel AI Gateway key for the free default model that reads PDF grant letters. |
 | `RECOVERY_CODE_PEPPER` | Optional | Keys the hashes of authenticator recovery codes. Falls back to SECRETS_ENCRYPTION_KEY. |
+| `MFA_PASSKEYS` | Optional | true: offer passkeys (Face ID, Touch ID, Windows Hello) as a second factor on /mfa. Turn WebAuthn MFA on in Supabase Auth first (runbook, Hosted project setup step 3). |
 | `ANTHROPIC_API_KEY` | Optional | Help center assistant. |
 | `KB_URL` | Optional | Knowledge base for the MCP tools search_knowledge, get_rules, get_benchmarks. Default https://opencaptable.dev. |
 | `CRON_SECRET` | Optional | Protects /api/cron/* (Vercel Cron sends it). Unset: the daily staging cleanup is off. |

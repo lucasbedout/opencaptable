@@ -76,12 +76,24 @@ vi.mock("@/lib/tenant", () => ({
     const adminRole = box.role === "owner" || box.role === "admin";
     if (opts.admin && !adminRole) return { response: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
     if (opts.admin && box.mfaRequired) return { response: NextResponse.json({ error: "mfa_required" }, { status: 403 }) };
-    return { ctx: { companyId: box.company, role: box.role, user: { id: "u" }, actor: "admin:owner@acme.test", db: fakeDb(box.company) } };
+    return {
+      ctx: {
+        companyId: box.company,
+        role: box.role,
+        adminRole,
+        mfaRequired: adminRole && box.mfaRequired,
+        mfaEnrolled: true,
+        user: { id: "u" },
+        actor: "admin:owner@acme.test",
+        db: fakeDb(box.company),
+      },
+    };
   },
   companyById: async (id: string) => COMPANIES[id] ?? null,
   companyCreatedAt: async () => "2026-01-05T09:00:00Z",
 }));
 vi.mock("@/lib/rate-limit.server", () => ({ rateLimit: async () => true }));
+vi.mock("@/lib/onboarding-events.server", () => ({ recordOnboardingEvent: async () => {}, companyStepSeen: async () => true }));
 vi.mock("@/lib/company-facts.server", async () => {
   const { defaultCompanyFacts } = await import("@/lib/default-facts");
   return {

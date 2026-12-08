@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/admin/confirm-dialog";
 
 /**
- * Owner only: reset another member's authenticator (lost phone, no recovery code left).
+ * Owner only: reset another member's second factor (lost device, no recovery code left).
  * POST /api/admin/members/reset-mfa. The server checks every rule again.
  */
 export function ResetMfaButton({ memberId, memberName }: { memberId: string; memberName: string }) {
@@ -62,15 +62,15 @@ export function ResetMfaButton({ memberId, memberName }: { memberId: string; mem
       >
         {done ? (
           <p>
-            {memberName} is signed out everywhere. Their old authenticator and recovery codes no longer work. They set up a new
-            authenticator at their next admin sign-in. Tell them yourself: no email is sent.
+            {memberName} is signed out everywhere. Their passkeys, authenticator and recovery codes no longer work. They set up a new
+            second factor when they next apply drafts or open the admin. Tell them yourself: no email is sent.
           </p>
         ) : (
           <div className="space-y-2">
             <p>Use this only after you confirmed who is asking, for example on a call you started.</p>
             <p>
-              Their authenticator and recovery codes stop working and they are signed out everywhere. They set up a new authenticator
-              at their next admin sign-in. The reset is recorded in Activity.
+              Their passkeys, authenticator and recovery codes stop working and they are signed out everywhere. They set up a new
+              second factor when they next apply drafts or open the admin. The reset is recorded in Activity.
             </p>
           </div>
         )}

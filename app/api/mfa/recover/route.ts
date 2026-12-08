@@ -1,6 +1,6 @@
 // POST { code, next? } -> { ok, redirect }
 // Lost authenticator: the signed-in person spends one of their own recovery codes. On success every
-// TOTP factor of their login is removed, their other sessions are signed out, an audit entry lands
+// second factor of their login (authenticator apps and passkeys) is removed, their other sessions are signed out, an audit entry lands
 // in each company where they are owner or admin, and they are sent to /mfa to set up a new
 // authenticator (which issues a new set of codes and voids the old ones).
 // Only ever acts on the session's own user. Rate limited per login and per IP, fail closed.
@@ -15,7 +15,7 @@ import { safeNext } from "@/lib/auth-redirect";
 import {
   auditMfaReset,
   consumeRecoveryCode,
-  deleteTotpFactors,
+  deleteSecondFactors,
   loginCompanyRoles,
   RecoveryError,
   revokeSessions,
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     if (!(await consumeRecoveryCode(userId, body.code)))
       return NextResponse.json({ error: "invalid_code", message: "This recovery code is not valid or was already used." }, { status: 400 });
 
-    const removed = await deleteTotpFactors(userId);
+    const removed = await deleteSecondFactors(userId);
     const signedOutOthers = await revokeSessions(userId, await currentSessionId());
     const adminOf = (await loginCompanyRoles(userId)).filter((m) => m.role === "owner" || m.role === "admin").map((m) => m.companyId);
     await auditMfaReset({ kind: "recovery_code", userId, email: session.user.email ?? null }, `self:${session.user.email ?? userId}`, adminOf);

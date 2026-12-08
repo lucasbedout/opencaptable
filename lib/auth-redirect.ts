@@ -35,8 +35,10 @@ export interface SignInMembership {
 /**
  * Where a person goes right after their link (or Google) is verified.
  * - Hosted, no company yet: /onboarding.
- * - Owner or admin of the active company when it requires MFA: /mfa?next=<destination>, so the
- *   authenticator is asked at sign-in, not later when they first open /admin.
+ * - Owner or admin of the active company when it requires MFA, with a verified second factor
+ *   (`enrolled`) and an aal1 session: /mfa?next=<destination>, so the factor is asked at sign-in.
+ * - Owner or admin who never enrolled a second factor: `next` (the second factor is asked later, when
+ *   they apply drafts or open the admin; see onboardingAccess).
  * - Everyone else: `next`.
  * The active company is the cookie's one when it is a membership, else the first (same rule as
  * getCompanyContext).
@@ -47,12 +49,14 @@ export function postSignInPath(input: {
   activeCompanyId?: string | null;
   next: string;
   aal?: "aal1" | "aal2";
+  /** The login has a verified second factor (authenticator app or passkey). */
+  enrolled?: boolean;
 }): string {
   const next = safeNext(input.next);
   if (input.memberships.length === 0) return input.hosted ? "/onboarding" : next;
   const m = input.memberships.find((x) => x.company_id === input.activeCompanyId) ?? input.memberships[0];
   const admin = m.role === "owner" || m.role === "admin";
-  if (admin && m.company.require_mfa && input.aal !== "aal2") {
+  if (admin && m.company.require_mfa && input.aal !== "aal2" && input.enrolled !== false) {
     if (next === "/mfa" || next.startsWith("/mfa?")) return next;
     return `/mfa?next=${encodeURIComponent(next)}`;
   }
@@ -77,29 +81,50 @@ export function confirmPagePath(params: URLSearchParams): string | null {
   return `/auth/confirm?${out.toString()}`;
 }
 
-/** Onboarding steps, shared by /onboarding and /mfa so the labels never drift. */
-export const ONBOARDING_STEPS = { company: 1, authenticator: 2, import: 3 } as const;
+/** Onboarding steps, shared by /onboarding, /onboarding/import and /mfa so the labels never drift. */
+export const ONBOARDING_STEPS = { company: 1, import: 2, secure: 3 } as const;
 export const ONBOARDING_TOTAL = 3;
 export function onboardingStepLabel(step: keyof typeof ONBOARDING_STEPS): string {
-  const titles = { company: "your company", authenticator: "authenticator", import: "import" } as const;
+  const titles = { company: "your company", import: "import", secure: "secure your account" } as const;
   return `Step ${ONBOARDING_STEPS[step]} of ${ONBOARDING_TOTAL}: ${titles[step]}`;
 }
 
-/** Pages an owner / admin reaches without the authenticator step-up (no loop, no blocked exit). */
+/** What /mfa says to an owner / admin who has no second factor yet. */
+export const SECOND_FACTOR_PROMPT = "Add a second factor to apply your drafts and open the admin. It protects your cap table.";
+
+/** Pages an owner / admin reaches without the second-factor step-up (no loop, no blocked exit). */
 function stepUpExempt(path: string): boolean {
   const p = path.split(/[?#]/)[0];
-  return p === "/mfa" || p.startsWith("/mfa/") || p === "/logout" || p === "/onboarding" || p.startsWith("/onboarding/") || p === "/login" || p.startsWith("/auth/") || p.startsWith("/api/");
+  return p === "/mfa" || p.startsWith("/mfa/") || p === "/logout" || p === "/login" || p.startsWith("/auth/") || p.startsWith("/api/");
 }
 
 /**
  * Where to send a page request first, or null. An owner / admin of a company that requires MFA
- * (`mfaRequired`: admin role, aal1 session) who already ENROLLED an authenticator verifies the code
- * before any page. Not enrolled yet: no redirect (the dashboard shows "Set up authenticator" and
- * /admin forces it). Holders never have mfaRequired.
+ * (`mfaRequired`: admin role, aal1 session) who already ENROLLED a second factor verifies it before
+ * any page, onboarding included. Not enrolled yet: no redirect here (onboarding is open to them, and
+ * /admin, /settings and every admin API ask for the factor). Holders never have mfaRequired.
  */
 export function mfaStepUpRedirect(path: string, s: { mfaRequired: boolean; enrolled: boolean }): string | null {
   if (!s.mfaRequired || !s.enrolled || stepUpExempt(path)) return null;
   return `/mfa?next=${encodeURIComponent(safeNext(path))}`;
+}
+
+/**
+ * Who may use onboarding (company import: upload, preview, drafts) and how.
+ * - "full": owner / admin with MFA satisfied (aal2, or the company does not require MFA).
+ * - "deferred": owner / admin of a company that requires MFA, aal1 session, who has NEVER enrolled a
+ *   second factor, while the company has no applied cap-table data (no active grant, no company
+ *   facts). They may upload, preview and create drafts. Nothing is applied and nothing applied is read.
+ * - "step_up": an owner / admin who must verify a second factor first: they have one (aal1 session,
+ *   no onboarding exception), or the company already holds applied data.
+ * - "forbidden": not an owner / admin.
+ */
+export type OnboardingAccess = "full" | "deferred" | "step_up" | "forbidden";
+export function onboardingAccess(s: { adminRole: boolean; mfaRequired: boolean; enrolled: boolean; companyHasData: boolean }): OnboardingAccess {
+  if (!s.adminRole) return "forbidden";
+  if (!s.mfaRequired) return "full";
+  if (s.enrolled || s.companyHasData) return "step_up";
+  return "deferred";
 }
 
 /**

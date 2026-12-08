@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { reportError } from "@/lib/report-error";
 
 export function CreateCompanyForm() {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [shortName, setShortName] = useState("");
   const [country, setCountry] = useState("FR");
@@ -19,16 +18,27 @@ export function CreateCompanyForm() {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const r = await fetch("/api/companies", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, shortName, country, currency }),
-    });
-    const d = await r.json().catch(() => ({}));
-    setBusy(false);
-    if (!r.ok) return setError(d.message ?? d.error ?? "Could not create the company");
-    router.push("/mfa?next=/onboarding");
-    router.refresh();
+    try {
+      const r = await fetch("/api/companies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, shortName, country, currency }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setBusy(false);
+        const message = d.message ?? d.error ?? "Could not create the company";
+        reportError(new Error(`${r.status} ${message}`), "create company");
+        return setError(message);
+      }
+    } catch (e) {
+      setBusy(false);
+      reportError(e instanceof Error ? e : new Error(String(e)), "create company");
+      return setError("Could not reach the server. Check your connection and try again.");
+    }
+    // Step 2 (import). A full navigation, replacing this form in the history: "Back" never shows the
+    // form again (a second submit created a second company on launch day).
+    window.location.replace("/onboarding");
   };
 
   return (
