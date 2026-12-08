@@ -1,37 +1,50 @@
 [
   {
     "slug": "the-basics",
-    "title": "The Basics",
-    "icon": "BookOpen"
+    "title": "The basics",
+    "icon": "BookOpen",
+    "description": "What equity is and how options, vesting, strike prices and dilution work."
   },
   {
     "slug": "your-grant",
-    "title": "Your Grant at {{short}}",
-    "icon": "Gift"
+    "title": "Your grant",
+    "icon": "Gift",
+    "description": "Read your own grant: vesting schedule, strike price, multiple grants and the pool."
   },
   {
     "slug": "when-you-leave",
-    "title": "When You Leave",
-    "icon": "DoorOpen"
+    "title": "When you leave",
+    "icon": "DoorOpen",
+    "description": "What you keep, what you lose and how long you have to exercise."
   },
   {
     "slug": "exit-scenarios",
-    "title": "Exit Scenarios",
-    "icon": "Rocket"
+    "title": "Exit scenarios",
+    "icon": "Rocket",
+    "description": "What happens to your equity in an acquisition or an IPO, and why preferences matter."
   },
   {
     "slug": "administrative",
-    "title": "Administrative",
-    "icon": "FileText"
+    "title": "Paperwork and tax",
+    "icon": "FileText",
+    "description": "Your grant documents, how to exercise, and how equity is taxed in the US and France."
   },
   {
     "slug": "real-talk",
-    "title": "Real Talk",
-    "icon": "MessageCircle"
+    "title": "Real talk",
+    "icon": "MessageCircle",
+    "description": "Straight answers on what equity is worth and how to negotiate it."
+  },
+  {
+    "slug": "for-founders",
+    "title": "For founders",
+    "icon": "Building",
+    "description": "Set up OpenCaptable: create your company, import your cap table, invite your team."
   },
   {
     "slug": "glossary",
     "title": "Glossary",
-    "icon": "BookText"
+    "icon": "BookText",
+    "description": "Equity terms defined in plain English."
   }
 ]

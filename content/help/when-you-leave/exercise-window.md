@@ -1,63 +1,65 @@
 ---
-title: "Exercise Window"
-description: "Time limits for exercising your options"
+title: "Exercise window"
+description: "How long you have to exercise your vested options after leaving, in the US and in France"
 order: 2
-tags: ["exercise", "window", "deadline"]
+tags: ["exercise", "window", "deadline", "PTEP"]
 ---
 
-The **exercise window** is the time you have to exercise your vested options after leaving the company.
+The **exercise window** (or post-termination exercise period) is the time you have to exercise your vested options after you leave. When it ends, unexercised options expire.
 
-## Standard Windows
+## Typical windows
 
-| Equity Type | Typical Window |
-|-------------|----------------|
-| BSPCE | 90 days |
-| BSA | Varies by contract |
+| Instrument | Typical window | Notes |
+|-----------|---------------|-------|
+| US ISOs and NSOs | 90 days | The US default. ISOs exercised after 3 months are treated as NSOs for tax |
+| France, BSPCE | Set by the plan | No single legal default. Ranges from a few months to the plan's end date |
+| France, BSA | Set by the BSA terms | Often tied to the plan's end date rather than to your departure |
 
-> **Important:** Check your specific grant agreement for your exact window.
+Your grant letter or plan sets your real deadline. Read it.
 
-## Why Windows Exist
+## Extended windows
 
-- **Legal requirements** for option plans
-- **Company cap table management**
-- **Incentive alignment** with current employees
+Some companies give longer windows, from 1 year up to 10 years, often for people who stayed a minimum period. Carta data shows about 1 in 5 US options of departing employees had an extended window in 2023 and 2024.
+
+In the US, an extended window has a catch: ISOs not exercised within 3 months of leaving become NSOs. NSOs are taxed as ordinary income on the spread when you exercise.
 
 ## Pending exercise
 
-If you have agreed to exercise and the company is still waiting for the signed subscription form or the strike payment, the grant shows **Pending exercise** with the number of shares. Those shares are still outstanding. They are not exercised yet, and they have not lapsed. Once the exercise is recorded, the badge goes away and the shares show as exercised.
+If you have asked to exercise and the company is still waiting for your signed subscription form or your payment, OpenCaptable shows the grant as **Pending exercise**, with the number of shares. Those shares are still outstanding: not exercised yet, and not lapsed. Once the company records the exercise, the badge goes away and the shares show as exercised.
 
-## What If You Miss It?
+Start early. Paperwork and transfers take time, and the deadline does not move.
 
-If you don't exercise within the window:
-- Your options **expire worthless**
-- The shares return to the ESOP pool
-- You get nothing (even for vested shares)
+## If you miss it
 
-## Extended Windows
+- Your options **expire**, even the vested ones.
+- They go back to the option pool.
+- You get nothing for them.
 
-Some companies offer extended exercise windows:
-- 1-3 years for good leavers
-- Up to 10 years in some cases
+## Planning your decision
 
-Ask HR about {{short}}'s specific policies for your situation.
+### Before your last day
 
-## Planning Your Exercise
+1. Count your vested options on your last day.
+2. Work out the exercise cost: options × strike price.
+3. Estimate any tax due at exercise. In the US, NSOs are taxed at exercise and ISOs can trigger AMT. In France, BSPCE are not taxed at exercise.
+4. Decide how confident you are in an exit, and how long you can wait.
 
-### Before Your Last Day
-1. Calculate your vested shares
-2. Calculate exercise cost
-3. Evaluate your belief in {{short}}'s future
-4. Consider your tax situation
+### Exercise if
 
-### Making the Decision
-- Exercise if: You believe the company will exit at a higher value
-- Don't exercise if: The exercise cost is too high or you're uncertain about the future
+- You believe the company will exit well above your strike price
+- You can afford to lose the money
 
-## Example Timeline
+### Skip it if
+
+- The cost or the tax is more than you can afford to lose
+- You have real doubts about the company
+
+## Hypothetical timeline (90-day window)
 
 | Date | Event |
 |------|-------|
-| Jan 15 | Last day at {{short}} |
-| Jan 16 | Exercise window opens |
-| Apr 15 | Exercise window closes (90 days) |
-| Apr 16 | Unexercised options expire |
+| 15 January | Your last day |
+| 15 April | Exercise window closes (90 days) |
+| 16 April | Unexercised options expire |
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._

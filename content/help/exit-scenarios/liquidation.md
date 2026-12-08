@@ -1,69 +1,73 @@
 ---
-title: "Liquidation & Preferences"
-description: "Understanding liquidation preferences"
+title: "Liquidation preferences"
+description: "Why investors get paid first in a sale, and what it means for your common shares"
 order: 3
-tags: ["liquidation", "preferences", "investors"]
+tags: ["liquidation preference", "preferred shares", "investors", "exit"]
 ---
 
-**Liquidation preferences** determine who gets paid first (and how much) in an exit scenario.
+**Liquidation preferences** decide who gets paid first, and how much, when a company is sold or wound down.
 
-## How It Works
+## How it works
 
-Investors typically have **preferred shares** with special rights:
+Investors usually hold **preferred shares**. Employees and founders usually hold **common shares**.
 
-1. **Investors get paid first** (up to their preference amount)
-2. **Common shareholders** (employees) get the rest
+1. Debts and deal costs are paid.
+2. Preferred shareholders get their preference.
+3. What is left goes to everyone, by ownership.
 
-## Types of Preferences
+## Types of preferences
 
-### 1x Non-Participating
-- Investors get their money back first (1x investment)
-- Then common shares split the remainder
-- Most employee-friendly
+### 1x non-participating
 
-### 1x Participating
-- Investors get 1x back first
-- Then they also share in the remainder
-- Investors get paid twice
+- Investors get their money back first, **or** convert to common and share pro rata, whichever is more.
+- The most common and the most employee-friendly.
 
-### Multiple (2x, 3x)
-- Investors get 2-3x their money back first
-- Only used in difficult fundraising environments
+### Participating
 
-## {{short}}'s Situation
+- Investors get their money back first **and** share in what is left.
+- They get paid twice. Less common.
 
-{{short}} raised at Seed with standard investor rights. In an exit:
+### Multiples (2x, 3x)
 
-1. Investors recover their investment first
-2. Then remaining proceeds are distributed to all shareholders
+- Investors get two or three times their money back first.
+- Seen in hard fundraising markets or rescue rounds.
 
-## When Preferences Matter
+### Stacking
 
-### High Exit (€500M+)
-- Plenty of proceeds for everyone
-- Preferences don't significantly affect your payout
+- Later investors are often paid before earlier ones (senior), or all at the same time (pari passu).
 
-### Low Exit (< Total Raised)
-- Investors take most/all proceeds
-- Common shareholders may get little or nothing
+## When preferences matter
 
-## Example
+### Big exit
 
-Say {{short}} raised €10M in total. In an acquisition:
+Far above the total raised. Investors convert to common. Preferences barely change your payout.
 
-**Exit at €50M:**
-| Party | Receives |
-|-------|----------|
-| Investors (preference) | €10M |
-| Remaining | €40M |
-| Common shareholders | Share of €40M |
+### Small exit
 
-**Exit at €10M:**
-| Party | Receives |
-|-------|----------|
-| Investors | €10M (all proceeds) |
-| Common shareholders | €0 |
+Near or below the total raised. Investors take most or all of the money. Common shares can get little or nothing, even in a sale that makes headlines.
 
-## Key Takeaway
+## Hypothetical example
 
-Preferences only matter in downside scenarios. If {{short}} exits well above the amount raised, your equity will be valuable.
+Say a company raised $10M in total, all with a 1x non-participating preference. Investors own 40%.
+
+**Sale at $50M**
+
+- Taking the preference: investors get $10M.
+- Converting: investors get 40% of $50M = $20M.
+- Investors convert. Common holders share the other **$30M**.
+
+**Sale at $15M**
+
+- Taking the preference: $10M. Converting: 40% of $15M = $6M.
+- Investors take the $10M preference. Common holders share **$5M**.
+
+**Sale at $10M**
+
+- Investors take all $10M. Common holders get **$0**.
+
+## What to ask
+
+- How much has the company raised in total?
+- Are any preferences participating, or above 1x?
+
+Many founders will share this if you ask. In OpenCaptable, the what-if exit slider on your dashboard shows what your grants could be worth at different exit values.

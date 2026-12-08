@@ -1,45 +1,56 @@
 ---
-title: "The ESOP Pool"
-description: "Understanding {{short}}'s employee option pool"
+title: "The option pool"
+description: "What the employee option pool is, how big it usually is, and how your grant fits in"
 order: 3
-tags: ["ESOP", "pool", "options"]
+tags: ["option pool", "ESOP", "pool", "dilution"]
 ---
 
-**ESOP** (Employee Stock Option Plan) is the pool of shares reserved for employee grants.
+The **option pool** (or ESOP, employee stock option plan) is the block of shares a company sets aside for employee and advisor grants. Your grant comes out of it.
 
-## {{short}}'s ESOP Details
+## How big pools are
 
-> Figures in these examples are illustrative. Your real numbers (strike, share price, grants) are on your [dashboard](/dashboard).
+| Region | Typical pool |
+|--------|-------------|
+| US | 10 to 20% of the company. Median about 12% at seed (Carta, 2026) |
+| Europe | 10 to 15% is most common (Ledgy, 2023) |
+| France | Around 10% is common, often enough until Series A or B |
 
-Illustrative example:
+Sources and more figures on the [resources](https://opencaptable.dev/resources) page.
 
-| Pool | Shares | Strike Price |
-|------|--------|--------------|
-| Tier 1 (before the 409A) | 10,000 | €20 |
-| Tier 2 (after the 409A) | 15,000 | €60 |
-| **Total ESOP** | **25,000** | - |
+## What the pool is used for
 
-## ESOP as % of Company
+- New hire grants
+- Promotion and refresh grants
+- Advisor grants (in France, usually as BSA)
 
-- Total company shares: 200,000
-- ESOP pool: 25,000 shares
-- **ESOP percentage: 12.5%**
+In France one company can have several plans at once, for example one for BSPCE and one for BSA, each with its own price.
 
-## How ESOP is Used
+## Top-ups
 
-The ESOP pool is used for:
-- New employee grants
-- Promotions and retention grants
-- Advisor grants (via BSA)
+As the company hires, the pool runs down. It gets refilled:
 
-## ESOP Refresh
+- **At a funding round**: investors often ask for a bigger pool before they invest. When the top-up counts in the pre-money valuation, it dilutes existing shareholders, not the new investors. This is called the option pool shuffle.
+- **Between rounds**: shareholders or the board approve more shares.
 
-As the company grows and hires, the ESOP pool may be:
-- **Topped up** - Board approves additional shares
-- **Expanded at funding** - Investors often require ESOP refresh
+Either way, a top-up creates new shares and dilutes everyone already on the cap table. See [dilution](/help/the-basics/dilution).
 
-## Your Share of ESOP
+## Your share of the pool
 
-If you have 500 shares:
-- Your % of ESOP: 500 / 25,000 = 2.00%
-- Your % of company: 500 / 200,000 = 0.25%
+Hypothetical example:
+
+- Total fully diluted shares: 10,000,000
+- Option pool: 1,200,000 (12%)
+- Your grant: 20,000 options
+
+Your share of the company: 20,000 ÷ 10,000,000 = **0.20%**
+Your share of the pool: 20,000 ÷ 1,200,000 = **1.67%**
+
+The number that matters is your share of the company, on a fully diluted basis. Ask for the total number of fully diluted shares when you get an offer.
+
+## Unused and returned options
+
+When someone leaves, their unvested options and their vested but unexercised options usually go back to the pool and can be granted again.
+
+## In OpenCaptable
+
+Your dashboard shows your own grants and what they could be worth. Admins see the whole cap table, including the pool and how much is still available.

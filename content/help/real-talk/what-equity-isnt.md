@@ -1,57 +1,60 @@
 ---
-title: "What Equity Isn't"
-description: "Setting realistic expectations"
+title: "What equity isn't"
+description: "Realistic expectations about startup equity"
 order: 2
 tags: ["expectations", "reality check"]
 ---
 
-Setting realistic expectations about your equity.
+Startup equity can change your life. Most of the time it doesn't. Here is how to keep it in proportion.
 
-## Equity Is NOT Guaranteed Money
+## It is not guaranteed money
 
-- Your equity has **no value** until a liquidity event
-- Companies can fail, exit at low valuations, or never exit
-- Options can expire worthless
+- It has no cash value until a sale or an IPO.
+- Companies fail, sell for less than they raised, or never exit.
+- Options expire if you do not exercise them in time.
 
-## Equity Is NOT Salary
+## It is not salary
 
-- You can't pay rent with unvested shares
-- Don't accept below-market salary for "equity upside"
-- Equity should be **in addition to** fair compensation
+- You cannot pay rent with unvested options.
+- Be careful about taking a much lower salary for "upside".
+- Equity should come on top of fair pay, not instead of it.
 
-## Equity Is NOT Immediate
+## It is not quick
 
-- 4-year vesting means 4 years of waiting
-- Exits take time (average: 7-10 years for startups)
-- You need patience
+- Vesting usually takes 4 years.
+- Exits often take 7 to 10 years from founding, sometimes more.
+- You may change jobs several times before your equity turns into cash.
 
-## Equity Is NOT Simple
+## It is not simple
 
-- Tax implications are complex
-- Exercise decisions require thought
-- Dilution, preferences, and terms matter
+- Tax depends on your country, your instrument and your timing.
+- Exercise decisions cost real money.
+- Dilution, preferences and leaver clauses all change what you get.
 
-## Equity Is NOT Ownership (Yet)
+## It is not ownership (yet)
 
-- Options are the **right** to buy shares
-- You don't own shares until you exercise
-- Until exercise, you're not a shareholder
+- Options are the **right** to buy shares.
+- You are not a shareholder until you exercise.
+- Until then, you have no vote and no say.
 
-## What Equity IS
+## What equity is
 
-- **An incentive** to help the company succeed
-- **Potential upside** if things go well
-- **Alignment** between you and the company's success
-- **A lottery ticket** with better odds if you work hard
+- **A share in the outcome** if the company does well
+- **Real upside**, sometimes very large
+- **Alignment** between you and the people you work with
 
-## The Right Mindset
+## The right mindset
 
-Think of equity as:
+Think of it as:
+
 1. A bonus if the company succeeds
-2. Motivation to make it succeed
-3. Shared destiny with your team
+2. A reason to care about the company's success
+3. Something you understand well enough to make good decisions
 
 Don't think of it as:
+
 1. Guaranteed future wealth
-2. A replacement for salary
-3. Something you're entitled to
+2. A replacement for fair pay
+3. Something you can ignore until the exit
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._

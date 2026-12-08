@@ -1,50 +1,59 @@
 ---
 title: "Dilution"
-description: "What happens when the company raises more money"
+description: "What happens to your stake when the company raises more money or grows its option pool"
 order: 7
 tags: ["dilution", "ownership", "fundraising"]
 ---
 
-**Dilution** occurs when a company issues new shares, reducing existing shareholders' ownership percentage.
+**Dilution** happens when a company issues new shares. Your number of shares stays the same. Your percentage goes down.
 
-## How Dilution Works
+## What causes it
 
-> Figures in these examples are illustrative. Your real numbers (strike, share price, grants) are on your [dashboard](/dashboard).
+- **Funding rounds**: investors get newly issued shares.
+- **Option pool top-ups**: new shares are reserved for future hires.
+- **Conversions**: SAFEs, BSA AIR and convertible notes turn into shares at the next round.
 
-When {{short}} raises money, new shares are created for investors:
+## How it works
 
-| Stage | Your Shares | Total Shares | Your Ownership |
-|-------|-------------|--------------|----------------|
-| Seed | 500 | 200,000 | 0.25% |
-| Series A (+20%) | 500 | 240,000 | 0.21% |
-| Series B (+15%) | 500 | 276,000 | 0.18% |
+Hypothetical example. You hold 10,000 shares.
 
-Your **number of shares stays the same**, but your **percentage decreases**.
+| Stage | Total shares | Your stake |
+|-------|-------------|------------|
+| After seed | 5,000,000 | 0.20% |
+| After Series A (+20% new shares) | 6,000,000 | 0.167% |
+| After Series B (+15%) | 6,900,000 | 0.145% |
 
-## The Good News
+Same 10,000 shares. Smaller slice.
 
-Dilution isn't necessarily bad! If the company's valuation increases more than the dilution:
+## Why that is not always bad
 
-| Stage | Ownership | Share Price | Your Value |
-|-------|-----------|-------------|------------|
-| Seed | 0.25% | €150.00 | €75,000 |
-| Series A | 0.21% | €520.00 | €260,000 |
+Each round should happen at a higher price per share. If the price rises more than your percentage falls, your stake is worth more.
 
-Your ownership went down, but your value went **up**.
+| Stage | Your stake | Price per share | Value of your 10,000 shares |
+|-------|-----------|-----------------|------------------------------|
+| Seed | 0.20% | $1.00 | $10,000 |
+| Series A | 0.167% | $4.00 | $40,000 |
 
-## Typical Dilution Per Round
+Your percentage fell. Your paper value went up four times. That value only becomes real at an exit, and only after [liquidation preferences](/help/exit-scenarios/liquidation).
 
-| Round | Typical Dilution |
-|-------|------------------|
-| Seed | 15-25% |
-| Series A | 15-20% |
-| Series B | 12-18% |
-| Series C+ | 10-15% |
+## How much dilution is normal
 
-## Anti-Dilution Provisions
+Recent US medians from Carta (companies on its platform, 2026):
 
-Investors often have **anti-dilution protection** in their term sheets. Employees typically don't, which is why employee ownership dilutes more over time.
+| Round | Median dilution |
+|-------|-----------------|
+| Seed | about 19% |
+| Series A | about 19% |
+| Series B | about 13% |
 
-## Key Takeaway
+Numbers vary by company, market and country. More data on the [resources](https://opencaptable.dev/resources) page.
 
-Focus on the **value of your shares**, not just the percentage ownership. A smaller slice of a much bigger pie is often worth more.
+## Anti-dilution protection
+
+Investors often have anti-dilution clauses. They protect investors if a later round happens at a lower price (a down round). Employees almost never have them.
+
+## What to remember
+
+Track the value of your shares, not just the percentage. A smaller slice of a bigger company can be worth much more. A down round is the case where dilution really hurts.
+
+To model a round, try the [dilution calculator](https://opencaptable.dev/tools/dilution-calculator).

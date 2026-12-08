@@ -1,44 +1,46 @@
 ---
-title: "Multiple Grants"
-description: "When you receive additional equity grants"
+title: "Multiple grants"
+description: "How to read your equity when you have more than one grant, each with its own price and schedule"
 order: 4
-tags: ["grants", "multiple", "refresh"]
+tags: ["grants", "multiple grants", "refresh"]
 ---
 
-Employees often receive additional equity grants over time. Each grant is tracked separately.
+Many employees end up with more than one grant. Each grant is its own contract, with its own terms.
 
-## Why Multiple Grants?
+## Why you might get another grant
 
-- **Initial hire grant** - Your first equity package
-- **Promotion grant** - Additional equity with a new role
-- **Retention grant** - To reward continued contribution
-- **Refresh grant** - To top up after significant vesting
+- **Promotion**: more scope, more equity.
+- **Refresh**: to keep unvested equity in front of you as your first grant finishes vesting.
+- **Retention**: to keep someone the company does not want to lose.
+- **Correction**: to bring a grant in line with market after a review.
 
-## How They Work
+Refresh grants are common. Carta data shows about 20% of US employees get one after year one and nearly half within two years, at around 30% of the new hire grant on average.
 
-Each grant has its own:
+## Each grant has its own terms
+
 - Grant date
-- Strike price (based on 409A at grant time)
-- Vesting schedule (4 years from that grant)
-- Cliff (12 months from that grant)
+- Number of options
+- Strike price, set at that grant date
+- Vesting start date, cliff and schedule
+- Sometimes a different instrument (for example BSA instead of BSPCE in France, or NSOs once ISO limits are reached in the US)
 
-## Example
+Some companies drop the cliff on later grants. Check each letter.
 
-| Grant | Date | Shares | Strike | Cliff Date |
-|-------|------|--------|--------|------------|
-| Initial | Jan 2024 | 500 | €20 | Jan 2025 |
-| Promotion | Jan 2025 | 200 | €60 | Jan 2026 |
+## Hypothetical example
 
-Your **total** shares: 700
-But they vest on different schedules.
+| Grant | Date | Options | Strike | Cliff date | Fully vested |
+|-------|------|---------|--------|-----------|--------------|
+| New hire | Mar 2024 | 4,800 | $1.00 | Mar 2025 | Mar 2028 |
+| Promotion | Mar 2026 | 2,400 | $3.00 | Mar 2027 | Mar 2030 |
 
-## Tracking Multiple Grants
+You hold 7,200 options in total, but they vest on two clocks and cost different amounts to exercise. If you left in March 2027, you would have 3,600 vested options from the first grant and 600 from the second.
 
-The [Equity Dashboard](/dashboard) lets you add and track multiple allocations. Each shows:
-- Individual vesting progress
-- Specific strike price
-- Combined total value
+## US note on ISOs
 
-## Tip
+In the US, only $100,000 of ISO value (counted at the share value on the grant date, usually your strike price) can first become exercisable in any calendar year. Above that, the excess is treated as NSOs. With several grants vesting at once, you can cross that line without noticing.
 
-If you receive a new grant, add it to the dashboard right away so you have a complete picture of your equity.
+## In OpenCaptable
+
+Your dashboard lists every grant separately, each with its own strike price, vesting progress and timeline, plus your combined total. The what-if exit slider adds them up for you.
+
+_Not tax advice. Tax rules change and depend on your situation: check with a tax adviser._
