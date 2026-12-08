@@ -76,6 +76,7 @@ import { importVestingChoice } from "@/lib/import/validate";
 import { EXPORT_TOOLS } from "./tools-export";
 import { WEBHOOK_TOOLS } from "./tools-webhooks";
 import { OCF_TOOLS } from "./tools-ocf";
+import { registerTools } from "./register-tools";
 
 export { ToolError } from "./tool-error";
 
@@ -92,7 +93,7 @@ export interface ToolContext {
 /** What a write would do. Returned by a dry run, stored on the pending change. */
 export interface ChangePreview {
   summary: string;
-  entity: "allocations" | "company_members" | "company_facts" | "documents" | "document_links";
+  entity: "allocations" | "company_members" | "company_facts" | "documents" | "document_links" | "register_operations";
   entityId: string | null;
   before: unknown;
   after: unknown;
@@ -2011,6 +2012,8 @@ const TOOL_DEFS: ToolDef[] = [
       }
     },
   },
+  // Shareholder register: read it, import into it (ADR-0007).
+  ...registerTools({ db: () => db(), stage }),
   // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
   ...KNOWLEDGE_TOOLS,
   ...EXPORT_TOOLS,

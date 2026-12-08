@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readWorkbook } from "./workbook.server";
-import { stageSheets } from "./stage";
 import { buildPlan, validResolution, type ExistingRegister, type Resolution } from "./plan";
 import { classifyMovement, parseRatio } from "./normalize";
-import { guessRole, guessColumns } from "./layout";
-import { syntheticWorkbook, type SyntheticOptions } from "./synthetic-workbook";
+import { PAYLOAD_FILE_NAME, RegisterPayload, payloadBytes, payloadRows } from "./payload";
+import { syntheticPayload, type SyntheticOptions } from "./synthetic-payload";
 
 const empty = (): ExistingRegister => ({
   accounts: [],
@@ -16,34 +14,38 @@ const empty = (): ExistingRegister => ({
 });
 
 async function plan(o: SyntheticOptions = {}, resolutions: Record<string, Resolution> = {}, existing = empty()) {
-  const sheets = await readWorkbook("synthetic.xlsx", await syntheticWorkbook(o));
-  const staged = stageSheets(0, sheets);
-  return { staged, plan: buildPlan({ source: "equify", files: ["synthetic.xlsx"], rows: staged.rows, resolutions, existing }) };
+  const payload = RegisterPayload.parse(syntheticPayload(o));
+  return { plan: buildPlan({ source: payload.source, files: [PAYLOAD_FILE_NAME], rows: payloadRows(payload), resolutions, existing }) };
 }
 
-describe("layout and cells", () => {
-  it("finds each sheet's role and columns from the assumed headers", async () => {
-    const { staged } = await plan();
-    expect(Object.fromEntries(staged.sheets.map((s) => [s.name, s.mapping.role]))).toEqual({
-      Actionnaires: "accounts",
-      Titres: "classes",
-      Plans: "pools",
-      Mouvements: "movements",
-      "Table de capitalisation": "cap_table",
-    });
-    expect(staged.sheets.every((s) => s.missing.length === 0)).toBe(true);
-    // The title line above the header is skipped, and row numbers are the sheet's own.
-    const holders = staged.sheets.find((s) => s.name === "Actionnaires")!;
-    expect(holders.header_row).toBe(3);
-    expect(staged.rows.filter((r) => r.role === "accounts").map((r) => r.row)).toEqual([4, 5]);
+describe("payload", () => {
+  it("one staged row per record: sheet = role, row = position", () => {
+    const rows = payloadRows(RegisterPayload.parse(syntheticPayload()));
+    expect(rows.filter((r) => r.role === "movements").map((r) => [r.sheet, r.row, r.source_id])).toEqual([
+      ["movements", 1, "MV-1"],
+      ["movements", 2, "MV-2"],
+      ["movements", 3, "MV-3"],
+      ["movements", 4, "MV-4"],
+    ]);
+    expect(rows.every((r) => r.file === 0)).toBe(true);
   });
-  it("matches headers exactly, never by substring", () => {
-    expect(guessColumns("movements", ["Date de valeur estimée", "Quantité"])).toEqual({ quantity: 1 });
-    expect(guessRole("Feuil1", ["Foo", "Bar"])).toBe("ignore");
-    expect(guessRole("Feuil1", ["Date", "Type de mouvement", "Titre", "Quantité"])).toBe("movements");
+  it("refuses unknown fields, an empty payload, a bad source and malformed decisions", () => {
+    const bad = (x: unknown) => RegisterPayload.safeParse(x).success;
+    expect(bad({ ...syntheticPayload(), accounts: [{ source_id: "H-9", shoe_size: 42 }] })).toBe(false);
+    expect(bad({ source: "demo" })).toBe(false);
+    expect(bad({ ...syntheticPayload(), source: "Equify Export" })).toBe(false);
+    expect(bad({ ...syntheticPayload(), decisions: { x: { action: "maybe" } } })).toBe(false);
+    expect(bad({ ...syntheticPayload(), company_id: "x" })).toBe(false);
+  });
+  it("the kept bytes do not depend on key order, and leave the decisions out", () => {
+    const a = syntheticPayload();
+    const b = { ...a, accounts: a.accounts!.map((r) => Object.fromEntries(Object.entries(r).reverse())) };
+    expect(payloadBytes(RegisterPayload.parse(b))).toEqual(payloadBytes(RegisterPayload.parse(a)));
+    expect(payloadBytes(RegisterPayload.parse({ ...a, decisions: { differences: { action: "accept", reason: "after the export (fictional)" } } }))).toEqual(payloadBytes(RegisterPayload.parse(a)));
   });
   it("reads movement types and ratios, refusing anything unclear", () => {
     expect(classifyMovement("Souscription")).toBe("issuance");
+    expect(classifyMovement("issuance")).toBe("issuance");
     expect(classifyMovement("Cession de titres")).toBe("transfer");
     expect(classifyMovement("Augmentation de capital par conversion")).toBe("conversion");
     expect(classifyMovement("Division du nominal")).toBe("split");
@@ -65,7 +67,7 @@ describe("plan", () => {
     expect([p.accounts.length, p.classes.length, p.pools.length, p.authorizations.length, p.operations.length]).toEqual([2, 4, 1, 1, 4]);
     expect(p.operations.map((o) => o.op.kind)).toEqual(["issuance", "issuance", "split", "conversion"]);
     expect(p.operations[3].op).toMatchObject({ ratio_numerator: 30, ratio_denominator: 1, rounding: "down" });
-    expect(p.operations[0].op.source_document).toBe("equify no. 1 · synthetic.xlsx › Mouvements › row 2 · document: PV AGE 01/02/2024 (fictif)");
+    expect(p.operations[0].op.source_document).toBe("demo no. 1 · register-import.json › movements[0] · document: PV AGE 01/02/2024 (fictif)");
     expect(p.preview).toMatchObject({ date: "2024-05-01", issued_shares: 230, fully_diluted: 250 });
     expect(p.differences).toEqual([]);
     expect(p.accounts[0].data).toMatchObject({ kind: "individual", first_name: "Ana", last_name: "Fictive", nationality: "FR", birth_date: "1990-05-17" });
@@ -75,7 +77,7 @@ describe("plan", () => {
   it("an unknown instrument is held for review, and posts nothing until a kind is chosen", async () => {
     const { plan: p } = await plan({ unknownInstrument: true });
     const pb = p.problems.find((x) => x.kind === "unknown_instrument")!;
-    expect(pb).toMatchObject({ key: "instrument:OC-24", blocking: true, rows: [{ sheet: "Titres", row: 6 }] });
+    expect(pb).toMatchObject({ key: "instrument:OC-24", blocking: true, rows: [{ sheet: "classes", row: 5 }] });
     expect(p.classes.map((c) => c.data.code)).not.toContain("OC-24");
     const { plan: q } = await plan({ unknownInstrument: true }, { "instrument:OC-24": { action: "kind", kind: "bsa" } });
     expect(q.blocking).toBe(0);
@@ -87,48 +89,48 @@ describe("plan", () => {
 
   it("a namesake is ambiguous until the admin says same person or a new account", async () => {
     const { plan: p } = await plan({ namesake: true });
-    expect(p.problems.filter((x) => x.kind === "ambiguous_account").map((x) => x.key).sort()).toEqual(["account:equify:holder:H-001", "account:equify:holder:H-003"]);
+    expect(p.problems.filter((x) => x.kind === "ambiguous_account").map((x) => x.key).sort()).toEqual(["account:demo:holder:H-001", "account:demo:holder:H-003"]);
     const { plan: q } = await plan(
       { namesake: true },
-      { "account:equify:holder:H-001": { action: "create" }, "account:equify:holder:H-003": { action: "use", id: "@a:equify:holder:H-001" } }
+      { "account:demo:holder:H-001": { action: "create" }, "account:demo:holder:H-003": { action: "use", id: "@a:demo:holder:H-001" } }
     );
     expect(q.blocking).toBe(0);
-    expect(q.accounts.map((a) => a.source_id)).toEqual(["equify:holder:H-001", "equify:holder:H-002"]);
+    expect(q.accounts.map((a) => a.source_id)).toEqual(["demo:holder:H-001", "demo:holder:H-002"]);
   });
 
   it("an incomplete movement and an unknown holder are listed with their rows; excluding them shows the differences", async () => {
     const { plan: p } = await plan({
       extraMovements: [
-        ["MV-5", 5, "01/06/2024", "Cession", "H-001", null, "AO", 10, null, null, null, null, 2, null, null],
-        ["MV-6", 6, "02/06/2024", "Cession", "H-001", "Inconnu Fictif", "AO", 5, null, null, null, null, 2, null, null],
+        { source_id: "MV-5", number: 5, effective_date: "2024-06-01", type: "Cession", from: "H-001", class: "AO", quantity: 10, unit_price: 2 },
+        { source_id: "MV-6", number: 6, effective_date: "2024-06-02", type: "Cession", from: "H-001", to: "Inconnu Fictif", class: "AO", quantity: 5, unit_price: 2 },
       ],
     });
-    expect(p.problems.find((x) => x.kind === "incomplete_movement")).toMatchObject({ key: "row:0:Mouvements:6", rows: [{ row: 6 }], options: ["exclude"] });
-    expect(p.problems.find((x) => x.kind === "unknown_holder")).toMatchObject({ key: "holder:inconnu fictif", rows: [{ row: 7 }] });
+    expect(p.problems.find((x) => x.kind === "incomplete_movement")).toMatchObject({ key: "row:0:movements:5", rows: [{ row: 5 }], options: ["exclude"] });
+    expect(p.problems.find((x) => x.kind === "unknown_holder")).toMatchObject({ key: "holder:inconnu fictif", rows: [{ row: 6 }] });
     const { plan: q } = await plan(
-      { extraMovements: [["MV-6", 6, "02/06/2024", "Cession", "H-001", "Inconnu Fictif", "AO", 5, null, null, null, null, 2, null, null]] },
-      { "holder:inconnu fictif": { action: "use", id: "@a:equify:holder:H-002" } }
+      { extraMovements: [{ source_id: "MV-6", number: 6, effective_date: "2024-06-02", type: "Cession", from: "H-001", to: "Inconnu Fictif", class: "AO", quantity: 5, unit_price: 2 }] },
+      { "holder:inconnu fictif": { action: "use", id: "@a:demo:holder:H-002" } }
     );
     // H-002 now holds 5 AO that the source's cap table does not show: a difference by holder and by class.
     expect(q.differences).toEqual([
-      { scope: "holder", account: "@a:equify:holder:H-001", account_label: "Ana Fictive", class_code: "AO", declared: 200, computed: 195 },
-      { scope: "holder", account: "@a:equify:holder:H-002", account_label: "Fonds Imaginaire SAS", class_code: "AO", declared: 0, computed: 5 },
+      { scope: "holder", account: "@a:demo:holder:H-001", account_label: "Ana Fictive", class_code: "AO", declared: 200, computed: 195 },
+      { scope: "holder", account: "@a:demo:holder:H-002", account_label: "Fonds Imaginaire SAS", class_code: "AO", declared: 0, computed: 5 },
     ]);
     expect(q.problems.find((x) => x.key === "differences")?.blocking).toBe(true);
     const { plan: r } = await plan(
-      { extraMovements: [["MV-6", 6, "02/06/2024", "Cession", "H-001", "Inconnu Fictif", "AO", 5, null, null, null, null, 2, null, null]] },
-      { "holder:inconnu fictif": { action: "use", id: "@a:equify:holder:H-002" }, differences: { action: "accept", reason: "cession after the export date (fictional)" } }
+      { extraMovements: [{ source_id: "MV-6", number: 6, effective_date: "2024-06-02", type: "Cession", from: "H-001", to: "Inconnu Fictif", class: "AO", quantity: 5, unit_price: 2 }] },
+      { "holder:inconnu fictif": { action: "use", id: "@a:demo:holder:H-002" }, differences: { action: "accept", reason: "cession after the export date (fictional)" } }
     );
     expect(r.blocking).toBe(0);
   });
 
   it("a movement that would leave a holder negative on its date blocks", async () => {
-    const { plan: p } = await plan({ extraMovements: [["MV-7", 7, "15/01/2024", "Cession", "H-001", "H-002", "AO", 1, null, null, null, null, null, null, null]] });
-    expect(p.problems.find((x) => x.kind === "negative_balance")).toMatchObject({ key: "op:equify:op:MV-7", blocking: true });
+    const { plan: p } = await plan({ extraMovements: [{ source_id: "MV-7", number: 7, effective_date: "2024-01-15", type: "transfer", from: "H-001", to: "H-002", class: "AO", quantity: 1 }] });
+    expect(p.problems.find((x) => x.kind === "negative_balance")).toMatchObject({ key: "op:demo:op:MV-7", blocking: true });
   });
 
   it("differences by pool: the source's available figure against the register's", async () => {
-    const { plan: p } = await plan({ extraMovements: [["MV-8", 8, "01/06/2024", "Attribution", null, "H-001", "BSPCE-24", 4, null, null, null, null, null, "Plan BSPCE 2024", null]] });
+    const { plan: p } = await plan({ extraMovements: [{ source_id: "MV-8", number: 8, effective_date: "2024-06-01", type: "Attribution", to: "H-001", class: "BSPCE-24", quantity: 4, pool: "Plan BSPCE 2024" }] });
     expect(p.differences).toContainEqual({ scope: "pool", pool: "Plan BSPCE 2024", measure: "available", declared: 20, computed: 16 });
   });
 
@@ -153,18 +155,18 @@ describe("plan", () => {
       retired_on: null,
       source_id: c.source_id,
     }));
-    existing.pools = [{ id: "00000000-0000-4000-8000-000000000900", name: "Plan BSPCE 2024", security_class_id: existing.classes[3].id, source_id: "equify:pool:plan bspce 2024", returns_lapsed: true }];
+    existing.pools = [{ id: "00000000-0000-4000-8000-000000000900", name: "Plan BSPCE 2024", security_class_id: existing.classes[3].id, source_id: "demo:pool:plan bspce 2024", returns_lapsed: true }];
     existing.authorization_sources = first.authorizations.map((a) => a.source_id);
     const { plan: again } = await plan({}, {}, existing);
     expect([again.accounts.length, again.classes.length, again.pools.length, again.authorizations.length, again.operations.length]).toEqual([0, 0, 0, 0, 0]);
     expect(again.already).toEqual({ accounts: 2, classes: 4, pools: 0, authorizations: 1, operations: 4 });
   });
 
-  it("without source ids, ids are derived from the row's content (stable across exports)", async () => {
+  it("without source ids, ids are derived from the record's content (stable across exports)", async () => {
     const a = (await plan({ withoutIds: true })).plan.operations.map((o) => o.source_id);
     const b = (await plan({ withoutIds: true })).plan.operations.map((o) => o.source_id);
     expect(a).toEqual(b);
-    expect(a[0]).toMatch(/^equify:op:row-[0-9a-f]{16}$/);
+    expect(a[0]).toMatch(/^demo:op:row-[0-9a-f]{16}$/);
   });
 
   it("decisions are checked for shape", () => {

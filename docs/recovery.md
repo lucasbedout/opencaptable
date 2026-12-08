@@ -66,7 +66,7 @@ bin/restore-drill.sh
 
 What the drill does:
 
-1. Imports the synthetic Equify-like workbook (acceptance scenario):
+1. Imports the synthetic payload (`synthetic-payload.ts`, the acceptance scenario):
    - 100 ordinary shares to one holder, then a 2:1 split (200 ordinary);
    - 1 BSA AIR to the other holder, converted into 30 shares of a second class;
    - a pool of 20 BSPCE: 230 issued, 250 fully diluted.

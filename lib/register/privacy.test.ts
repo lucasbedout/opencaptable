@@ -1,6 +1,7 @@
 // Static privacy guarantees of the shareholder register code (ADR-0007):
 //   - nothing the register imports, directly or not, reaches an AI SDK or the LLM import module:
-//     a spreadsheet migration runs with external AI disabled (no key, no call)
+//     the register's own code calls no model (an import comes from the company's agent, through
+//     /api/mcp, and runs with external AI disabled: no key, no call)
 //   - every log line in register code is a fixed label, an action name, an error class name or
 //     counts: never a cell, a name, an address or a file name
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -20,7 +21,6 @@ const ENTRY_POINTS = [
   ...walk("app/api/register"),
   ...walk("app/api/cron/register-import-purge"),
   "components/admin/register-panel.tsx",
-  "components/admin/register-import.tsx",
   "components/admin/register-reports.tsx",
   "components/register-holdings.tsx",
 ];

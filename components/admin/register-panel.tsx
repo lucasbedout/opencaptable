@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { INSTRUMENT_KINDS, INSTRUMENT_LABELS, type InstrumentKind } from "@/lib/instruments";
 import type { CapTable } from "@/lib/register/ledger";
-import { RegisterImport } from "./register-import";
 import { RegisterReports } from "./register-reports";
 
 type Account = { id: string; account_number: number; display_name: string; kind: "individual" | "legal_entity"; email: string | null; user_id: string | null; archived_at: string | null };
@@ -193,7 +192,20 @@ export function RegisterPanel() {
 
       <SetupCards accounts={accounts} classes={classes} pools={pools} act={act} />
 
-      <RegisterImport onPublished={reload} />
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Import a register</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-1 text-sm text-muted-foreground">
+          <p>
+            Imports come from an agent connected to <span className="font-mono">/api/mcp</span>, whatever the source (another cap table
+            product&apos;s export, a spreadsheet, signed minutes). The agent sends holders, classes, pools and movements with{" "}
+            <span className="font-mono">check_register_import</span>, fixes or decides each problem, then publishes everything at once
+            with <span className="font-mono">import_register</span>.
+          </p>
+          <p>With an approval-mode token, the import waits in Drafted changes until an admin applies it.</p>
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -1,90 +1,98 @@
-# Importing a shareholder register (Equify or any spreadsheet)
+# Importing a shareholder register
 
-Admin → Register → **Import a register**. ADR-0007 step 3; code in `lib/register/import/`.
+A register (holders, classes, pools and every movement) is imported **by an agent**, through the
+agent API: `check_register_import` (a dry run) then `import_register`. See ADR-0007 step 3 and
+docs/agents-mcp.md "Migrating a shareholder register". The code is in `lib/register/import/`
+and `lib/agent/register-tools.ts`.
+
+The app has no import screen and knows no product's export format. Migrating from Equify,
+Carta, a spreadsheet or signed minutes is the same job: the agent reads the source, writes one
+record per holder, class, pool and movement with the fields of `fields.ts`, and sends them as
+JSON. Adding a new source therefore needs no code.
+
+## The payload
+
+```json
+{
+  "source": "demo",
+  "label": "Export of 2024-12-31 (fictional)",
+  "as_of": "2024-12-31",
+  "accounts":  [{ "source_id": "H-001", "kind": "individual", "first_name": "Ana", "last_name": "Fictive" }],
+  "classes":   [{ "code": "AO", "name": "Actions ordinaires", "instrument": "ordinary_share", "nominal_value": 1, "created_on": "2024-01-01" }],
+  "pools":     [],
+  "movements": [{ "source_id": "MV-1", "effective_date": "2024-02-01", "type": "issuance", "to": "H-001", "class": "AO", "quantity": 100, "document": "PV AGE (fictif)" }],
+  "cap_table": [{ "holder": "H-001", "class": "AO", "quantity": 100 }],
+  "decisions": {}
+}
+```
+
+- `source` namespaces the ids: `demo` + `H-001` is stored as `demo:holder:H-001`. The same id
+  from the same source is the same record, so importing again adds nothing, and a later export
+  adds only what is new. Records without an id get one derived from their content.
+- Both sides of a movement go on one record: `from` / `to` for a transfer, `class` / `to_class`
+  and `quantity` / `to_quantity` for a conversion or an exercise. Movements refer to holders by
+  `source_id` (or name), and to classes by `code`. Holders and classes already in the register
+  can be referred to without sending them again.
+- `cap_table` is optional: the source's own figures on `as_of`, compared with the register the
+  import would produce.
+- Up to 20 000 records per call. Unknown fields are refused, with the record at fault
+  (`accounts[0]: unknown field ...`).
 
 ## What happens
 
-1. **Check mapping.** The files (.xlsx or .csv, up to 5, 25 MB each) are parsed on the server.
-   Nothing is stored. Each sheet gets a role (holders, classes, pools, movements, cap table to
-   reconcile against) and each field gets a column. You can change any of them.
-2. **Stage for review.** An encrypted copy of each file goes to the private
-   `register-import-staging` bucket (AES-256-GCM, key derived per company from
-   `SECRETS_ENCRYPTION_KEY`). Each spreadsheet row becomes one staged row, with its file, sheet
-   and row number. Mappings you chose are saved and offered again for files with the same
-   headers. A file already in a live batch (same SHA-256) is refused.
-3. **Review.** The plan lists what publishing would create, and what is already in the register
-   (same source id). It shows the register on the reconciliation date. It lists every problem
-   with its rows, and nothing is published while one is open:
+1. **Check** (`check_register_import`, read scope). Each record becomes one staged row in memory
+   (`sheet` = its role, `row` = its position) and goes through the same normalizer and
+   `buildPlan()` as a publish. Nothing is written. The answer lists what would be created, what
+   is already in the register (same source id), the register after (issued, fully diluted, share
+   capital, classes and pools), the differences with `cap_table`, and every problem with its
+   `key`, its records (`movements[3]`) and its options:
 
-   | Problem | Your decision |
+   | Problem | Decision (`decisions[key]`) |
    |---|---|
-   | Ambiguous account (same name as another holder in the file or the register) | New account, or the same as an existing one |
-   | Unknown holder in a movement or the cap table | Pick the account it is |
-   | Unknown or ambiguous instrument | Pick the instrument kind (or an existing class) |
-   | Class code already in the register with another kind | Use the existing class |
-   | Incomplete or invalid row, or a movement that would leave a holder negative on its date | Leave it out (then fix the file and import it again) |
-   | Differences with the source's cap table, by holder, class and pool | Accept, with a reason |
+   | Ambiguous account (same name as another holder in the payload or the register) | `create` a new account, or `use` an existing one |
+   | Unknown holder in a movement or the cap table | `use` the account it is |
+   | Unknown or ambiguous instrument | `kind` (an instrument kind), or `use` an existing class |
+   | Class code already in the register with another kind | `use` the existing class |
+   | Incomplete or invalid record, or a movement that would leave a holder negative on its date | `exclude` it (then fix the record and import again) |
+   | Differences with the source's cap table, by holder, class and pool | `accept`, with a reason |
 
-4. **Publish.** `register_import_publish()` writes accounts, classes, pools, authorizations and
-   every movement (each through `register_post`, which numbers it and checks every rule) in
-   **one database transaction**. If one movement fails, nothing is written and the reason stays
-   on the batch. A retry or a concurrent click gets the first result. Each operation keeps the
-   source's number and its file, sheet and row in `source_document`. The original file is then
-   kept as an admin-only `import_source` document, after its hash is checked against the
-   staged one.
-5. **Expiry.** After `staging_expires_at` (14 days), `purge_expired` removes the encrypted copy
-   and empties the staged rows. The file/sheet/row references stay. A batch still staged then
-   is abandoned. Published originals are documents and are not affected.
+   Fixing the records is usually better than deciding: the agent checks again until `ready`.
+2. **Import** (`import_register`, write scope, `reason` required). Refused while a problem is
+   open. In approval mode it becomes one pending change, and an admin applies it under Drafted
+   changes; in live mode it runs at once. It then:
+   - stages the payload: an encrypted copy in the private `register-import-staging` bucket
+     (AES-256-GCM, key derived per company from `SECRETS_ENCRYPTION_KEY`), and one row per
+     record. The same payload (same SHA-256, decisions aside) is refused while its batch is live;
+   - publishes with `register_import_publish()`. It writes accounts, classes, pools,
+     authorizations and every movement, each through `register_post`, which numbers it and
+     checks every rule, in **one database transaction**. If one movement fails, nothing is
+     written, and the reason stays on the batch. A retry or a concurrent call gets the first
+     result. Each operation keeps the source's number and its place in the payload in
+     `source_document` (`demo no. 1 · register-import.json › movements[0] · document: ...`);
+   - keeps the payload as an admin-only `import_source` document (`register-import.json`),
+     after checking its hash against the staged copy.
+3. **Expiry.** After `staging_expires_at` (14 days), `purge_expired` removes the encrypted copy
+   and empties the staged rows; the references stay. A batch still staged then is abandoned.
+   Kept originals are documents and are not affected.
 
-Importing the same history again from a new export adds nothing: accounts, classes,
-authorizations and operations are matched by source id (`equify:holder:<id>`,
-`equify:op:<id>`, and so on). Rows without an id get one derived from their content.
-
-After publishing (and after any restore), **Verify document hashes** under Evidence re-hashes the
+After an import (and after any restore), **Verify document hashes** under Evidence re-hashes the
 kept originals and every other document the register relies on.
 
-No AI is used anywhere in this path, and no cell is logged.
-
-## Layout: assumed, not verified
-
-**No real Equify export was available when this was written.** The header names the importer
-recognizes (`FIELDS` in `lib/register/import/layout.ts`) are assumptions: French and English
-labels a register export plausibly uses. Matching is exact, after removing accents and
-punctuation, never by substring. `VERIFIED_LAYOUTS` is empty on purpose.
-
-`lib/register/import/synthetic-workbook.ts` builds a synthetic workbook in that assumed layout,
-with fictional data. The tests use it. Sheets and columns:
-
-| Sheet | Columns |
-|---|---|
-| Actionnaires | ID actionnaire, Type de personne, Prénom, Nom, Raison sociale, Forme juridique, SIREN, Date de naissance, Nationalité, Adresse, Email |
-| Titres | Code, Libellé, Type de titre, Valeur nominale, Sous-jacent, Parité, Prix d'exercice, Date de création, Caractéristiques |
-| Plans | ID autorisation, Plan, Code titre, Quantité autorisée, Date d'autorisation, Résolution, Disponible |
-| Mouvements | ID mouvement, Numéro, Date, Type de mouvement, Cédant, Bénéficiaire, Titre, Quantité, Titre obtenu, Quantité obtenue, Parité, Nouvelle valeur nominale, Prix unitaire, Plan, Justificatif |
-| Table de capitalisation | Actionnaire, Titre, Quantité |
-
-Movement rows that share an ID are one operation (several holders, or both sides). Movement
-types are read from whole words: souscription/émission → issuance, cession/transfert →
-transfer, conversion, exercice, division/regroupement → split, annulation/rachat/caducité →
-cancellation. Anything else needs a decision.
-
-**To verify against a real export** (maintainers): note the sheet names and header rows only,
-never the data. Compare them with `FIELDS`, then add aliases or a `VERIFIED_LAYOUTS` entry with
-the date. If the layout differs a lot, a saved mapping is enough: map once in the UI, and the
-mapping is reused for every file with the same headers.
+The app calls no model in this path, and logs no record. The agent that reads the source is the
+company's own (its token, its client): what it sees is up to the company.
 
 ## Running it on your own data
 
-Do this on **your own machine** against a **local** Supabase. Do not use a shared or cloud
-environment, and do not send the file anywhere else.
+Do this on **your own machine**, against a **local** Supabase.
 
 1. Follow the README's local setup (`supabase start`, `.env.local` from the printed keys,
-   `pnpm dev`).
-2. Set `SECRETS_ENCRYPTION_KEY` (`openssl rand -base64 32`) in `.env.local`. Staging refuses to
+   `pnpm dev`), and set `SECRETS_ENCRYPTION_KEY` (`openssl rand -base64 32`). Staging refuses to
    run without it.
-3. Sign in as the seed admin, then Admin → Register → Import a register. Add the export and
-   click **Check mapping**. Fix any role or column the guess got wrong, then click **Stage for
-   review**.
-4. Decide every problem, and compare the preview with the source's own cap table. Publish only
-   when they agree, or when you have written down why they differ.
+2. `/admin` → Company → Connected agents → Create token (approval mode keeps an admin in the
+   loop: the import waits in Drafted changes).
+3. Give your agent the token, the MCP URL (`http://localhost:3000/api/mcp`) and the export.
+   Ask it to check, fix, check again, then import.
+4. Compare `get_register` with the source's own cap table before relying on it.
 5. Afterwards, `supabase db reset` deletes everything local.
+
+Tests use `lib/register/import/synthetic-payload.ts` only (fictional holders and documents).

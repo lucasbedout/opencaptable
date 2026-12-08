@@ -152,8 +152,9 @@ const ref = (r: StagedRow): RowRef => ({ file: r.file, sheet: r.sheet, row: r.ro
 const norm = (s: unknown) => normalizeLabel(s);
 const codeKey = (s: unknown) => String(s ?? "").trim().toUpperCase();
 
+/** Where a record came from: "<payload> › movements[3]" (the 4th movement sent). */
 export function rowLabel(files: string[], r: RowRef): string {
-  return `${files[r.file] ?? `file ${r.file + 1}`} › ${r.sheet} › row ${r.row}`;
+  return `${files[r.file] ?? `file ${r.file + 1}`} › ${r.sheet}[${r.row - 1}]`;
 }
 
 export function buildPlan(input: PlanInput): Plan {
@@ -513,7 +514,7 @@ export function buildPlan(input: PlanInput): Plan {
       source_id: sid,
       source_document: [
         numbers.length ? `${source} no. ${[...new Set(numbers)].join(", ")}` : null,
-        `${files[g[0].file] ?? "file"} › ${g[0].sheet} › row${g.length > 1 ? "s" : ""} ${g.map((r) => r.row).join(", ")}`,
+        `${files[g[0].file] ?? "file"} › ${g[0].sheet}[${g.map((r) => r.row - 1).join(", ")}]`,
         docs.length ? `document: ${docs.join("; ")}` : null,
       ]
         .filter(Boolean)

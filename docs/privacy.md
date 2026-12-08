@@ -20,7 +20,7 @@ unless they administer that company. Nothing confidential is reachable without a
 | Own account statement (register, Excel/PDF) | yes, own account only, without descriptions or source references | any account | no | no | no |
 | Register reports (cap table, registre des mouvements with holders' identities) | no | yes | no | no | no |
 | Register evidence links (signers, signature references) and valuations | no | yes | no | no | no |
-| Register import staging (encrypted file copies, staged rows with holders' details) | no | yes | no | no | no |
+| Register import staging (encrypted payload copies, staged rows with holders' details) | no | yes | no | no | no |
 | Security classes and pools (register) | yes | yes | no | no | no |
 | Drafted changes (approval inbox, imports) | no | yes | read their status | no | no |
 | Agent tokens | no | list (owners manage) | no | no | no |
@@ -97,7 +97,7 @@ the legal questions: the operator, with counsel or their DPO, does.
 | Supabase | Database, Auth, Storage: all register data, logins, files | Chosen when the project is created, and fixed after. For French companies, pick an EU region (for example `eu-west-3`, Paris, or `eu-central-1`). |
 | Vercel | Runs the app; register data passes through its functions; logs | Function region in project settings (or `regions` in `vercel.json`). Set it next to the database, for example `cdg1` (Paris). Not set in this repository: it is a deployment choice. |
 | Email (SMTP sender configured in Supabase Auth) | Sign-in and invite emails: email address and company name only | Provider's region |
-| AI providers (Vercel AI Gateway, or the company's own provider) | **None.** The register, its import and its reports never call a model: `lib/register/privacy.test.ts` checks that no register module imports one. | n/a |
+| AI providers (Vercel AI Gateway, or the company's own provider) | **None.** The register, its import and its reports never call a model: `lib/register/privacy.test.ts` checks that no register module imports one. A register import is sent by the company's own agent (its token, its client), which reads the source on the company's side. | n/a |
 
 **International transfers.**
 - Supabase and Vercel are US companies, even when data is stored in the EU. Support access and

@@ -1,160 +1,125 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-// Register import through the company-scoped client:
-//   inspect  -> parse a file, guess its mapping; stores nothing
-//   stage    -> keep an ENCRYPTED copy, one staged row per spreadsheet row, a batch to review
-//   review   -> buildPlan(): what publishing would write, open problems, differences
-//   decide   -> record an admin decision on one problem
+// Register import through the company-scoped client. The input is JSON (payload.ts), sent by an
+// agent through /api/mcp: the agent reads whatever the company exports, the app knows no product.
+//   check    -> checkImport(): the plan for a payload (what would be written, open problems,
+//               differences with the source's cap table, the register after); stores nothing
+//   import   -> importPayload(): the same check; with no open problem, keep an ENCRYPTED copy of
+//               the payload and one staged row per record (a batch), then publish it
 //   publish  -> register_import_publish(): everything in one database transaction, or nothing;
-//               then keep the original file as an admin-only import_source document (hash checked)
-//   abandon  -> close the batch; the same file can be staged again
+//               then keep the payload as an admin-only import_source document (hash checked)
+//   abandon  -> close a batch; the same payload can be imported again
 //   purge    -> past staging_expires_at, remove the encrypted copy and empty the staged rows
-// No AI: no cell is ever sent to a model. Nothing here invites or emails anyone.
+// No AI: no record is sent to a model. Nothing here invites or emails anyone.
 import type { TenantDb } from "@/lib/tenant-db";
 import type { DbRegisterImportBatch, DbRegisterImportFile } from "@/lib/database.types";
-import { detectMimeType, finalizeUpload, newStoragePath, sha256Hex, stageDocumentBytes, DocumentError, MAX_DOCUMENT_BYTES } from "@/lib/documents.server";
-import { sanitizeFilename } from "@/lib/filenames";
+import { finalizeUpload, newStoragePath, sha256Hex, stageDocumentBytes, DocumentError } from "@/lib/documents.server";
 import { decryptBytes, encryptBytes, secretsConfigured } from "@/lib/secrets.server";
+import type { CapTable } from "../ledger";
 import { loadLedger } from "../ledger.server";
 import { readAll } from "../read-all.server";
 import { RegisterError, type Attribution } from "../setup.server";
-import { ROLES, type SheetMapping } from "./layout";
 import type { StagedRow } from "./normalize";
-import { buildPlan, rowLabel, validResolution, type ExistingRegister, type Plan, type Resolution } from "./plan";
-import { stageSheets, type SheetSummary } from "./stage";
-import { MAX_REGISTER_IMPORT_ROWS, readWorkbook } from "./workbook.server";
+import { PAYLOAD_FILE_NAME, payloadBytes, payloadDecisions, payloadRows, type RegisterPayload } from "./payload";
+import { buildPlan, rowLabel, validResolution, type ExistingRegister, type Plan, type Resolution, type RowRef } from "./plan";
 
 export const STAGING_BUCKET = "register-import-staging";
 const PURPOSE = "register-import-staging";
-export const MAX_IMPORT_FILES = 5;
-
-export interface UploadedFile {
-  name: string;
-  bytes: Uint8Array;
-}
-export type ChosenMappings = Record<number, Record<string, SheetMapping>>; // file index -> sheet -> mapping
 
 const aad = (batchId: string, fileIndex: number) => `register-import:${batchId}:${fileIndex}`;
 
-function checkFiles(files: UploadedFile[]) {
-  if (files.length === 0) throw new RegisterError("add at least one .xlsx or .csv file", 400);
-  if (files.length > MAX_IMPORT_FILES) throw new RegisterError(`at most ${MAX_IMPORT_FILES} files per import`, 400);
-  for (const f of files) {
-    if (f.bytes.byteLength === 0) throw new RegisterError(`${f.name} is empty`, 400);
-    if (f.bytes.byteLength > MAX_DOCUMENT_BYTES) throw new RegisterError(`${f.name} is larger than 25 MB`, 400);
-    const ext = f.name.toLowerCase().split(".").pop();
-    if (ext !== "xlsx" && ext !== "csv") throw new RegisterError(`${f.name}: use .xlsx or .csv`, 400);
-    try {
-      detectMimeType(f.name, f.bytes);
-    } catch (e) {
-      throw new RegisterError(e instanceof DocumentError ? `${f.name}: ${e.message}` : `${f.name} cannot be read`, 400);
-    }
-  }
+/** The plan for a payload against the register as it is now. Stores nothing. */
+export async function planPayload(db: TenantDb, payload: RegisterPayload): Promise<Plan> {
+  return buildPlan({
+    source: payload.source,
+    files: [PAYLOAD_FILE_NAME],
+    rows: payloadRows(payload),
+    resolutions: payloadDecisions(payload),
+    existing: await loadExisting(db),
+    as_of: payload.as_of ?? null,
+  });
 }
 
-async function savedMappings(db: TenantDb, source: string): Promise<Record<string, SheetMapping>> {
-  const { data, error } = await db.from("register_import_mappings").select("signature, mapping").eq("source", source).is("archived_at", null);
-  if (error) throw new RegisterError("could not read saved mappings", 500);
-  return Object.fromEntries((data ?? []).map((m) => [m.signature, m.mapping as unknown as SheetMapping]));
-}
+/** A record of the payload, as the agent sent it: "movements[3]" is the 4th movement. */
+const recordRef = (r: RowRef) => `${r.sheet}[${r.row - 1}]`;
 
-async function parseAll(db: TenantDb, files: UploadedFile[], source: string, chosen: ChosenMappings) {
-  const saved = await savedMappings(db, source);
-  const perFile: { name: string; sha256: string; sheets: SheetSummary[] }[] = [];
-  const rows: StagedRow[] = [];
-  for (const [i, f] of files.entries()) {
-    let sheets;
-    try {
-      sheets = await readWorkbook(f.name, f.bytes);
-    } catch {
-      throw new RegisterError(`${f.name} cannot be read as a spreadsheet`, 400);
-    }
-    const s = stageSheets(i, sheets, validMappings(chosen[i]), saved);
-    perFile.push({ name: sanitizeFilename(f.name), sha256: sha256Hex(f.bytes), sheets: s.sheets });
-    rows.push(...s.rows);
-  }
-  if (rows.length > MAX_REGISTER_IMPORT_ROWS) throw new RegisterError(`more than ${MAX_REGISTER_IMPORT_ROWS} rows: split the import`, 400);
-  return { perFile, rows };
-}
-
-function validMappings(m: Record<string, SheetMapping> | undefined): Record<string, SheetMapping> {
-  const out: Record<string, SheetMapping> = {};
-  for (const [sheet, v] of Object.entries(m ?? {})) {
-    if (!v || (v.role !== "ignore" && !(ROLES as readonly string[]).includes(v.role))) throw new RegisterError(`sheet ${sheet}: unknown role`, 400);
-    const cols = v.columns ?? {};
-    if (Object.values(cols).some((c) => !Number.isInteger(c) || c < 0 || c > 500)) throw new RegisterError(`sheet ${sheet}: column numbers must be 0-500`, 400);
-    out[sheet] = { role: v.role, columns: cols };
-  }
-  return out;
-}
-
-/** Parse and guess, store nothing: the admin checks the mapping before anything is kept. */
-export async function inspectFiles(db: TenantDb, files: UploadedFile[], source = "equify", chosen: ChosenMappings = {}) {
-  checkFiles(files);
-  const { perFile, rows } = await parseAll(db, files, source, chosen);
-  const dup = await duplicates(db, perFile.map((f) => f.sha256));
+/** A plan as an agent reads it: counts, problems with their keys and options, differences, the result. */
+export function summarizePlan(plan: Plan) {
+  const label = (id: string | undefined) => (id ? plan.labels[id] ?? id : undefined);
+  const p: CapTable | null = plan.preview;
   return {
-    files: perFile.map((f) => ({ ...f, already_in_batch: dup.get(f.sha256) ?? null })),
-    rows: rows.length,
-    by_role: Object.fromEntries(ROLES.map((r) => [r, rows.filter((x) => x.role === r).length])),
+    ready: plan.blocking === 0,
+    blocking: plan.blocking,
+    to_create: { accounts: plan.accounts.length, classes: plan.classes.length, pools: plan.pools.length, authorizations: plan.authorizations.length, operations: plan.operations.length },
+    already_in_register: plan.already,
+    excluded_records: plan.excluded_rows,
+    problems: plan.problems.map((x) => ({
+      key: x.key,
+      kind: x.kind,
+      message: x.message,
+      blocking: x.blocking,
+      records: x.rows.slice(0, 20).map(recordRef),
+      options: x.options,
+      ...(x.candidates ? { candidates: x.candidates.slice(0, 50) } : {}),
+      ...(x.resolution ? { decided: x.resolution } : {}),
+    })),
+    differences: plan.differences.map((d) => ({ ...d, account: undefined, account_label: d.account ? label(d.account) : undefined })),
+    notices: plan.notices.map((n) => ({ message: n.message, records: n.rows.slice(0, 20).map(recordRef) })),
+    register_after: p && {
+      as_of: plan.as_of,
+      issued_shares: p.issued_shares,
+      fully_diluted: p.fully_diluted,
+      share_capital: p.share_capital,
+      classes: p.classes.map((c) => ({ code: c.code, quantity: c.quantity })),
+      pools: p.pools.map((x) => ({ name: x.name, authorized: x.authorized, granted: x.granted, available: x.available })),
+    },
+    how_to_decide:
+      plan.blocking > 0
+        ? "Fix the records, or answer each blocking problem in `decisions`: {\"<key>\": {\"action\": \"create\"|\"use\"|\"kind\"|\"exclude\"|\"accept\", ...}} (use: \"id\" from candidates; kind: \"kind\"; accept: \"reason\"), then check again."
+        : undefined,
   };
 }
 
-async function duplicates(db: TenantDb, hashes: string[]) {
-  const { data, error } = await db.from("register_import_files").select("sha256, batch_id").in("sha256", hashes).is("released_at", null);
-  if (error) throw new RegisterError("could not check earlier imports", 500);
-  return new Map((data ?? []).map((d) => [d.sha256, d.batch_id]));
+export async function checkImport(db: TenantDb, payload: RegisterPayload) {
+  return summarizePlan(await planPayload(db, payload));
 }
 
 /**
- * Keep the files (encrypted) and their rows as a batch to review. The same file (same bytes) in a
- * batch that is not abandoned is refused, so an export cannot be imported twice by accident.
+ * Keep the payload (encrypted) and one staged row per record as a batch. The same payload (same
+ * bytes) in a batch that is not abandoned is refused.
  */
-export async function stageBatch(
-  db: TenantDb,
-  input: { files: UploadedFile[]; source?: string; label?: string | null; mappings?: ChosenMappings; saveMappings?: boolean },
-  a: Attribution
-): Promise<{ batch_id: string }> {
-  if (!secretsConfigured()) throw new RegisterError("SECRETS_ENCRYPTION_KEY is not set: staged files are kept encrypted, so the import needs it", 503);
-  const source = input.source ?? "equify";
-  checkFiles(input.files);
-  const { perFile, rows } = await parseAll(db, input.files, source, input.mappings ?? {});
-  if (rows.length === 0) throw new RegisterError("no sheet was recognized: map at least one sheet", 400);
-  const dup = await duplicates(db, perFile.map((f) => f.sha256));
-  const seen = new Set<string>();
-  for (const f of perFile) {
-    if (dup.has(f.sha256)) throw new RegisterError(`${f.name} is already in import batch ${dup.get(f.sha256)} (abandon that batch to stage it again)`, 409);
-    if (seen.has(f.sha256)) throw new RegisterError(`${f.name} is uploaded twice`, 409);
-    seen.add(f.sha256);
-  }
-
+export async function stagePayload(db: TenantDb, payload: RegisterPayload, a: Attribution): Promise<{ batch_id: string }> {
+  if (!secretsConfigured()) throw new RegisterError("SECRETS_ENCRYPTION_KEY is not set: staged imports are kept encrypted, so the import needs it", 503);
+  const bytes = payloadBytes(payload);
+  const sha256 = sha256Hex(bytes);
+  const rows = payloadRows(payload);
+  const dup = await duplicates(db, [sha256]);
+  if (dup.has(sha256)) throw new RegisterError(`this payload is already in import batch ${dup.get(sha256)}`, 409);
   const { data: batch, error } = await db
     .from("register_import_batches")
-    .insert({ source, label: input.label ?? null, sheets: perFile as never, created_by: a.actor, changed_via: a.via, change_reason: a.reason ?? "Staged for review" })
+    .insert({
+      source: payload.source,
+      label: payload.label ?? null,
+      as_of: payload.as_of ?? null,
+      resolutions: payloadDecisions(payload) as never,
+      sheets: [{ name: PAYLOAD_FILE_NAME, sha256, records: Object.fromEntries(Object.entries(payload).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, (v as unknown[]).length])) }] as never,
+      created_by: a.actor,
+      changed_via: a.via,
+      change_reason: a.reason ?? "Staged",
+    })
     .select("id")
     .single();
   if (error || !batch) throw new RegisterError("could not create the import batch", 500);
   const batchId = batch.id as string;
   try {
-    for (const [i, f] of input.files.entries()) {
-      const path = db.storage.path(`import-staging/${randomUUID()}.bin`);
-      const enc = encryptBytes(f.bytes, db.companyId, PURPOSE, aad(batchId, i));
-      const up = await db.storage.upload(STAGING_BUCKET, path, enc, { contentType: "application/octet-stream", upsert: false });
-      if (up.error) throw new RegisterError("could not store the staging copy", 503);
-      const ins = await db.from("register_import_files").insert({
-        batch_id: batchId,
-        file_index: i,
-        file_name: perFile[i].name,
-        sha256: perFile[i].sha256,
-        size_bytes: f.bytes.byteLength,
-        staging_path: path,
-      });
-      if (ins.error) {
-        await db.storage.removeStaging([path]);
-        // A concurrent upload of the same file won the unique index.
-        if (ins.error.code === "23505") throw new RegisterError(`${perFile[i].name} is already being imported`, 409);
-        throw new RegisterError("could not record the file", 500);
-      }
+    const path = db.storage.path(`import-staging/${randomUUID()}.bin`);
+    const up = await db.storage.upload(STAGING_BUCKET, path, encryptBytes(bytes, db.companyId, PURPOSE, aad(batchId, 0)), { contentType: "application/octet-stream", upsert: false });
+    if (up.error) throw new RegisterError("could not store the staging copy", 503);
+    const ins = await db.from("register_import_files").insert({ batch_id: batchId, file_index: 0, file_name: PAYLOAD_FILE_NAME, sha256, size_bytes: bytes.byteLength, staging_path: path });
+    if (ins.error) {
+      await db.storage.removeStaging([path]);
+      if (ins.error.code === "23505") throw new RegisterError("this payload is already being imported", 409);
+      throw new RegisterError("could not record the payload", 500);
     }
     for (let i = 0; i < rows.length; i += 500) {
       const chunk = rows.slice(i, i + 500).map((r) => ({
@@ -168,36 +133,47 @@ export async function stageBatch(
         data: r.data as never,
         issues: r.issues as never,
       }));
-      const ins = await db.from("register_import_rows").insert(chunk);
-      if (ins.error) throw new RegisterError("could not stage the rows", 500);
+      const ins2 = await db.from("register_import_rows").insert(chunk);
+      if (ins2.error) throw new RegisterError("could not stage the records", 500);
     }
   } catch (e) {
-    // Staging is not one transaction: close the half-made batch so its files can be staged again.
+    // Staging is not one transaction: close the half-made batch so the payload can be sent again.
     await abandonBatch(db, batchId, { ...a, reason: `Staging failed: ${e instanceof Error ? e.message : "error"}` }).catch(() => undefined);
     throw e;
-  }
-  if (input.saveMappings !== false && input.mappings) {
-    for (const [fileIndex, sheets] of Object.entries(input.mappings)) {
-      const summary = perFile[Number(fileIndex)]?.sheets ?? [];
-      for (const [sheet, mapping] of Object.entries(validMappings(sheets))) {
-        const s = summary.find((x) => x.name === sheet);
-        if (s) await saveMapping(db, source, s.signature, sheet, mapping, a);
-      }
-    }
   }
   return { batch_id: batchId };
 }
 
-/** Remember a mapping for the next file with the same headers (the previous one is archived). */
-export async function saveMapping(db: TenantDb, source: string, signature: string, sheet: string, mapping: SheetMapping, a: Attribution) {
-  await db
-    .from("register_import_mappings")
-    .update({ archived_at: new Date().toISOString(), updated_by: a.actor, changed_via: a.via, change_reason: "Replaced by a newer mapping" })
-    .eq("source", source)
-    .eq("signature", signature)
-    .is("archived_at", null);
-  const { error } = await db.from("register_import_mappings").insert({ source, signature, sheet_name: sheet, mapping: mapping as never, created_by: a.actor, changed_via: a.via });
-  if (error && error.code !== "23505") throw new RegisterError("could not save the mapping", 500);
+/**
+ * Check, then publish whole: nothing is staged while a problem is open. The same payload again
+ * returns the first result; another payload with the same source ids adds only what is new.
+ */
+export async function importPayload(db: TenantDb, payload: RegisterPayload, a: Attribution) {
+  const plan = await planPayload(db, payload);
+  const summary = summarizePlan(plan);
+  if (plan.blocking > 0) return { published: false as const, ...summary };
+  const sha256 = sha256Hex(payloadBytes(payload));
+  const earlier = await duplicates(db, [sha256]);
+  const prior = earlier.get(sha256);
+  if (prior) {
+    const b = await getBatch(db, prior);
+    if (b.status === "published") return { published: true as const, duplicate: true, batch_id: prior, publish: b.publish_result, ...summary };
+    await abandonBatch(db, prior, { ...a, reason: "Replaced by a new import of the same payload" });
+  }
+  const { batch_id } = await stagePayload(db, payload, a);
+  try {
+    const r = await publishBatch(db, batch_id, a);
+    return { published: true as const, batch_id, publish: r, ...summary };
+  } catch (e) {
+    await abandonBatch(db, batch_id, { ...a, reason: "Publish failed" }).catch(() => undefined);
+    throw e;
+  }
+}
+
+async function duplicates(db: TenantDb, hashes: string[]) {
+  const { data, error } = await db.from("register_import_files").select("sha256, batch_id").in("sha256", hashes).is("released_at", null);
+  if (error) throw new RegisterError("could not check earlier imports", 500);
+  return new Map((data ?? []).map((d) => [d.sha256, d.batch_id]));
 }
 
 async function getBatch(db: TenantDb, batchId: string): Promise<DbRegisterImportBatch> {
@@ -375,7 +351,7 @@ export async function retainOriginals(db: TenantDb, batchId: string, a: Attribut
         if (sha256Hex(bytes) !== f.sha256) throw new RegisterError(`${f.file_name}: the staging copy no longer matches its hash`, 500);
         let storagePath: string;
         try {
-          storagePath = (await stageDocumentBytes(db, { bytes, fileName: f.file_name, folder: "import_source", id: f.id })).storagePath;
+          storagePath = (await stageDocumentBytes(db, { bytes, fileName: f.file_name, folder: "import_source", id: f.id, registerPayload: true })).storagePath;
         } catch {
           // Another caller uploaded it first: register the object it put there (if not done yet).
           storagePath = newStoragePath(db, "import_source", f.file_name, f.id);
@@ -391,6 +367,7 @@ export async function retainOriginals(db: TenantDb, batchId: string, a: Attribut
             via: a.via,
             id: f.id,
             expectedSha256: f.sha256,
+            registerPayload: true,
           });
         } catch (e) {
           const { data: again } = await db.from("documents").select("id").eq("id", f.id).maybeSingle();

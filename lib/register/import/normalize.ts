@@ -1,9 +1,9 @@
 // Cells -> staged records, one per spreadsheet row, with the problems found on that row. Pure.
 // Nothing here guesses a value: a cell that cannot be read is left empty and reported.
 import { createHash } from "node:crypto";
-import { classifyInstrument, normalizeLabel, type InstrumentKind } from "@/lib/instruments";
+import { classifyInstrument, INSTRUMENT_KINDS, normalizeLabel, type InstrumentKind } from "@/lib/instruments";
 import { parseDate, parseNumber } from "@/lib/import/columns";
-import type { ColumnMap, Role } from "./layout";
+import type { ColumnMap, Role } from "./fields";
 import type { OperationKind } from "../ledger";
 
 export interface RowIssue {
@@ -144,9 +144,11 @@ const NORMALIZE: Record<Role, (get: Getter, issues: RowIssue[]) => Record<string
     if (!code) issues.push({ code: "class_code", message: "no class code" });
     else if (!/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/.test(code)) issues.push({ code: "class_code", message: `class code "${code}" has characters a register code cannot have` });
     const label = text(get("instrument"));
+    // A kind's own name (e.g. "bsa_air") is that kind; anything else is read as a label.
+    const exact = (INSTRUMENT_KINDS as readonly string[]).includes(label ?? "") ? (label as InstrumentKind) : null;
     const m = classifyInstrument(label);
-    const kind: InstrumentKind | null = m.status === "matched" ? m.kind : null;
-    const instrument_status = m.status;
+    const kind: InstrumentKind | null = exact ?? (m.status === "matched" ? m.kind : null);
+    const instrument_status = exact ? "matched" : m.status;
     const created_on = parseDate(get("created_on"));
     if (!created_on) issues.push({ code: "class_created_on", message: "no creation date" });
     const ratioRaw = get("ratio");

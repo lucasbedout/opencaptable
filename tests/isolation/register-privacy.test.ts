@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { syntheticWorkbook } from "@/lib/register/import/synthetic-workbook";
+import { RegisterPayload } from "@/lib/register/import/payload";
+import { syntheticPayload } from "@/lib/register/import/synthetic-payload";
 import { PASSWORD, PEOPLE, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
 import { actor, db, newCompany } from "./register-helpers";
 
@@ -12,12 +13,11 @@ const ADMIN_GETS = [
   "/api/admin/register/setup",
   "/api/admin/register/operations",
   "/api/admin/register/cap-table",
-  "/api/admin/register/import",
   "/api/admin/register/evidence",
   "/api/admin/register/reports?type=cap_table&format=pdf",
   "/api/admin/register/reports?type=journal&format=xlsx",
 ];
-const ADMIN_POSTS = ["/api/admin/register/setup", "/api/admin/register/operations", "/api/admin/register/import", "/api/admin/register/evidence"];
+const ADMIN_POSTS = ["/api/admin/register/setup", "/api/admin/register/operations", "/api/admin/register/evidence"];
 const HOLDER_GETS = ["/api/register/me", "/api/register/me/statement?format=pdf"];
 const TABLES = [
   "shareholder_accounts", "security_classes", "share_pools", "pool_authorizations", "register_operations", "register_lines",
@@ -84,9 +84,9 @@ describe("admin routes need an admin with a verified second factor", () => {
 describe("no login is ever created for a holder", () => {
   it("importing holders with email addresses creates no user and no membership", async () => {
     const company = await newCompany("No Invite SAS");
-    const { stageBatch, publishBatch } = await import("@/lib/register/import/import.server");
+    const { stagePayload, publishBatch } = await import("@/lib/register/import/import.server");
     const d = await db(company);
-    const { batch_id } = await stageBatch(d, { files: [{ name: `export-${tag}.xlsx`, bytes: await syntheticWorkbook() }] }, actor);
+    const { batch_id } = await stagePayload(d, RegisterPayload.parse(syntheticPayload({ label: `no invite ${tag}` })), actor);
     await publishBatch(d, batch_id, actor);
     const svc = serviceClient();
     const { data: accounts } = await svc.from("shareholder_accounts").select("email, user_id").eq("company_id", company);
@@ -107,11 +107,11 @@ describe("scheduled staging expiry", () => {
   });
 
   it("purges expired staging in every company and keeps published originals", async () => {
-    const { stageBatch, publishBatch } = await import("@/lib/register/import/import.server");
+    const { stagePayload, publishBatch } = await import("@/lib/register/import/import.server");
     const { purgeAllExpiredStaging } = await import("@/lib/register/import/expiry.server");
     const [a, b] = [await newCompany("Expiry A SAS"), await newCompany("Expiry B SAS")];
-    const staged = (await stageBatch(await db(a), { files: [{ name: "a.xlsx", bytes: await syntheticWorkbook() }] }, actor)).batch_id;
-    const published = (await stageBatch(await db(b), { files: [{ name: "b.xlsx", bytes: await syntheticWorkbook() }] }, actor)).batch_id;
+    const staged = (await stagePayload(await db(a), RegisterPayload.parse(syntheticPayload({ label: `expiry a ${tag}` })), actor)).batch_id;
+    const published = (await stagePayload(await db(b), RegisterPayload.parse(syntheticPayload({ label: `expiry b ${tag}` })), actor)).batch_id;
     await publishBatch(await db(b), published, actor);
     const r = await purgeAllExpiredStaging(new Date(Date.now() + 30 * 86400_000));
     expect(r.failed).toBe(0);
