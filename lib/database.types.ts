@@ -465,6 +465,7 @@ export type Database = {
           profile_id: string | null
           removed_at: string | null
           removed_by: string | null
+          shareholder_account_id: string | null
         }
         Insert: {
           allocation_id?: string | null
@@ -477,6 +478,7 @@ export type Database = {
           profile_id?: string | null
           removed_at?: string | null
           removed_by?: string | null
+          shareholder_account_id?: string | null
         }
         Update: {
           allocation_id?: string | null
@@ -489,8 +491,16 @@ export type Database = {
           profile_id?: string | null
           removed_at?: string | null
           removed_by?: string | null
+          shareholder_account_id?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "document_links_account_fkey"
+            columns: ["company_id", "shareholder_account_id"]
+            isOneToOne: false
+            referencedRelation: "shareholder_accounts"
+            referencedColumns: ["company_id", "id"]
+          },
           {
             foreignKeyName: "document_links_allocation_fkey"
             columns: ["company_id", "allocation_id"]

@@ -13,6 +13,7 @@ unless they administer that company. Nothing confidential is reachable without a
 | Change log (everyone's before/after) | no | yes | yes | no | no |
 | Documents linked to them | yes, own only | all of the company | yes | no | no |
 | Unlinked documents (statuts, AG minutes, ...) | no | yes | yes | no | no |
+| Documents linked to a shareholder account (register) | no, even their own account | yes | yes | no | no |
 | Own shareholder account (register) | yes, when linked to their login | yes | no | no | no |
 | Other shareholder accounts (names, addresses, birth dates of holders and entities) | no | yes | no | no | no |
 | Own register movements (operations they are party to, their own side only) | yes | yes | no | no | no |

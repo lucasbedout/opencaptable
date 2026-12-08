@@ -295,7 +295,7 @@ async function registerDocument(db: TenantDb, d: {
     // The new version takes over the old one's links, so holders keep seeing the current file.
     const { data: links } = await supabase
       .from("document_links")
-      .select("allocation_id, profile_id, company_fact_id")
+      .select("allocation_id, profile_id, company_fact_id, shareholder_account_id")
       .eq("document_id", d.replacesId)
       .is("removed_at", null);
     if (links?.length) {

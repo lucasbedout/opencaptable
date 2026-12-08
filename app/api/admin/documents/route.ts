@@ -4,7 +4,8 @@
 //           and archivedCount
 //   POST /api/admin/documents { action: "prepare", folder, fileName }               -> signed upload URL
 //   POST /api/admin/documents { action: "finalize", path, folder, fileName, title?, note?, replacesId?, link? }
-//   POST /api/admin/documents { action: "link", documentId, allocationId | profileId | companyFactId }
+//   POST /api/admin/documents { action: "link", documentId, allocationId | profileId | companyFactId | shareholderAccountId }
+//        (an account link is admin-only: holders never read a document through it)
 //   POST /api/admin/documents { action: "unlink", linkId }
 //   POST /api/admin/documents { action: "archive" | "unarchive", documentId }   (owner only)
 // Admin actions apply directly (admins are the approvers). Every one is audited by DB triggers.
@@ -21,13 +22,14 @@ import { kickWebhooks } from "@/lib/webhooks/kick.server";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-type Target = { allocation_id?: string; profile_id?: string; company_fact_id?: string };
+type Target = { allocation_id?: string; profile_id?: string; company_fact_id?: string; shareholder_account_id?: string };
 
 function targetFrom(body: Record<string, unknown>): Target | null {
   const keys: [string, keyof Target][] = [
     ["allocationId", "allocation_id"],
     ["profileId", "profile_id"],
     ["companyFactId", "company_fact_id"],
+    ["shareholderAccountId", "shareholder_account_id"],
   ];
   const found = keys.filter(([k]) => typeof body[k] === "string" && UUID_RE.test(body[k] as string));
   if (found.length !== 1) return null;
@@ -36,7 +38,7 @@ function targetFrom(body: Record<string, unknown>): Target | null {
 
 async function addLink(supabase: TenantDb, documentId: string, target: Target, actor: string) {
   let q = supabase.from("document_links").select("id").eq("document_id", documentId).is("removed_at", null);
-  for (const col of ["allocation_id", "profile_id", "company_fact_id"] as const) {
+  for (const col of ["allocation_id", "profile_id", "company_fact_id", "shareholder_account_id"] as const) {
     q = target[col] ? q.eq(col, target[col]!) : q.is(col, null);
   }
   const { data: existing } = await q.maybeSingle();
