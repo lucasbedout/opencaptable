@@ -84,12 +84,16 @@ counter cannot be reached (database down) the call is refused (fail closed) with
   `list_holders` and the admin screen agree.
 - Vesting is never invented. A grant vests by its own terms or by the company's recorded
   `default_vesting` fact. Without either, tools report `vesting: "not recorded"` and `vested: null`.
-- `create_grant` / `import_grant` require the vesting: `vesting_template` (`standard_4y_1y`,
-  `backloaded_10_20_30_40`, `3y_1y`, `none` = fully vested at grant, `company_default` when one is
-  recorded) or `cliff_months` + `vesting_months` (+ `vesting_yearly_pct`). The terms are stored on the
+- `create_grant` / `import_grant` require the vesting: `vesting_template` (the admin form templates
+  of `lib/vesting-templates.ts`: `standard_4y_1y_cliff`, `backloaded_4y_10_20_30_40`, `3y_1y_cliff`,
+  `no_vesting` = fully vested at grant, `custom` with the terms; or `company_default` when one is
+  recorded) or `cliff_months` + `vesting_months` (+ `vesting_yearly_pct`; 0 months and 0 cliff = no
+  vesting). `record_exercise` / `set_pending_exercise` on a grant without recorded vesting warn that
+  the vested check could not be made; a departure on such a grant shows "cannot be computed" for the
+  forfeiture in Drafted changes. The terms are stored on the
   grant. A BSA needs `subscription_price` (0 only when given).
 - Bounds (`lib/validation.ts`, shared with the CSV import and the admin routes): share counts 1 to
-  2,147,483,647; dates 1900-01-01 to 2100-12-31; vesting and cliff 0 to 240 months, cliff at most the
+  2,147,483,647; dates 1900-01-01 to 2100-12-31; vesting and cliff 0 to 120 months, cliff at most the
   length, yearly % each 0 to 100 summing to 100; strike, share price and FMV at most 1,000,000 per
   share; valuation at most 1e13. A grant larger than the pool left or the fully diluted count is a
   warning, not an error. A new grant to a holder with a departure date is flagged in the warnings and

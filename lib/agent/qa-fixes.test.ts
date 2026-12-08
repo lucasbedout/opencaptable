@@ -394,7 +394,7 @@ describe("coordinator follow-ups: strike tier warning, vesting length change", (
           : { data: null, error: null };
     const p = await previewTool(
       "create_grant",
-      { email: "casey@acme.test", shares: 100, equity_type: "BSPCE", grant_date: "2025-01-01", strike_price: 0.5, vesting_template: "standard_4y_1y", source_document: "letter", reason: "QA" },
+      { email: "casey@acme.test", shares: 100, equity_type: "BSPCE", grant_date: "2025-01-01", strike_price: 0.5, vesting_template: "standard_4y_1y_cliff", source_document: "letter", reason: "QA" },
       { agent: agent() }
     );
     expect(p.warnings ?? []).toEqual([]);

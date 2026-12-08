@@ -39,8 +39,9 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 vi.mock("@/lib/company-facts.server", async () => {
-  const { defaultCompanyFacts } = await import("@/lib/default-facts");
-  return { getCompanyFacts: async () => defaultCompanyFacts() };
+  // A recorded default vesting: the vested check needs a known schedule (no code fallback).
+  const { factsWithRecordedVesting } = await import("@/lib/test/facts-fixture");
+  return { getCompanyFacts: async () => factsWithRecordedVesting() };
 });
 
 import { findTool, TOOLS, ToolError } from "./tools";

@@ -4,6 +4,7 @@ import type { Allocation, EquityType } from "@/lib/calculations";
 import { calculateAllocation, parseDateOnly, resolveTerms, todayUTC, vestedSharesAt } from "@/lib/calculations";
 import type { CompanyFacts, VestingTerms } from "@/lib/company-facts";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
+import { effectiveVesting, grantVestingFromRow, vestingForApi, type EffectiveVesting, type VestingApi } from "@/lib/vesting";
 
 export interface ApiAllocation {
   id: string;
@@ -135,8 +136,11 @@ export function apiToAllocation(a: ApiAllocation): Allocation {
 export interface GrantPosition {
   /** Shares on the grant letter. */
   granted: number;
-  /** Vested today (stops at the departure date). Exercised shares always count as vested. */
-  vested: number;
+  /**
+   * Vested today (stops at the departure date). Exercised shares always count as vested.
+   * Null when the grant's vesting is not recorded: no vested figure is invented.
+   */
+  vested: number | null;
   exercised: number;
   lapsed: number;
   /** Unvested shares lost at a past departure date. */
@@ -144,15 +148,21 @@ export interface GrantPosition {
   /** Still held and not exercised: granted - lapsed - forfeited - exercised. */
   remaining: number;
   terminationDate: string | null;
+  /** How the grant vests (with its source), or not recorded. */
+  vesting: EffectiveVesting;
+  vestingApi: VestingApi;
 }
 
 export function grantPosition(row: DbAllocation, facts: CompanyFacts, now: Date = todayUTC()): GrantPosition {
   const calc = calculateAllocation(apiToAllocation(dbToApi(row)), facts, now);
+  const vesting = effectiveVesting(grantVestingFromRow(row), facts);
   const lapsed = row.lapsed_shares ?? 0;
   const forfeited = Math.max(0, row.shares - lapsed - calc.shares);
   return {
+    vesting,
+    vestingApi: vestingForApi(vesting),
     granted: row.shares,
-    vested: calc.vestedShares,
+    vested: vesting.recorded ? calc.vestedShares : null,
     exercised: calc.exercisedShares,
     lapsed,
     forfeited,
@@ -167,12 +177,17 @@ export interface TerminationImpact {
   shares: number;
   terminationBefore: string | null;
   terminationAfter: string | null;
-  /** Vested on the departure date (all held shares when the date is cleared). */
-  vestedAtTermination: number;
-  /** Unvested shares that stop vesting and are forfeited on that date. */
-  forfeited: number;
-  /** Forfeited before the change (0 when no date was set). */
-  forfeitedBefore: number;
+  /**
+   * Vested on the departure date (all held shares when the date is cleared). Null when the grant's
+   * vesting is not recorded: the forfeiture cannot be computed and no figure is invented.
+   */
+  vestedAtTermination: number | null;
+  /** Unvested shares that stop vesting and are forfeited on that date. Null: vesting not recorded. */
+  forfeited: number | null;
+  /** Forfeited before the change (0 when no date was set). Null: vesting not recorded. */
+  forfeitedBefore: number | null;
+  /** False when the grant has no vesting terms and the company no recorded default. */
+  vestingRecorded: boolean;
 }
 
 type TerminationGrant = Pick<
@@ -180,7 +195,7 @@ type TerminationGrant = Pick<
   "id" | "shares" | "grant_date" | "vesting_start_date" | "cliff_months" | "vesting_months" | "vesting_yearly_pct" | "lapsed_shares" | "termination_date"
 >;
 
-function forfeitedAt(grant: TerminationGrant, date: string | null, defaults: VestingTerms): { vested: number; forfeited: number } {
+function forfeitedAt(grant: TerminationGrant, date: string | null, defaults: VestingTerms | null): { vested: number; forfeited: number } {
   const held = grant.shares - (grant.lapsed_shares ?? 0);
   if (!date) return { vested: held, forfeited: 0 };
   const terms = resolveTerms(
@@ -200,17 +215,27 @@ function forfeitedAt(grant: TerminationGrant, date: string | null, defaults: Ves
   return { vested, forfeited: Math.max(0, held - vested) };
 }
 
-export function terminationImpact(grant: TerminationGrant, terminationAfter: string | null, defaults: VestingTerms): TerminationImpact {
+export function terminationImpact(grant: TerminationGrant, terminationAfter: string | null, defaults: VestingTerms | null): TerminationImpact {
+  const base = { grantId: grant.id, shares: grant.shares, terminationBefore: grant.termination_date ?? null, terminationAfter };
+  // No recorded schedule: what vested on the departure date is unknown. Say so, invent nothing.
+  if (!effectiveVesting(grantVestingFromRow(grant), { defaultVesting: defaults }).recorded) {
+    const held = grant.shares - (grant.lapsed_shares ?? 0);
+    return {
+      ...base,
+      vestedAtTermination: terminationAfter ? null : held,
+      forfeited: terminationAfter ? null : 0,
+      forfeitedBefore: grant.termination_date ? null : 0,
+      vestingRecorded: false,
+    };
+  }
   const after = forfeitedAt(grant, terminationAfter, defaults);
   const before = forfeitedAt(grant, grant.termination_date ?? null, defaults);
   return {
-    grantId: grant.id,
-    shares: grant.shares,
-    terminationBefore: grant.termination_date ?? null,
-    terminationAfter,
+    ...base,
     vestedAtTermination: after.vested,
     forfeited: after.forfeited,
     forfeitedBefore: before.forfeited,
+    vestingRecorded: true,
   };
 }
 

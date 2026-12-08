@@ -98,7 +98,7 @@ describe("formatChange", () => {
         args: { termination_date: "2025-07-01" },
         preview: { before: [{ id: G, termination_date: null }], after: [{ id: G, termination_date: "2025-07-01" }] },
         impact: [
-          { grantId: G, shares: 4800, terminationBefore: null, terminationAfter: "2025-07-01", vestedAtTermination: 1800, forfeited: 3000, forfeitedBefore: 0 },
+          { grantId: G, shares: 4800, terminationBefore: null, terminationAfter: "2025-07-01", vestedAtTermination: 1800, forfeited: 3000, forfeitedBefore: 0, vestingRecorded: true },
         ],
       },
       refs,
@@ -110,6 +110,25 @@ describe("formatChange", () => {
     expect(text).toContain("Alice Martin: 4,800 BSPCE: unvested forfeited|0|3,000 of 4,800");
     expect(text).toContain("Alice Martin: 4,800 BSPCE: vested at departure|null|1,800");
     expect(text).toContain("Total unvested forfeited (back to the pool)|0|3,000");
+  });
+
+  it("set_termination on a grant without recorded vesting: forfeiture cannot be computed", () => {
+    const out = formatChange(
+      {
+        tool: "set_termination",
+        args: { termination_date: "2025-07-01" },
+        preview: {},
+        impact: [
+          { grantId: G, shares: 4800, terminationBefore: null, terminationAfter: "2025-07-01", vestedAtTermination: null, forfeited: null, forfeitedBefore: 0, vestingRecorded: false },
+        ],
+      },
+      refs,
+      fmt
+    );
+    const text = allText(out.rows);
+    expect(text).toContain("Alice Martin: 4,800 BSPCE: unvested forfeited|0|cannot be computed: vesting not recorded");
+    expect(text).toContain("Alice Martin: 4,800 BSPCE: vested at departure|null|cannot be computed: vesting not recorded");
+    expect(text).toContain("Total unvested forfeited (back to the pool)|0|cannot be computed: vesting not recorded");
   });
 
   it("set_termination without impact still shows Before / After per grant", () => {

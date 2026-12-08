@@ -5,7 +5,8 @@ import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defaults";
 import type { ImportRow } from "./columns";
 import { checkDate, checkShareCount, normalizeName } from "@/lib/validation";
-import { COMPANY_DEFAULT_TEMPLATE, recordedDefaultVesting, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
+import { COMPANY_DEFAULT_TEMPLATE, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
+import { recordedDefaultVesting } from "@/lib/vesting";
 
 export const STRIKE_REQUIRED = "Strike price required: the file has none and no strike tiers are set for this company";
 export const STRIKE_ZERO = "Strike price required: the strike must be greater than 0";

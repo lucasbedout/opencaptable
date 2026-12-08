@@ -49,6 +49,7 @@ import {
   normalizeText,
 } from "@/lib/validation";
 import { factsForAgent, resolveNewGrantVesting, VESTING_TEMPLATE_NAMES } from "./vesting-arg";
+import { effectiveVesting, grantVestingFromRow } from "@/lib/vesting";
 import { grantFigures, holderTotals } from "./holder-figures";
 import { missingFactsWarning } from "@/lib/missing-facts";
 import { grantName } from "@/lib/id-labels";
@@ -568,9 +569,10 @@ function summarizeHolder(profile: Pick<Holder, "id" | "email" | "full_name">, ro
     const api = dbToApi(r);
     if (r.cancelled_at) return { ...api, vestedShares: 0, vesting: null, position: null };
     const f = grantFigures(r, facts, now);
+    // lib/vesting.ts: recorded terms with their source, or { recorded: false }. Never a code fallback.
     if (!f.vesting_recorded)
-      return { ...api, vestedShares: null, vesting: "not recorded", position: f, effectiveTerms: null, cliffDate: null, vestingEndDate: null };
-    const c = calculateAllocation({ ...apiToAllocation(api), scheduleRecorded: true }, facts, now);
+      return { ...api, vestedShares: null, vesting: f.vesting, position: f, effectiveTerms: null, cliffDate: null, vestingEndDate: null };
+    const c = calculateAllocation(apiToAllocation(api), facts, now);
     if (c.nextVestingMilestone && (!next || c.nextVestingMilestone < next)) next = c.nextVestingMilestone;
     return {
       ...api,
@@ -593,6 +595,16 @@ function summarizeHolder(profile: Pick<Holder, "id" | "email" | "full_name">, ro
     next_vesting: next ? toDateOnly(next) : null,
     grants,
   };
+}
+
+export const VESTING_UNKNOWN_FOR_EXERCISE =
+  "Vesting not recorded for this grant: the shares could not be checked against what was vested. Set it first with update_grant (cliff_months, vesting_months, vesting_yearly_pct).";
+
+/** Shares of a grant vested on a date, or null when its vesting is not recorded (never a code default). */
+function vestedOn(row: DbAllocation, facts: CompanyFacts, at: Date): number | null {
+  const v = effectiveVesting(grantVestingFromRow(row), facts);
+  if (!v.recorded) return null;
+  return vestedSharesAt(apiToAllocation(dbToApi(row)), v.terms, at);
 }
 
 function duplicateKey(g: Pick<ApiAllocation, "equityType" | "shares">, userId: string) {
@@ -634,8 +646,8 @@ const GRANT_FIELDS = {
   },
   status: { type: "string", enum: ["signed", "promised"], description: "signed = executed document; promised = committed, not yet signed." },
   grant_reference: { type: "string", description: "Tranche / plan name, e.g. 'BSA 2026-2'." },
-  cliff_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Cliff in months (0 to 240, at most vesting_months)." },
-  vesting_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Total vesting length in months (0 to 240; 0 = no vesting, fully vested at grant)." },
+  cliff_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Cliff in months (0 to 120, at most vesting_months)." },
+  vesting_months: { type: "integer", minimum: 0, maximum: MAX_VESTING_MONTHS, description: "Total vesting length in months (0 to 120; 0 = no vesting, fully vested at grant, cliff 0)." },
   vesting_yearly_pct: {
     type: "array",
     items: { type: "number", minimum: 0, maximum: 100 },
@@ -649,7 +661,7 @@ const NEW_GRANT_VESTING = {
     type: "string",
     enum: VESTING_TEMPLATE_NAMES,
     description:
-      "Vesting of the grant, as an alternative to cliff_months / vesting_months / vesting_yearly_pct: standard_4y_1y (4 years, 1-year cliff, linear; the most common), backloaded_10_20_30_40, 3y_1y, none (fully vested at grant), company_default (the company's recorded default_vesting). " +
+      "Vesting of the grant, as an alternative to cliff_months / vesting_months / vesting_yearly_pct: standard_4y_1y_cliff (4 years, 1-year cliff, linear; the most common), backloaded_4y_10_20_30_40, 3y_1y_cliff, no_vesting (fully vested at grant), custom (with cliff_months / vesting_months / vesting_yearly_pct), company_default (the company's recorded default_vesting). " +
       "Required unless the terms are passed: nothing is defaulted.",
   },
 };
@@ -840,7 +852,8 @@ const TOOL_DEFS: ToolDef[] = [
           lapsed_shares: t.lapsed_shares,
           forfeited_shares: t.forfeited_shares,
           remaining_shares: t.remaining_shares,
-          vesting: t.vesting,
+          grants_without_vesting: t.grants_without_vesting,
+          vesting: t.vesting_note,
         };
       });
     },
@@ -1255,7 +1268,7 @@ const TOOL_DEFS: ToolDef[] = [
             signature_date: { ...GRANT_FIELDS.signature_date, type: ["string", "null"], description: "Date the holder signed. null clears." },
             grant_reference: { ...GRANT_FIELDS.grant_reference, type: ["string", "null"], description: "Tranche / plan name. null clears." },
             cliff_months: { ...GRANT_FIELDS.cliff_months, type: ["integer", "null"], description: "Per-grant cliff. null = company default." },
-            vesting_months: { ...GRANT_FIELDS.vesting_months, minimum: 1, type: ["integer", "null"], description: "Per-grant vesting length (1 to 240). null = company default." },
+            vesting_months: { ...GRANT_FIELDS.vesting_months, type: ["integer", "null"], description: "Per-grant vesting length (0 to 120; 0 = no vesting). null = company default." },
             vesting_yearly_pct: { ...GRANT_FIELDS.vesting_yearly_pct, type: ["array", "null"], description: "Per-year vesting %; [] = linear; null = company default." },
             termination_date: { ...DATE, type: ["string", "null"], description: "Vesting stops at this date. null clears." },
           },
@@ -1295,7 +1308,7 @@ const TOOL_DEFS: ToolDef[] = [
         ["vesting_months", "vesting_months"],
       ] as const) {
         if (has(c, argKey))
-          patch[col] = c[argKey] === null ? null : numArg(c, argKey, { required: true, integer: true, min: argKey === "cliff_months" ? 0 : 1, max: MAX_VESTING_MONTHS });
+          patch[col] = c[argKey] === null ? null : numArg(c, argKey, { required: true, integer: true, min: 0, max: MAX_VESTING_MONTHS });
       }
       if (has(c, "vesting_yearly_pct") && Array.isArray(c.vesting_yearly_pct)) {
         const bounds = checkVestingBounds({ yearlyPercentages: c.vesting_yearly_pct as number[] });
@@ -1531,10 +1544,9 @@ const TOOL_DEFS: ToolDef[] = [
       // Exercising more than was vested at that date is unusual (early exercise): allowed, but flagged.
       const warnings: string[] = [];
       if (exercised > 0 && exercise_date) {
-        const facts = await getCompanyFacts(companyId());
-        const alloc = apiToAllocation(dbToApi(current));
-        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), parseDateOnly(exercise_date));
-        if (exercised > vestedThen)
+        const vestedThen = vestedOn(current, await getCompanyFacts(companyId()), parseDateOnly(exercise_date));
+        if (vestedThen === null) warnings.push(VESTING_UNKNOWN_FOR_EXERCISE);
+        else if (exercised > vestedThen)
           warnings.push(`${exercised} exercised but only ${vestedThen} were vested on ${exercise_date}. Check the document (early exercise?).`);
       }
 
@@ -1654,11 +1666,10 @@ const TOOL_DEFS: ToolDef[] = [
 
       const warnings: string[] = [];
       if (resolved.state.pendingExerciseShares > 0) {
-        const facts = await getCompanyFacts(companyId());
-        const alloc = apiToAllocation(dbToApi(current));
         const asOf = resolved.state.pendingExerciseDate ? parseDateOnly(resolved.state.pendingExerciseDate) : todayUTC();
-        const vestedThen = vestedSharesAt(alloc, resolveTerms(alloc.vesting, facts.defaultVesting), asOf);
-        if (resolved.state.pendingExerciseShares > vestedThen) {
+        const vestedThen = vestedOn(current, await getCompanyFacts(companyId()), asOf);
+        if (vestedThen === null) warnings.push(VESTING_UNKNOWN_FOR_EXERCISE);
+        else if (resolved.state.pendingExerciseShares > vestedThen) {
           warnings.push(
             `${resolved.state.pendingExerciseShares} shares are pending exercise but only ${vestedThen} were vested on ${toDateOnly(asOf)}. Check the document.`
           );

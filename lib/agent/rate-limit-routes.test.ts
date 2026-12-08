@@ -39,7 +39,7 @@ describe("rate limiter unavailable", () => {
 
   it("REST: 503 + Retry-After + error unavailable", async () => {
     box.outcome = "unavailable";
-    const r = await rest.POST(new Request("https://app.test/api/agent/get_cap_table", { method: "POST", body: "{}" }), params);
+    const r = (await rest.POST(new Request("https://app.test/api/agent/get_cap_table", { method: "POST", body: "{}" }), params))!;
     expect(r.status).toBe(503);
     expect(r.headers.get("Retry-After")).toBe("5");
     expect((await r.json()).error).toBe("unavailable");

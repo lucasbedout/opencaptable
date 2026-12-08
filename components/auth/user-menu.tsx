@@ -71,10 +71,6 @@ export function UserMenu({ user, profile }: UserMenuProps) {
     }
   };
 
-  // Server-side sign out (/logout clears the session cookies even if the browser auth client is stuck).
-  const handleSignOut = () => {
-    window.location.assign("/logout");
-  };
 
   return (
     <div className="relative" ref={menuRef}>
@@ -178,13 +174,14 @@ export function UserMenu({ user, profile }: UserMenuProps) {
               </>
             )}
 
-            <button
-              onClick={handleSignOut}
+            {/* A plain link to the server route: no client auth call, nothing that can hang. */}
+            <a
+              href="/logout"
               className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors text-destructive"
             >
               <LogOut className="h-4 w-4" />
               Sign out
-            </button>
+            </a>
           </div>
         </div>
       )}

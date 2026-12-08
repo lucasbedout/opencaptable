@@ -5,7 +5,7 @@ import type { CompanyFacts } from "@/lib/company-facts";
 import type { DbAllocation } from "@/lib/database.types";
 import { grantPosition } from "@/lib/allocations";
 import { todayUTC } from "@/lib/calculations";
-import { grantVestingLabel, grantVestingRecorded } from "./vesting-arg";
+import { describeEffectiveVesting, type VestingApi } from "@/lib/vesting";
 
 export interface GrantFigures {
   /** Shares on the grant letter. */
@@ -21,23 +21,24 @@ export interface GrantFigures {
   /** Held: granted - lapsed - forfeited (exercised shares stay held). */
   held: number;
   vesting_recorded: boolean;
-  /** "4 years, 1-year cliff, linear" or "not recorded". */
-  vesting: string;
+  /** "4 years, 1-year cliff, linear" or "Vesting not recorded". */
+  vesting_label: string;
+  vesting: VestingApi;
 }
 
 export function grantFigures(row: DbAllocation, facts: CompanyFacts, now: Date = todayUTC()): GrantFigures {
   const p = grantPosition(row, facts, now);
-  const recorded = grantVestingRecorded(row, facts);
   return {
     granted: p.granted,
-    vested: recorded ? p.vested : null,
+    vested: p.vesting.recorded ? p.vested : null,
     exercised: p.exercised,
     lapsed: p.lapsed,
     forfeited: p.forfeited,
     remaining: p.remaining,
     held: p.granted - p.lapsed - p.forfeited,
-    vesting_recorded: recorded,
-    vesting: grantVestingLabel(row, facts),
+    vesting_recorded: p.vesting.recorded,
+    vesting_label: describeEffectiveVesting(p.vesting),
+    vesting: p.vestingApi,
   };
 }
 
@@ -54,7 +55,8 @@ export interface HolderTotals {
   remaining_shares: number;
   /** Active grants whose vesting is not recorded. */
   grants_without_vesting: number;
-  vesting: string | null;
+  /** "Vesting not recorded on N grant(s)", or null when every active grant's vesting is recorded. */
+  vesting_note: string | null;
 }
 
 /** Totals of a holder's ACTIVE (not cancelled) grants. */
@@ -72,6 +74,6 @@ export function holderTotals(rows: DbAllocation[], facts: CompanyFacts, now: Dat
     forfeited_shares: sum((g) => g.forfeited),
     remaining_shares: sum((g) => g.remaining),
     grants_without_vesting: missing,
-    vesting: missing ? `vesting not recorded on ${missing} grant(s)` : null,
+    vesting_note: missing ? `Vesting not recorded on ${missing} grant(s)` : null,
   };
 }

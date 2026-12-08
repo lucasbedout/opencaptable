@@ -37,6 +37,9 @@ import { formatAmount } from "@/lib/pending-exercise";
 import { formatDateOnly, todayLocalDateOnly } from "@/lib/date-only";
 import type { PoolUsage } from "@/lib/company-facts-pool";
 import { STRIKE_PRICE_REQUIRED, strikeTiersConfigured, tierStrikeFor } from "@/lib/vesting-defaults";
+import { preselectedVesting, templateForTerms } from "@/lib/vesting-templates";
+import type { VestingApi } from "@/lib/vesting";
+import { VestingFields, vestingChoiceError, vestingRequestBody, type VestingChoice } from "@/components/admin/vesting-fields";
 
 interface AdminClientProps {
   user: User;
@@ -63,7 +66,9 @@ interface AdminAllocation {
   pendingExerciseNote: string | null;
   pendingExerciseAmount: number;
   terminationDate: string | null;
-  vestedShares: number;
+  /** Null when the grant's vesting is not recorded. */
+  vestedShares: number | null;
+  vesting: VestingApi;
   exercisedShares: number;
   lapsedShares: number;
   forfeitedShares: number;
@@ -106,6 +111,15 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   // True once the admin typed a strike: a later grant date change no longer overwrites it.
   const [strikeEdited, setStrikeEdited] = useState(false);
   const hasStrikeTiers = strikeTiersConfigured(facts);
+  // Vesting: the company's recorded default is preselected, else the standard template.
+  const initialVesting = (): VestingChoice => preselectedVesting(facts.defaultVesting);
+  const [allocationVesting, setAllocationVesting] = useState<VestingChoice>(initialVesting);
+  const [memberVesting, setMemberVesting] = useState<VestingChoice>(initialVesting);
+  // "Set vesting" dialog for one existing grant.
+  const [vestingEdit, setVestingEdit] = useState<{ id: string; label: string; choice: VestingChoice } | null>(null);
+  const [vestingSaving, setVestingSaving] = useState(false);
+  const [vestingError, setVestingError] = useState<string | null>(null);
+  const withoutVesting = allocations.filter((a) => !a.vesting?.recorded);
 
   // Add member form state
   const [showAddMemberForm, setShowAddMemberForm] = useState(false);
@@ -155,6 +169,11 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMember.fullName || !newMember.email || !newMember.shares || !newMember.vestingStartDate) return;
+    const memberVestingError = vestingChoiceError(memberVesting);
+    if (memberVestingError) {
+      setAddMemberError(memberVestingError);
+      return;
+    }
 
     setAddingMember(true);
     setAddMemberError(null);
@@ -170,6 +189,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           shares: parseInt(newMember.shares, 10),
           vestingStartDate: newMember.vestingStartDate,
           strikePrice: newMember.strikePrice.trim() === "" ? undefined : parseFloat(newMember.strikePrice),
+          vesting: vestingRequestBody(memberVesting),
         }),
       });
 
@@ -187,6 +207,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           strikePrice: tierStrikeFor(todayLocalDateOnly(), facts)?.toString() ?? "",
         });
         setMemberStrikeEdited(false);
+        setMemberVesting(initialVesting());
         setShowAddMemberForm(false);
         fetchMembers();
         fetchAllocations();
@@ -263,6 +284,11 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
       alert(STRIKE_PRICE_REQUIRED);
       return;
     }
+    const allocationVestingError = vestingChoiceError(allocationVesting);
+    if (allocationVestingError) {
+      alert(allocationVestingError);
+      return;
+    }
 
     setAddingAllocation(true);
     try {
@@ -277,6 +303,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           strikePrice: newAllocation.strikePrice.trim() === "" ? undefined : strikeValue,
           status: newAllocation.status,
           grantReference: newAllocation.grantReference || null,
+          vesting: vestingRequestBody(allocationVesting),
         }),
       });
 
@@ -291,6 +318,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           grantReference: "",
         });
         setStrikeEdited(false);
+        setAllocationVesting(initialVesting());
         setShowAddForm(false);
         fetchAllocations();
       } else {
@@ -302,6 +330,51 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
       alert("Failed to add allocation");
     } finally {
       setAddingAllocation(false);
+    }
+  };
+
+  const openVestingEdit = (a: AdminAllocation) => {
+    setVestingError(null);
+    const current = a.vesting?.recorded
+      ? { cliffMonths: a.vesting.cliffMonths, totalMonths: a.vesting.totalMonths, yearlyPercentages: a.vesting.yearlyPercentages }
+      : null;
+    const choice = current
+      ? {
+          templateId: templateForTerms(current),
+          custom: {
+            cliffMonths: String(current.cliffMonths),
+            totalMonths: String(current.totalMonths),
+            yearlyPercentages: current.yearlyPercentages.join("/"),
+          },
+        }
+      : initialVesting();
+    setVestingEdit({
+      id: a.id,
+      label: `${a.user?.fullName || a.user?.email || "Unknown"} · ${formatNumber(a.shares)} ${a.equityType}${a.grantReference ? ` (${a.grantReference})` : ""}`,
+      choice,
+    });
+  };
+
+  const saveVestingEdit = async () => {
+    if (!vestingEdit) return;
+    const invalid = vestingChoiceError(vestingEdit.choice);
+    if (invalid) return setVestingError(invalid);
+    setVestingSaving(true);
+    setVestingError(null);
+    try {
+      const response = await fetch("/api/admin/allocations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: vestingEdit.id, vesting: vestingRequestBody(vestingEdit.choice) }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not set the vesting");
+      setVestingEdit(null);
+      fetchAllocations();
+    } catch (error) {
+      setVestingError(error instanceof Error ? error.message : "Could not set the vesting");
+    } finally {
+      setVestingSaving(false);
     }
   };
 
@@ -623,6 +696,10 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                       </div>
                     </div>
 
+                    <div className="mt-4">
+                      <VestingFields idPrefix="member-vesting" value={memberVesting} onChange={setMemberVesting} />
+                    </div>
+
                     {/* Defaults info */}
                     <div className="mt-3 p-2 rounded bg-muted/50 text-xs text-muted-foreground">
                       Defaults: BSA type, status signed. The strike comes from the company&apos;s strike tier for the date unless you enter one. The member can log in via magic link at {brand.appUrl.replace(/^https?:\/\//, "")}.
@@ -928,6 +1005,11 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                         </select>
                       </div>
 
+                      {/* Vesting */}
+                      <div className="col-span-2 md:col-span-3">
+                        <VestingFields idPrefix="allocation-vesting" value={allocationVesting} onChange={setAllocationVesting} />
+                      </div>
+
                       {/* Grant Reference */}
                       <div className="md:col-span-2">
                         <label className="text-xs font-medium text-muted-foreground">
@@ -967,6 +1049,42 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                     </div>
                   </form>
                 </motion.div>
+              )}
+
+              {!allocationsLoading && withoutVesting.length > 0 && (
+                <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">
+                  <span>
+                    {withoutVesting.length} grant{withoutVesting.length === 1 ? " has" : "s have"} no vesting: set it.
+                    Until then the holder sees &quot;Vesting not recorded&quot; and no vested figure.
+                  </span>
+                  <Button size="sm" variant="outline" onClick={() => openVestingEdit(withoutVesting[0])}>
+                    Set vesting
+                  </Button>
+                </div>
+              )}
+
+              {vestingEdit && (
+                <div className="mb-4 rounded-lg border border-primary/20 bg-primary/5 p-4" role="dialog" aria-label="Set vesting">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="font-medium">Set vesting: {vestingEdit.label}</h4>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setVestingEdit(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                  <div className="max-w-xl space-y-3">
+                    <VestingFields
+                      idPrefix="edit-vesting"
+                      value={vestingEdit.choice}
+                      onChange={(choice) => setVestingEdit({ ...vestingEdit, choice })}
+                    />
+                    {vestingError && <p className="text-sm text-destructive">{vestingError}</p>}
+                    <p className="text-xs text-muted-foreground">The change is recorded in the activity log with your name.</p>
+                    <Button size="sm" onClick={saveVestingEdit} disabled={vestingSaving}>
+                      {vestingSaving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                      Save vesting
+                    </Button>
+                  </div>
+                </div>
               )}
 
               {allocationsLoading ? (
@@ -1049,7 +1167,30 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                             </span>
                           </td>
                           <td className="py-2 px-3 text-right">
-                            <span className="text-sm">{formatNumber(allocation.vestedShares)}</span>
+                            {allocation.vestedShares === null ? (
+                              <button
+                                type="button"
+                                onClick={() => openVestingEdit(allocation)}
+                                className="text-xs text-amber-700 dark:text-amber-300 underline underline-offset-2"
+                                title="No vesting terms on this grant and no company default. Click to set it."
+                              >
+                                Vesting not recorded
+                              </button>
+                            ) : (
+                              <>
+                                <span className="text-sm">{formatNumber(allocation.vestedShares)}</span>
+                                <p className="text-xs text-muted-foreground">
+                                  <button
+                                    type="button"
+                                    onClick={() => openVestingEdit(allocation)}
+                                    className="hover:underline"
+                                    title="Change this grant's vesting"
+                                  >
+                                    {allocation.vesting.label}
+                                  </button>
+                                </p>
+                              </>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-right">
                             <span className="text-sm">{formatNumber(allocation.exercisedShares)}</span>
@@ -1140,7 +1281,10 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                           {formatNumber(allocations.reduce((sum, a) => sum + a.shares, 0))}
                         </td>
                         <td className="py-2 px-3 text-right text-sm font-medium">
-                          {formatNumber(allocations.reduce((sum, a) => sum + a.vestedShares, 0))}
+                          {formatNumber(allocations.reduce((sum, a) => sum + (a.vestedShares ?? 0), 0))}
+                          {withoutVesting.length > 0 && (
+                            <p className="text-xs font-normal text-muted-foreground">excludes {withoutVesting.length} without vesting</p>
+                          )}
                         </td>
                         <td className="py-2 px-3 text-right text-sm font-medium">
                           {formatNumber(allocations.reduce((sum, a) => sum + a.exercisedShares, 0))}

@@ -37,7 +37,7 @@ function instructions(agent: AgentIdentity, brand: Brand) {
 - Start with get_cap_table: it lists holders, grants, company facts and data-quality warnings.
 ${writes}
 - At most 60 requests per minute per token. Over that the server answers HTTP 429 with Retry-After. HTTP 503 with Retry-After means the service is briefly unavailable: retry.
-- A new grant states its vesting: vesting_template (standard_4y_1y is the most common) or cliff_months + vesting_months. Grants with no recorded vesting report "vesting not recorded" and no vested figure.
+- A new grant states its vesting: vesting_template (standard_4y_1y_cliff is the most common) or cliff_months + vesting_months. Grants with no recorded vesting report "Vesting not recorded" and no vested figure.
 - Only write what a signed document (or a documented commitment, status "promised") states. Every write needs a reason and either source_document (where to find the document) or document_id.
 - Documents: upload the signed file with attach_document, then pass its document_id to the write so the change points to the real file. In approval mode the upload is a draft too: its document_id works in later drafts right away, and applying them applies the upload first. link_document attaches an existing file. search_documents / get_document read them.
 - Holders see the documents linked to their own grants and profile. Never link a document that concerns other people to a holder.

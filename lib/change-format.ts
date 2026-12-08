@@ -271,20 +271,24 @@ function terminationRows(input: ChangeInput, refs: ChangeRefs, fmt: ValueFormat)
     const befores = [...new Set(input.impact.map((i) => i.terminationBefore ?? ""))];
     rows.push(row("Departure date", befores.length === 1 ? date(befores[0] || null) : "differs by grant", date(afterDate)));
     rows.push(row("Leaver type", "not recorded", "not recorded"));
+    // A grant whose vesting is not recorded: the forfeiture cannot be computed (null), never invented.
+    const unknown = "cannot be computed: vesting not recorded";
+    const n = (v: number | null) => (v === null ? unknown : fmt.num(v));
     for (const i of input.impact) {
       const g = refs.grants[i.grantId] ?? `unknown grant ${shortId(i.grantId)}`;
       rows.push(
         row(
           `${g}: unvested forfeited`,
-          fmt.num(i.forfeitedBefore),
-          afterDate ? `${fmt.num(i.forfeited)} of ${fmt.num(i.shares)}` : fmt.num(0)
+          n(i.forfeitedBefore),
+          afterDate ? (i.forfeited === null ? unknown : `${fmt.num(i.forfeited)} of ${fmt.num(i.shares)}`) : fmt.num(0)
         )
       );
-      if (afterDate) rows.push(row(`${g}: vested at departure`, null, fmt.num(i.vestedAtTermination)));
+      if (afterDate) rows.push(row(`${g}: vested at departure`, null, n(i.vestedAtTermination)));
     }
-    const total = input.impact.reduce((s, i) => s + (afterDate ? i.forfeited : 0), 0);
-    const totalBefore = input.impact.reduce((s, i) => s + i.forfeitedBefore, 0);
-    rows.push(row("Total unvested forfeited (back to the pool)", fmt.num(totalBefore), fmt.num(total)));
+    const sum = (vals: (number | null)[]) => (vals.some((v) => v === null) ? null : vals.reduce<number>((s, v) => s + (v ?? 0), 0));
+    const total = sum(input.impact.map((i) => (afterDate ? i.forfeited : 0)));
+    const totalBefore = sum(input.impact.map((i) => i.forfeitedBefore));
+    rows.push(row("Total unvested forfeited (back to the pool)", n(totalBefore), n(total)));
     return rows;
   }
 

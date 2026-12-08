@@ -104,7 +104,7 @@ beforeEach(() => {
 
 describe("manual grant strike (#19 / #43)", () => {
   const grant = (extra: Record<string, unknown>) =>
-    allocationsRoute.POST(post("http://x/api/admin/allocations", { userId: HOLDER, grantDate: "2025-03-01", shares: 100, equityType: "BSPCE", ...extra }));
+    allocationsRoute.POST(post("http://x/api/admin/allocations", { userId: HOLDER, grantDate: "2025-03-01", shares: 100, equityType: "BSPCE", vesting: { template: "standard_4y_1y_cliff" }, ...extra }));
 
   it("refuses an empty strike without strike tiers, and a strike of 0 always", async () => {
     for (const strikePrice of [undefined, 0, "0", ""]) {

@@ -127,7 +127,8 @@ describe("Admin API writes aimed at the other company", () => {
   const attempts: [string, string, () => RequestInit][] = [
     ["PATCH grant status", "/api/admin/allocations", () => ({ method: "PATCH", body: JSON.stringify({ id: GRANTS.globexHelene, status: "promised" }) })],
     ["cancel grant", `/api/admin/allocations?id=${GRANTS.globexHelene}`, () => ({ method: "DELETE" })],
-    ["add grant to their holder", "/api/admin/allocations", () => ({ method: "POST", body: JSON.stringify({ userId: PEOPLE.helene.id, grantDate: "2025-01-01", shares: 5, equityType: "SO" }) })],
+    ["add grant to their holder", "/api/admin/allocations", () => ({ method: "POST", body: JSON.stringify({ userId: PEOPLE.helene.id, grantDate: "2025-01-01", shares: 5, equityType: "SO", strikePrice: 1, vesting: { template: "standard_4y_1y_cliff" } }) })],
+    ["set vesting on their grant", "/api/admin/allocations", () => ({ method: "PATCH", body: JSON.stringify({ id: GRANTS.globexHelene, vesting: { template: "no_vesting" } }) })],
     ["promote their holder", "/api/admin/members", () => ({ method: "PATCH", body: JSON.stringify({ memberId: PEOPLE.igor.id, role: "admin" }) })],
     ["remove their holder", `/api/admin/members?id=${PEOPLE.igor.id}`, () => ({ method: "DELETE" })],
     ["apply their drafted change", "/api/admin/changes", () => ({ method: "POST", body: JSON.stringify({ id: ids.globexChange, action: "apply" }) })],
@@ -147,8 +148,9 @@ describe("Admin API writes aimed at the other company", () => {
   }
   it("Globex data is unchanged afterwards", async () => {
     const svc = serviceClient();
-    const { data: grant } = await svc.from("allocations").select("status, cancelled_at").eq("id", GRANTS.globexHelene).single();
-    expect(grant).toEqual({ status: "signed", cancelled_at: null });
+    const { data: grant } = await svc.from("allocations").select("status, cancelled_at, vesting_months").eq("id", GRANTS.globexHelene).single();
+    expect(grant).toMatchObject({ status: "signed", cancelled_at: null });
+    expect(grant?.vesting_months).not.toBe(0);
     const { data: igor } = await svc.from("company_members").select("role").eq("company_id", GLOBEX).eq("user_id", PEOPLE.igor.id).single();
     expect(igor?.role).toBe("holder");
     const { data: change } = await svc.from("pending_changes").select("status, decided_by").eq("id", ids.globexChange).single();
@@ -170,6 +172,27 @@ describe("Admin API writes aimed at the other company", () => {
     expect(r.status).toBe(200);
     const { data } = await serviceClient().from("company_members").select("company_id").eq("email", email);
     expect(data?.map((d) => d.company_id)).toEqual([ACME]);
+  });
+});
+
+describe("Company default vesting (POST /api/admin/default-vesting)", () => {
+  const body = JSON.stringify({ vesting: { template: "3y_1y_cliff" }, company_id: GLOBEX });
+  it("anon gets 401, holders 403, an admin without a verified authenticator 403", async () => {
+    expect((await appFetch("/api/admin/default-vesting", { method: "POST", body })).status).toBe(401);
+    for (const p of ["acmeHolder", "globexHolder"] as const) {
+      expect((await appFetch("/api/admin/default-vesting", { cookie: cookies[p], method: "POST", body })).status).toBe(403);
+    }
+    expect((await appFetch("/api/admin/default-vesting", { cookie: cookies.acmeAdminNoMfa, method: "POST", body })).status).toBe(403);
+  });
+  it("an Acme admin's default lands in Acme only, even with a Globex cookie and company_id", async () => {
+    const svc = serviceClient();
+    const before = await svc.from("company_facts").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX).eq("key", "default_vesting");
+    const r = await appFetch("/api/admin/default-vesting", { cookie: `${cookies.acmeAdmin}; oct_company=${GLOBEX}`, method: "POST", body });
+    expect(r.status).toBe(200);
+    const after = await svc.from("company_facts").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX).eq("key", "default_vesting");
+    expect(after.count).toBe(before.count);
+    const { data } = await svc.from("company_facts").select("company_id, value, changed_via").eq("id", (await r.json()).fact.id).single();
+    expect(data).toMatchObject({ company_id: ACME, changed_via: "admin-ui", value: { totalMonths: 36 } });
   });
 });
 
@@ -264,10 +287,10 @@ describe("Agent tokens are scoped to their company", () => {
     ["record_exercise", () => ({ grant_id: GRANTS.globexHelene, exercised_shares: 1, exercise_date: "2025-12-01", source_document: "iso test", reason: "iso test" })],
     ["set_pending_exercise", () => ({ grant_id: GRANTS.globexHelene, pending_shares: 1, source_document: "iso test", reason: "iso test" })],
     ["set_termination", () => ({ email: PEOPLE.igor.email, termination_date: "2025-12-01", source_document: "iso test", reason: "iso test" })],
-    ["create_grant", () => ({ email: PEOPLE.igor.email, shares: 1, equity_type: "SO", grant_date: "2025-01-01", vesting_template: "standard_4y_1y", strike_price: 7, source_document: "iso test", reason: "iso test" })],
+    ["create_grant", () => ({ email: PEOPLE.igor.email, shares: 1, equity_type: "SO", grant_date: "2025-01-01", vesting_template: "standard_4y_1y_cliff", strike_price: 7, source_document: "iso test", reason: "iso test" })],
     ["link_document", () => ({ document_id: ids.globexDoc, grant_id: GRANTS.acmeBruno, reason: "iso test" })],
     ["link_document", () => ({ document_id: ids.acmeDoc, grant_id: GRANTS.globexHelene, reason: "iso test" })],
-    ["create_grant", () => ({ email: PEOPLE.bruno.email, shares: 3, equity_type: "BSPCE", grant_date: "2025-01-01", vesting_template: "standard_4y_1y", strike_price: 10, document_id: ids.globexDoc, reason: "iso test", allow_duplicate: true })],
+    ["create_grant", () => ({ email: PEOPLE.bruno.email, shares: 3, equity_type: "BSPCE", grant_date: "2025-01-01", vesting_template: "standard_4y_1y_cliff", strike_price: 10, document_id: ids.globexDoc, reason: "iso test", allow_duplicate: true })],
   ];
   for (const [tool, args] of CROSS) {
     for (const [label, token] of [["approval", () => tokens.acme], ["live", () => tokens.acmeLive]] as const) {
@@ -305,7 +328,7 @@ describe("Agent tokens are scoped to their company", () => {
     const r = await mcp(
       tokens.acme,
       "import_grant",
-      { email, full_name: "Iso Person", shares: 10, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y", strike_price: 10, source_document: "iso test", reason: "iso test" },
+      { email, full_name: "Iso Person", shares: 10, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y_cliff", strike_price: 10, source_document: "iso test", reason: "iso test" },
       { "x-company-id": GLOBEX, "x-company": GLOBEX }
     );
     expect(r.isError).toBe(false);
@@ -315,7 +338,7 @@ describe("Agent tokens are scoped to their company", () => {
   });
 
   it("import_grant is always drafted, even for a live token", async () => {
-    const r = await mcp(tokens.acmeLive, "import_grant", { email: `iso-${randomUUID().slice(0, 8)}@acme.test`, full_name: "Iso Live", shares: 11, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y", strike_price: 10, source_document: "iso test", reason: "iso test" });
+    const r = await mcp(tokens.acmeLive, "import_grant", { email: `iso-${randomUUID().slice(0, 8)}@acme.test`, full_name: "Iso Live", shares: 11, equity_type: "BSPCE", grant_date: "2025-02-01", vesting_template: "standard_4y_1y_cliff", strike_price: 10, source_document: "iso test", reason: "iso test" });
     expect(r.json.status).toBe("pending_approval");
   });
 

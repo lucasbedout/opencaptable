@@ -17,8 +17,8 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 vi.mock("@/lib/company-facts.server", async () => {
-  const { defaultCompanyFacts } = await import("@/lib/default-facts");
-  return { getCompanyFacts: async () => defaultCompanyFacts() };
+  const { factsWithRecordedVesting } = await import("@/lib/test/facts-fixture");
+  return { getCompanyFacts: async () => factsWithRecordedVesting() };
 });
 
 import { previewTool } from "@/lib/agent/approvals";
@@ -62,8 +62,8 @@ describe("a 24-month grant with no yearly table (QA #3)", () => {
     expect((p.after as { grant: { vesting_yearly_pct: number[] } }).grant.vesting_yearly_pct).toEqual([10, 20, 30, 40]);
   });
 
-  it("a 48-month grant without a recorded company default is stored linear, explicitly (nothing borrowed from the code fallback)", async () => {
+  it("a 48-month grant takes the yearly table of the RECORDED company default, stored on the grant", async () => {
     const p = await previewTool("import_grant", { ...bsa, vesting_months: 48 }, { agent });
-    expect((p.after as { grant: { vesting_yearly_pct: number[] | null } }).grant.vesting_yearly_pct).toEqual([]);
+    expect((p.after as { grant: { vesting_yearly_pct: number[] | null } }).grant.vesting_yearly_pct).toEqual([25, 25, 25, 25]);
   });
 });

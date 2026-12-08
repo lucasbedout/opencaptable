@@ -2,6 +2,8 @@ import "server-only";
 import { appConfig } from "@/lib/app-config";
 import type { CompanyFacts } from "@/lib/company-facts";
 import { formatRoundDate } from "@/lib/company-facts";
+import { describeVestingTerms } from "@/lib/vesting-templates";
+import { recordedDefaultVesting } from "@/lib/vesting";
 
 // Context for the AI help chat (app/api/chat). Built at request time from the company facts in the
 // database, so no figure lives in code. Every logged-in employee can read this through the chat:
@@ -11,7 +13,7 @@ export function buildChatContext(facts: CompanyFacts, brand: { companyName: stri
   const { companyName, currency, locale } = brand;
   const money = (n: number) => new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 2 }).format(n);
   const num = (n: number) => new Intl.NumberFormat(locale).format(n);
-  const v = facts.defaultVesting;
+  const v = recordedDefaultVesting(facts);
   const tiers = facts.strikeTiers
     .map((t) => `- ${t.roundName}: ${money(t.strikePrice)}${t.beforeDate ? ` (grants before ${t.beforeDate})` : " (current)"}`)
     .join("\n");
@@ -34,9 +36,11 @@ ${tiers || "- Not recorded yet"}
 ${rounds || "- Not recorded yet"}
 
 ## Default vesting schedule
-- ${v.totalMonths} months in total, ${v.cliffMonths}-month cliff
-- Share vesting each year: ${v.yearlyPercentages.map((p, i) => `year ${i + 1}: ${p}%`).join(", ")}
-- A grant can have its own schedule; the employee's dashboard shows theirs.
+${
+  v
+    ? `- ${describeVestingTerms(v)}\n`
+    : "- Not recorded. Do not assume a schedule: the employee's dashboard says when a grant's vesting is not recorded.\n"
+}- A grant can have its own schedule; the employee's dashboard shows theirs.
 
 ## Equity types
 - BSPCE: French employee warrants. Taxed on the gain when the shares are sold; the rate depends on how long the holder has been with the company. Rules change with finance laws: always point to a tax professional.

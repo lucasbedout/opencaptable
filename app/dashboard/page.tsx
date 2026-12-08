@@ -21,8 +21,6 @@ export default async function DashboardPage({
   const ctx = await pageContext("/dashboard");
   const allFacts = await getCompanyFacts(ctx.companyId);
   const facts = publicFacts(allFacts);
-  // A grant without its own terms uses the company default, but only if one was recorded.
-  const defaultVestingRecorded = !!allFacts.provenance.default_vesting;
   const brand = brandFor(ctx);
 
   if (params.shares && params.granted) {
@@ -36,7 +34,6 @@ export default async function DashboardPage({
               urlShares={String(params.shares)}
               urlGranted={String(params.granted)}
               urlType={params.type ? String(params.type) : undefined}
-              defaultVestingRecorded={defaultVestingRecorded}
             />
           </CompanyFactsProvider>
         </CompanyBrandProvider>
@@ -59,7 +56,6 @@ export default async function DashboardPage({
             profile={viewerFor(ctx, { mfaEnrolled })}
             documents={documents}
             companyGrantCount={grantCount}
-            defaultVestingRecorded={defaultVestingRecorded}
           />
         </CompanyFactsProvider>
       </CompanyBrandProvider>

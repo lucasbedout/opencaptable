@@ -101,3 +101,27 @@ export function mfaStepUpRedirect(path: string, s: { mfaRequired: boolean; enrol
   if (!s.mfaRequired || !s.enrolled || stepUpExempt(path)) return null;
   return `/mfa?next=${encodeURIComponent(safeNext(path))}`;
 }
+
+/**
+ * Paths the middleware passes through without touching the Supabase session. /logout must never
+ * wait on a token refresh (a slow or stuck refresh left sign-out spinning with no redirect).
+ */
+export function skipsSessionRefresh(path: string): boolean {
+  return path === "/logout" || path.startsWith("/logout/");
+}
+
+/** How long /logout waits for Supabase to revoke the session before clearing cookies anyway. */
+export const LOGOUT_REVOKE_TIMEOUT_MS = 2500;
+
+/** Resolves "done" when `p` settles within `ms`, else "timeout". Never rejects. */
+export async function settleWithin(p: Promise<unknown>, ms: number): Promise<"done" | "timeout"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), ms);
+  });
+  try {
+    return await Promise.race([p.then(() => "done" as const, () => "done" as const), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

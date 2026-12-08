@@ -121,7 +121,7 @@ type CapTable = {
   totals: Record<string, number | null>;
   holders: { email: string; total_shares: number; vested_shares: number | null; grants: { vestedShares: number | null; vesting: string | null }[] }[];
   warnings: string[];
-  company_facts: { default_vesting: { recorded: boolean; description: string } };
+  company_facts: { default_vesting: { recorded: boolean } };
 };
 
 describe("#37 pool and holder figures", () => {
@@ -151,26 +151,26 @@ describe("#37 pool and holder figures", () => {
     const alice = (await runTool("get_holder", { email: "alice@acme.test" }, { agent: agent() })) as {
       vested_shares: number | null;
       vested_pct: number | null;
-      vesting: string;
-      grants: { vestedShares: number | null; vesting: string }[];
+      vesting_note: string;
+      grants: { vestedShares: number | null; vesting: unknown }[];
     };
     expect(alice.vested_shares).toBeNull();
     expect(alice.vested_pct).toBeNull();
-    expect(alice.vesting).toBe("vesting not recorded on 1 grant(s)");
-    expect(alice.grants[0]).toMatchObject({ vestedShares: null, vesting: "not recorded" });
+    expect(alice.vesting_note).toBe("Vesting not recorded on 1 grant(s)");
+    expect(alice.grants[0]).toMatchObject({ vestedShares: null, vesting: { recorded: false, label: "Vesting not recorded" }, cliffDate: null });
     const list = (await runTool("list_holders", {}, { agent: agent() })) as Record<string, unknown>[];
     expect(list.find((h) => h.email === "alice@acme.test")).toMatchObject({ vested_shares: null, active_shares: 3500 });
     const cap = (await runTool("get_cap_table", {}, { agent: agent() })) as CapTable;
     expect(cap.totals.grants_without_vesting).toBe(1);
     expect(cap.warnings.join("\n")).toMatch(/1 grant\(s\) have no vesting recorded/);
-    expect(cap.company_facts.default_vesting).toMatchObject({ recorded: false, description: "not recorded" });
+    expect(cap.company_facts.default_vesting).toMatchObject({ recorded: false });
   });
 
   it("get_company_facts never presents the code fallback vesting as recorded", async () => {
     const f = (await runTool("get_company_facts", {}, { agent: agent() })) as { defaultVesting: unknown; default_vesting: { recorded: boolean; source: string } };
     expect(f.defaultVesting).toBeNull();
     expect(f.default_vesting.recorded).toBe(false);
-    expect(f.default_vesting.source).toMatch(/No default_vesting fact is recorded/);
+    expect(f.default_vesting.source).toMatch(/^not recorded: no default_vesting fact/);
   });
 });
 
@@ -180,7 +180,7 @@ const baseGrant = {
   equity_type: "BSPCE",
   grant_date: "2025-03-01",
   strike_price: 1,
-  vesting_template: "standard_4y_1y",
+  vesting_template: "standard_4y_1y_cliff",
   source_document: "grant letter",
   reason: "QA run 3",
 };
@@ -204,7 +204,7 @@ describe("create_grant / import_grant validation", () => {
     await expect(preview("create_grant", { ...baseGrant, grant_date: "0001-01-01" })).rejects.toThrow(/between 1900-01-01 and 2100-12-31/);
     const { vesting_template: _t, ...noTemplate } = baseGrant;
     void _t;
-    await expect(preview("create_grant", { ...noTemplate, cliff_months: 12, vesting_months: 1200 })).rejects.toThrow(/at most 240/);
+    await expect(preview("create_grant", { ...noTemplate, cliff_months: 12, vesting_months: 1200 })).rejects.toThrow("vesting_months is too large: at most 120");
     await expect(preview("create_grant", { ...baseGrant, strike_price: 1e12 })).rejects.toThrow(/strike_price is too large/);
   });
 
@@ -212,10 +212,10 @@ describe("create_grant / import_grant validation", () => {
     const { vesting_template: _t, ...noVesting } = baseGrant;
     void _t;
     await expect(preview("create_grant", noVesting)).rejects.toThrow(/Vesting is required/);
-    const p = await preview("create_grant", { ...baseGrant, vesting_template: "backloaded_10_20_30_40" });
+    const p = await preview("create_grant", { ...baseGrant, vesting_template: "backloaded_4y_10_20_30_40" });
     expect(p.after).toMatchObject({ cliff_months: 12, vesting_months: 48, vesting_yearly_pct: [10, 20, 30, 40] });
     expect(p.summary).toMatch(/vesting: 4 years, 1-year cliff, 10\/20\/30\/40%/);
-    const none = await preview("create_grant", { ...baseGrant, vesting_template: "none" });
+    const none = await preview("create_grant", { ...baseGrant, vesting_template: "no_vesting" });
     expect(none.after).toMatchObject({ cliff_months: 0, vesting_months: 0, vesting_yearly_pct: [] });
   });
 
@@ -254,7 +254,7 @@ describe("set_company_fact bounds (R2-2)", () => {
   it("refuses fully_diluted_shares 1e20, a huge valuation and a 1200-month default vesting", async () => {
     await expect(fact("fully_diluted_shares", 1e20)).rejects.toThrow("fully_diluted_shares is too large: at most 2,147,483,647");
     await expect(fact("valuation", 1e14)).rejects.toThrow(/valuation is too large/);
-    await expect(fact("default_vesting", { cliffMonths: 12, totalMonths: 1200, yearlyPercentages: [] })).rejects.toThrow(/between 0 and 240/);
+    await expect(fact("default_vesting", { cliffMonths: 12, totalMonths: 1200, yearlyPercentages: [] })).rejects.toThrow(/between 0 and 120/);
     await expect(fact("fully_diluted_shares", 100_000)).resolves.toMatchObject({ entity: "company_facts" });
   });
 
@@ -266,6 +266,18 @@ describe("set_company_fact bounds (R2-2)", () => {
     await expect(
       preview("record_exercise", { grant_id: "11111111-1111-4111-8111-111111111111", exercised_shares: 2147483648, exercise_date: "2025-01-01", source_document: "x doc", reason: "r" })
     ).rejects.toThrow(/too large/);
+  });
+});
+
+describe("vesting not recorded: nothing is computed from a made-up schedule", () => {
+  it("record_exercise and set_pending_exercise say the vested check could not be made", async () => {
+    // Alice's grant a1 has no terms and the company no recorded default.
+    db.tables.allocations.push(grantRow({ id: "55555555-5555-4555-8555-555555555555", user_id: ALICE, shares: 1000 }) as unknown as Row);
+    const id = "55555555-5555-4555-8555-555555555555";
+    const ex = await preview("record_exercise", { grant_id: id, exercised_shares: 900, exercise_date: "2025-02-01", source_document: "form", reason: "r" });
+    expect(ex.warnings).toEqual([expect.stringMatching(/^Vesting not recorded for this grant/)]);
+    const pend = await preview("set_pending_exercise", { grant_id: id, pending_shares: 900, source_document: "form", reason: "r" });
+    expect(pend.warnings).toEqual([expect.stringMatching(/^Vesting not recorded for this grant/)]);
   });
 });
 

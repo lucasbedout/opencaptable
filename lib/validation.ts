@@ -13,7 +13,9 @@
 export const INT4_MAX = 2_147_483_647;
 export const MIN_DATE = "1900-01-01";
 export const MAX_DATE = "2100-12-31";
-export const MAX_VESTING_MONTHS = 240;
+/** Longest vesting or cliff, in months (10 years). Same bound as the admin forms (lib/vesting-templates.ts). */
+export { MAX_VESTING_MONTHS } from "@/lib/vesting-templates";
+import { MAX_VESTING_MONTHS } from "@/lib/vesting-templates";
 /** Highest strike / share price / FMV accepted per share, in the company currency. */
 export const MAX_PRICE_PER_SHARE = 1_000_000;
 /** Highest company valuation accepted. */
@@ -98,7 +100,7 @@ export interface VestingInput {
 }
 
 /**
- * Sane vesting terms: months whole numbers in 0..240, cliff <= length, each yearly % in 0..100 and
+ * Sane vesting terms: months whole numbers in 0..120, cliff <= length, each yearly % in 0..100 and
  * the yearly table summing to 100. Missing parts are not checked (a grant may set only some).
  * totalMonths 0 is "no vesting" (fully vested at grant) and takes no cliff and no yearly table.
  */

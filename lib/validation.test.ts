@@ -73,7 +73,7 @@ describe("company facts bounds (R2-2)", () => {
       /between 1900-01-01 and 2100-12-31/
     );
     expect(checkFactBounds("funding_rounds", [{ name: "Seed", date: "1200", sharePrice: 1, valuation: 1 }])).toMatch(/between 1900 and 2100/);
-    expect(checkFactBounds("default_vesting", { cliffMonths: 12, totalMonths: 1200, yearlyPercentages: [] })).toMatch(/between 0 and 240/);
+    expect(checkFactBounds("default_vesting", { cliffMonths: 12, totalMonths: 1200, yearlyPercentages: [] })).toMatch(/between 0 and 120/);
   });
 
   it("checkAmount: > 0 unless zero is allowed", () => {
@@ -92,7 +92,8 @@ describe("sane bounds (R2-6)", () => {
   });
 
   it("refuses a 1200-month vesting, a cliff longer than the vesting, and bad yearly tables", () => {
-    expect(checkVestingBounds({ totalMonths: 1200 })).toBe("vesting_months must be a whole number of months between 0 and 240");
+    expect(checkVestingBounds({ totalMonths: 1200 })).toBe("vesting_months must be a whole number of months between 0 and 120");
+    expect(checkVestingBounds({ totalMonths: 121 })).toMatch(/between 0 and 120/);
     expect(checkVestingBounds({ cliffMonths: 300 })).toMatch(/cliff_months/);
     expect(checkVestingBounds({ cliffMonths: 24, totalMonths: 12 })).toBe("cliff_months (24) cannot exceed vesting_months (12)");
     expect(checkVestingBounds({ yearlyPercentages: [150, -50] })).toMatch(/between 0 and 100/);
