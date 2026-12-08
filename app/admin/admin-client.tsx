@@ -532,9 +532,6 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
 
         {tab === "people" && (
         <div className="space-y-6">
-          <div className="flex justify-end gap-2">
-            <ExportOcfButton />
-          </div>
           <InviteCard onInvited={fetchMembers} />
           {/* Team Members Management */}
           <Card>
@@ -864,6 +861,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                 </div>
                 <div className="flex items-center gap-2">
                   <ExportButtons />
+                  <ExportOcfButton />
                   {!showAddForm && (
                     <Button onClick={() => setShowAddForm(true)} size="sm">
                       <Plus className="h-4 w-4 mr-2" />
