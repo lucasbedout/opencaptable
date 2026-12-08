@@ -178,29 +178,53 @@ BEGIN
 END;
 $$;
 
--- Fails when a pool would have granted more than it has authorized (net of rights returned) on any
--- date from p_from on.
+-- Fails when a pool grant is not covered by the authorizations open on its date. Replays the
+-- pool's posted grants and returns in order (the same rule as allocatePool in
+-- lib/register/ledger.ts): an authorization is open from authorized_on through expires_on; a grant
+-- draws on open ones, the one expiring first first; rights returned go back to the open
+-- authorization expiring last, or lapse when none is open. p_from is kept for the callers; the
+-- whole history is replayed since a backdated grant can change what later ones may draw on.
 CREATE OR REPLACE FUNCTION public.register_assert_pool(p_company uuid, p_pool uuid, p_from date)
 RETURNS void LANGUAGE plpgsql SET search_path = public AS $$
-DECLARE d date; avail numeric;
+DECLARE
+  ids uuid[]; qty numeric[]; lft numeric[]; froms date[]; tos date[];
+  m record; i integer; need numeric; take numeric;
 BEGIN
-  FOR d IN
-    SELECT o.effective_date FROM public.register_lines l
-    JOIN public.register_operations o ON o.id = l.operation_id
-    WHERE l.company_id = p_company AND l.pool_id = p_pool AND o.status = 'posted' AND o.effective_date >= p_from
-    UNION
-    SELECT authorized_on FROM public.pool_authorizations WHERE company_id = p_company AND pool_id = p_pool AND authorized_on >= p_from
-    UNION SELECT p_from
+  SELECT coalesce(array_agg(id ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
+         coalesce(array_agg(quantity ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
+         coalesce(array_agg(authorized_on ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}'),
+         coalesce(array_agg(coalesce(expires_on, 'infinity'::date) ORDER BY coalesce(expires_on, 'infinity'::date), authorized_on, id), '{}')
+    INTO ids, qty, froms, tos
+    FROM public.pool_authorizations WHERE company_id = p_company AND pool_id = p_pool;
+  lft := qty;
+  FOR m IN
+    SELECT o.effective_date AS d,
+           coalesce(sum(abs(l.quantity)) FILTER (WHERE l.pool_effect = 'grant'), 0) AS granted,
+           coalesce(sum(abs(l.quantity)) FILTER (WHERE l.pool_effect = 'return'), 0) AS returned
+    FROM public.register_lines l
+    JOIN public.register_operations o ON o.id = l.operation_id AND o.company_id = l.company_id
+    WHERE l.company_id = p_company AND l.pool_id = p_pool AND o.status = 'posted'
+      AND l.pool_effect IN ('grant', 'return')
+    GROUP BY o.effective_date, o.operation_number
+    ORDER BY o.effective_date, o.operation_number
   LOOP
-    SELECT coalesce((SELECT sum(quantity) FROM public.pool_authorizations
-                     WHERE company_id = p_company AND pool_id = p_pool AND authorized_on <= d), 0)
-         - coalesce((SELECT sum(l.quantity) FROM public.register_lines l
-                     JOIN public.register_operations o ON o.id = l.operation_id
-                     WHERE l.company_id = p_company AND l.pool_id = p_pool AND o.status = 'posted'
-                       AND o.effective_date <= d AND l.pool_effect IN ('grant', 'return')), 0)
-      INTO avail;
-    IF avail < 0 THEN
-      RAISE EXCEPTION 'pool over-granted: % more than authorized on %', -avail, d USING ERRCODE = 'check_violation';
+    need := m.returned;
+    FOR i IN REVERSE coalesce(array_length(ids, 1), 0) .. 1 LOOP
+      EXIT WHEN need = 0;
+      IF froms[i] <= m.d AND tos[i] >= m.d THEN
+        take := least(need, qty[i] - lft[i]); lft[i] := lft[i] + take; need := need - take;
+      END IF;
+    END LOOP;
+    need := m.granted;
+    FOR i IN 1 .. coalesce(array_length(ids, 1), 0) LOOP
+      EXIT WHEN need = 0;
+      IF froms[i] <= m.d AND tos[i] >= m.d THEN
+        take := least(need, lft[i]); lft[i] := lft[i] - take; need := need - take;
+      END IF;
+    END LOOP;
+    IF need > 0 THEN
+      RAISE EXCEPTION 'pool over-granted: % more than the authorizations open on % allow', need, m.d
+        USING ERRCODE = 'check_violation';
     END IF;
   END LOOP;
 END;
