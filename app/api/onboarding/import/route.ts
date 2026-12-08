@@ -11,6 +11,7 @@
 import { NextResponse } from "next/server";
 import { DocumentError } from "@/lib/documents.server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 import { IMPORT_FIELDS, type ImportField, type ImportTotals } from "@/lib/import/columns";
 import {
   ImportError,
@@ -42,6 +43,7 @@ function mappingArg(v: unknown): Partial<Record<ImportField, number>> | null {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   let body: Record<string, unknown>;
   try {
     body = await request.json();

@@ -876,6 +876,121 @@ export type Database = {
         }
         Relationships: []
       }
+      webhook_endpoints: {
+        Row: {
+          active: boolean
+          company_id: string
+          created_at: string
+          created_by: string
+          description: string | null
+          disabled_at: string | null
+          disabled_reason: string | null
+          events: string[]
+          failure_count: number
+          id: string
+          secret_ciphertext: string
+          updated_at: string
+          updated_by: string | null
+          url: string
+        }
+        Insert: {
+          active?: boolean
+          company_id?: string
+          created_at?: string
+          created_by: string
+          description?: string | null
+          disabled_at?: string | null
+          disabled_reason?: string | null
+          events: string[]
+          failure_count?: number
+          id?: string
+          secret_ciphertext: string
+          updated_at?: string
+          updated_by?: string | null
+          url: string
+        }
+        Update: {
+          active?: boolean
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          description?: string | null
+          disabled_at?: string | null
+          disabled_reason?: string | null
+          events?: string[]
+          failure_count?: number
+          id?: string
+          secret_ciphertext?: string
+          updated_at?: string
+          updated_by?: string | null
+          url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "webhook_endpoints_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      webhook_deliveries: {
+        Row: {
+          attempts: number
+          company_id: string
+          created_at: string
+          delivered_at: string | null
+          endpoint_id: string
+          event_id: string
+          event_type: string
+          id: string
+          last_error: string | null
+          last_status_code: number | null
+          next_attempt_at: string | null
+          payload: Json
+          status: "pending" | "delivered" | "failed"
+        }
+        Insert: {
+          attempts?: number
+          company_id?: string
+          created_at?: string
+          delivered_at?: string | null
+          endpoint_id: string
+          event_id: string
+          event_type: string
+          id?: string
+          last_error?: string | null
+          last_status_code?: number | null
+          next_attempt_at?: string | null
+          payload: Json
+          status?: "pending" | "delivered" | "failed"
+        }
+        Update: {
+          attempts?: number
+          company_id?: string
+          created_at?: string
+          delivered_at?: string | null
+          endpoint_id?: string
+          event_id?: string
+          event_type?: string
+          id?: string
+          last_error?: string | null
+          last_status_code?: number | null
+          next_attempt_at?: string | null
+          payload?: Json
+          status?: "pending" | "delivered" | "failed"
+        }
+        Relationships: [
+          {
+            foreignKeyName: "webhook_deliveries_endpoint_fkey"
+            columns: ["company_id", "endpoint_id"]
+            isOneToOne: false
+            referencedRelation: "webhook_endpoints"
+            referencedColumns: ["company_id", "id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
@@ -896,6 +1011,10 @@ export type Database = {
       rate_limit_hit: {
         Args: { p_bucket: string; p_max: number; p_window_seconds: number }
         Returns: boolean
+      }
+      webhook_due_companies: {
+        Args: { p_limit?: number }
+        Returns: string[]
       }
       reserve_import_usage: {
         Args: {
@@ -1057,3 +1176,5 @@ export type DbAuditLog = Database["public"]["Tables"]["equity_audit_log"]["Row"]
 export type DbDocument = Database["public"]["Tables"]["documents"]["Row"];
 export type DbDocumentLink = Database["public"]["Tables"]["document_links"]["Row"];
 export type DbPendingChange = Database["public"]["Tables"]["pending_changes"]["Row"];
+export type DbWebhookEndpoint = Database["public"]["Tables"]["webhook_endpoints"]["Row"];
+export type DbWebhookDelivery = Database["public"]["Tables"]["webhook_deliveries"]["Row"];

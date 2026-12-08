@@ -9,7 +9,7 @@ import { buildFixtures } from "./fixtures";
 type Persona = "anon" | "acmeHolder" | "acmeAdmin" | "acmeAdminNoMfa" | "globexHolder" | "globexAdmin" | "zoeBoth" | "chloe";
 const cookies = {} as Record<Persona, string>;
 const tokens = { acme: "", globex: "", acmeLive: "", globexLive: "", revoked: "" };
-const ids = { globexToken: "", acmeToken: "", acmeChange: "", globexChange: "", acmeDoc: "", globexDoc: "", acmeBrunoDoc: "" };
+const ids = { globexWebhook: "", globexDelivery: "", globexToken: "", acmeToken: "", acmeChange: "", globexChange: "", acmeDoc: "", globexDoc: "", acmeBrunoDoc: "" };
 
 const PDF = new TextEncoder().encode("%PDF-1.4\n% fictitious\n");
 
@@ -70,6 +70,23 @@ beforeAll(async () => {
   ids.acmeDoc = await makeDoc(ACME, "Acme minutes (iso)", null);
   ids.acmeBrunoDoc = await makeDoc(ACME, "Acme Bruno letter (iso)", GRANTS.acmeBruno);
   ids.globexDoc = await makeDoc(GLOBEX, "Globex Helene letter (iso)", GRANTS.globexHelene);
+  {
+    const svc = serviceClient();
+    const ep = await svc
+      .from("webhook_endpoints")
+      .insert({ company_id: GLOBEX, url: "https://hooks.globex.test/oct", events: ["grant.created"], secret_ciphertext: "iso-cipher", created_by: "test:isolation" })
+      .select("id")
+      .single();
+    if (ep.error) throw ep.error;
+    ids.globexWebhook = ep.data.id;
+    const dl = await svc
+      .from("webhook_deliveries")
+      .insert({ company_id: GLOBEX, endpoint_id: ep.data.id, event_id: `evt_${randomUUID()}`, event_type: "grant.created", payload: { id: "evt_iso" }, status: "failed", attempts: 6 })
+      .select("id")
+      .single();
+    if (dl.error) throw dl.error;
+    ids.globexDelivery = dl.data.id;
+  }
 
   cookies.anon = "";
   cookies.acmeHolder = await sessionCookie(await signIn(PEOPLE.bruno.email));
@@ -85,7 +102,7 @@ const json = async (r: Response) => (await r.text()) || "";
 const GLOBEX_MARKERS = [GLOBEX, PEOPLE.helene.email, PEOPLE.igor.email, PEOPLE.gaston.email, GRANTS.globexHelene, GRANTS.globexIgor, "Globex"];
 const ACME_MARKERS = [ACME, PEOPLE.bruno.email, PEOPLE.alice.email, PEOPLE.chloe.email, GRANTS.acmeBruno, "Acme"];
 
-const ADMIN_READS = ["/api/admin/members", "/api/admin/allocations", "/api/admin/documents", "/api/admin/activity", "/api/admin/changes?status=pending", "/api/admin/agents"];
+const ADMIN_READS = ["/api/admin/members", "/api/admin/allocations", "/api/admin/documents", "/api/admin/activity", "/api/admin/changes?status=pending", "/api/admin/agents", "/api/admin/webhooks"];
 
 describe("Admin API reads", () => {
   for (const path of ADMIN_READS) {
@@ -137,6 +154,10 @@ describe("Admin API writes aimed at the other company", () => {
     ["finalize an upload in their prefix", "/api/admin/documents", () => ({ method: "POST", body: JSON.stringify({ action: "finalize", folder: "grant_letters", fileName: "x.pdf", path: `${GLOBEX}/grant_letters/${randomUUID()}/x.pdf` }) })],
     ["revoke their agent token", "/api/admin/agents", () => ({ method: "POST", body: JSON.stringify({ action: "revoke", id: ids.globexToken }) })],
     ["switch their token to live", "/api/admin/agents", () => ({ method: "POST", body: JSON.stringify({ action: "mode", id: ids.globexToken, mode: "live" }) })],
+    ["disable their webhook", "/api/admin/webhooks", () => ({ method: "POST", body: JSON.stringify({ action: "disable", id: ids.globexWebhook }) })],
+    ["rotate their webhook secret", "/api/admin/webhooks", () => ({ method: "POST", body: JSON.stringify({ action: "rotate", id: ids.globexWebhook }) })],
+    ["send a test event to their webhook", "/api/admin/webhooks", () => ({ method: "POST", body: JSON.stringify({ action: "test", id: ids.globexWebhook }) })],
+    ["retry their webhook delivery", "/api/admin/webhooks", () => ({ method: "POST", body: JSON.stringify({ action: "retry", deliveryId: ids.globexDelivery }) })],
   ];
   for (const [label, path, init] of attempts) {
     it(`Acme admin cannot ${label}`, async () => {
@@ -155,6 +176,10 @@ describe("Admin API writes aimed at the other company", () => {
     expect(change).toEqual({ status: "pending", decided_by: null });
     const { data: token } = await svc.from("agent_tokens").select("mode, revoked_at").eq("id", ids.globexToken).single();
     expect(token).toEqual({ mode: "approval", revoked_at: null });
+    const { data: hook } = await svc.from("webhook_endpoints").select("active, secret_ciphertext").eq("id", ids.globexWebhook).single();
+    expect(hook).toEqual({ active: true, secret_ciphertext: "iso-cipher" });
+    const { data: delivery } = await svc.from("webhook_deliveries").select("status, attempts").eq("id", ids.globexDelivery).single();
+    expect(delivery).toEqual({ status: "failed", attempts: 6 });
     const { count } = await svc.from("allocations").select("id", { count: "exact", head: true }).eq("user_id", PEOPLE.helene.id).eq("company_id", ACME);
     expect(count).toBe(0);
     const { count: links } = await svc.from("document_links").select("id", { count: "exact", head: true }).eq("document_id", ids.globexDoc).eq("company_id", ACME);
@@ -241,6 +266,7 @@ describe("Agent tokens are scoped to their company", () => {
     ["search_documents", { include_superseded: true, limit: 200 }],
     ["list_pending_changes", { status: "pending" }],
     ["list_pending_changes", { status: "history" }],
+    ["list_webhooks", {}],
   ];
   for (const [tool, args] of READS) {
     it(`Acme token ${tool}: nothing of Globex`, async () => {
@@ -333,6 +359,13 @@ describe("Agent tokens are scoped to their company", () => {
     expect(data).toEqual({ full_name: "Globex Secret Name", email });
   });
 
+  it("list_webhooks never returns a signing secret", async () => {
+    const r = await mcp(tokens.globex, "list_webhooks", {});
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("hooks.globex.test");
+    expect(r.text).not.toContain("iso-cipher");
+    expect(r.text).not.toContain("secret_ciphertext");
+  });
   it("a revoked token and a forged token get 401", async () => {
     expect((await appFetch("/api/mcp", { bearer: tokens.revoked, method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status).toBe(401);
     expect((await appFetch("/api/mcp", { bearer: "eqa_" + "A".repeat(43), method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status).toBe(401);

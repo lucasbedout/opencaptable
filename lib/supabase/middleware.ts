@@ -31,9 +31,9 @@ const getAllowedOrigins = () => {
   });
 };
 
-// Agent routes authenticate with a bearer token (no cookies), so they are neither
+// Agent and cron routes authenticate with a bearer token (no cookies), so they are neither
 // CSRF-exposed nor in need of a Supabase session refresh.
-const AGENT_PATHS = ["/api/mcp", "/api/agent/"];
+const AGENT_PATHS = ["/api/mcp", "/api/agent/", "/api/cron/"];
 
 export async function updateSession(request: NextRequest) {
   const path = request.nextUrl.pathname;

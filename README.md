@@ -13,6 +13,7 @@ team. Website: [opencaptable.dev](https://opencaptable.dev). Licence: [MIT](LICE
 
 > **Contributing or using an AI agent? Start with [`AGENTS.md`](AGENTS.md).** See also
 > [`docs/agents-mcp.md`](docs/agents-mcp.md) (agents, approval inbox, documents),
+> [`docs/webhooks.md`](docs/webhooks.md) (signed outbound webhooks),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/privacy.md`](docs/privacy.md),
 > [`docs/runbook.md`](docs/runbook.md), [`docs/adr/`](docs/adr/) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

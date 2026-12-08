@@ -40,6 +40,7 @@ const eslintConfig = defineConfig([
       "lib/rate-limit.server.ts", // rate limit counters
       "lib/mfa-recovery.server.ts", // a login's own recovery codes, authenticators and sessions (identity only)
       "lib/companies.server.ts", // hosted signup: the new company row
+      "lib/webhooks/due.server.ts", // webhook cron: ids of companies with due deliveries (then tenantDb per company)
       "lib/**/*.test.ts",
     ],
     rules: {

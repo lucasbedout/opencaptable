@@ -14,6 +14,7 @@ import { NextResponse } from "next/server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import type { TenantDb } from "@/lib/tenant-db";
 import { DocumentError, createUploadUrl, finalizeUpload, isFolder } from "@/lib/documents.server";
+import { kickWebhooks } from "@/lib/webhooks/kick.server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -71,6 +72,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
+  kickWebhooks(auth.ctx.companyId);
   const limited = await limitOr429(`admin-documents:${auth.ctx.companyId}`, 120, 3600);
   if (limited) return limited;
   let body: Record<string, unknown>;

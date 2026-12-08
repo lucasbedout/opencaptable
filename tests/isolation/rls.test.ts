@@ -17,6 +17,7 @@ const fixtures = {
   globexUnlinkedDoc: "",
   acmeImportDoc: "", // a whole cap-table import file, linked to Bruno's grant: admins only
   paths: {} as Record<string, string>,
+  webhookEndpoints: {} as Record<string, string>,
 };
 
 async function makeDoc(company: string, title: string, linkGrant: string | null, folder: "grant_letters" | "import_source" = "grant_letters") {
@@ -63,6 +64,18 @@ beforeAll(async () => {
       company_id: company, name: `iso-${randomUUID().slice(0, 8)}`, token_hash: randomUUID().replace(/-/g, "").repeat(2), scopes: ["read"],
     });
     await svc.from("company_usage").upsert({ company_id: company, period: "2026-12-01", documents: 1, pages: 1 });
+    // A webhook endpoint (service role only) and one delivery (company admins may read it).
+    const ep = await svc
+      .from("webhook_endpoints")
+      .insert({ company_id: company, url: `https://hooks.${company.slice(0, 4)}.test/oct`, events: ["grant.created", "grant.updated"], secret_ciphertext: "iso-cipher", created_by: "test:isolation" })
+      .select("id")
+      .single();
+    if (ep.error) throw ep.error;
+    fixtures.webhookEndpoints[company] = ep.data.id;
+    const dl = await svc.from("webhook_deliveries").insert({
+      company_id: company, endpoint_id: ep.data.id, event_id: `evt_${randomUUID()}`, event_type: "grant.created", payload: { id: "evt_iso" },
+    });
+    if (dl.error) throw dl.error;
   }
   // Recovery codes (hashes only) for every persona's login: user sessions must never read them.
   for (const person of [PEOPLE.alice, PEOPLE.bruno, PEOPLE.helene, PEOPLE.gaston, PEOPLE.zoe]) {
@@ -110,6 +123,7 @@ describe("RLS reads: nobody sees another company's rows", () => {
   const TENANT_TABLES = [
     "company_members", "allocations", "company_facts", "equity_audit_log", "documents",
     "document_links", "pending_changes", "agent_tokens", "company_usage", "company_secrets",
+    "webhook_endpoints", "webhook_deliveries",
   ];
   for (const p of PERSONAS) {
     for (const t of TENANT_TABLES) {
@@ -144,6 +158,7 @@ describe("RLS reads: nobody sees another company's rows", () => {
       expect(await rows(p, "equity_audit_log")).toHaveLength(0);
       expect(await rows(p, "pending_changes")).toHaveLength(0);
       expect(await rows(p, "company_usage")).toHaveLength(0);
+      expect(await rows(p, "webhook_deliveries")).toHaveLength(0);
     });
   }
 
@@ -164,6 +179,10 @@ describe("RLS reads: nobody sees another company's rows", () => {
       expect((await rows(p, "pending_changes")).length).toBeGreaterThan(0);
       expect(await rows(p, "agent_tokens")).toHaveLength(0); // token hashes: service role only
       expect(await rows(p, "company_secrets")).toHaveLength(0);
+      expect(await rows(p, "webhook_endpoints")).toHaveLength(0); // encrypted signing secrets: service role only
+      const deliveries = await rows(p, "webhook_deliveries");
+      expect(deliveries.length).toBeGreaterThan(0);
+      for (const d of deliveries) expect(d.company_id).toBe(own);
     });
   }
 
@@ -195,6 +214,7 @@ describe("RLS reads: nobody sees another company's rows", () => {
       expect(
         (await clients[p].rpc("reserve_import_usage", { p_company: GLOBEX, p_documents: 1, p_pages: 1, p_max_documents: 9, p_max_pages: 9 })).error
       ).not.toBeNull();
+      expect((await clients[p].rpc("webhook_due_companies", { p_limit: 10 })).error).not.toBeNull();
     }
   });
 });
@@ -210,6 +230,8 @@ describe("RLS writes: user sessions cannot write any tenant table", () => {
     ["document_links", { company_id: GLOBEX, document_id: "00000000-0000-4000-8000-000000000000", profile_id: PEOPLE.helene.id, created_by: "x" }],
     ["profiles", { id: randomUUID(), email: "evil@x.test" }],
     ["mfa_recovery_codes", { user_id: PEOPLE.alice.id, code_hash: "0".repeat(64) }],
+    ["webhook_endpoints", { company_id: GLOBEX, url: "https://evil.test", events: ["grant.created"], secret_ciphertext: "x", created_by: "x" }],
+    ["webhook_deliveries", { company_id: GLOBEX, endpoint_id: "00000000-0000-4000-8000-000000000000", event_id: `evt_${randomUUID()}`, event_type: "grant.created", payload: {} }],
   ];
   for (const p of PERSONAS) {
     for (const [table, row] of WRITES) {
@@ -263,6 +285,25 @@ describe("Composite keys: a row can never point at another company's row", () =>
   it("an Acme grant resting on a Globex document is rejected", async () => {
     const { error } = await svc().from("allocations").update({ document_id: fixtures.globexUnlinkedDoc }).eq("id", GRANTS.acmeBruno);
     expect(error?.message).toMatch(/foreign key/);
+  });
+  it("an Acme webhook delivery pointing at a Globex endpoint is rejected", async () => {
+    const { error } = await serviceClient().from("webhook_deliveries").insert({
+      company_id: ACME, endpoint_id: fixtures.webhookEndpoints[GLOBEX], event_id: `evt_${randomUUID()}`, event_type: "grant.created", payload: {},
+    });
+    expect(error).not.toBeNull();
+  });
+  it("a write in one company queues webhook deliveries for that company's endpoints only", async () => {
+    const svc = serviceClient();
+    const before = await svc.from("webhook_deliveries").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX);
+    const { data: orig } = await svc.from("allocations").select("grant_reference").eq("id", GRANTS.acmeBruno).single();
+    const up = await svc.from("allocations").update({ grant_reference: `iso-${randomUUID().slice(0, 6)}`, updated_by: "test:isolation" }).eq("id", GRANTS.acmeBruno).select("id");
+    expect(up.error).toBeNull();
+    await svc.from("allocations").update({ grant_reference: orig?.grant_reference ?? null, updated_by: "test:isolation" }).eq("id", GRANTS.acmeBruno);
+    const { data: acme } = await svc.from("webhook_deliveries").select("payload").eq("company_id", ACME).eq("event_type", "grant.updated");
+    expect((acme ?? []).length).toBeGreaterThan(0);
+    for (const d of acme ?? []) expect((d.payload as { company_id: string }).company_id).toBe(ACME);
+    const after = await svc.from("webhook_deliveries").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX);
+    expect(after.count).toBe(before.count);
   });
   it("company_id never changes", async () => {
     const { error } = await svc().from("allocations").update({ company_id: GLOBEX }).eq("id", GRANTS.acmeBruno);

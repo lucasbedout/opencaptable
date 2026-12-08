@@ -24,6 +24,8 @@ export const TENANT_TABLES = [
   "company_members",
   "company_usage",
   "company_secrets",
+  "webhook_endpoints",
+  "webhook_deliveries",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
 
