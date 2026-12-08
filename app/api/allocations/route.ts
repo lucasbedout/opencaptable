@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getCompanyContext } from "@/lib/tenant";
 import type { DbAllocation } from "@/lib/database.types";
 import { dbToApi } from "@/lib/allocations";
+import { codecFrom } from "@/lib/field-codec.server";
 
 // GET /api/allocations - the caller's own grants in the active company.
 // Read with the caller's own session, so RLS applies on top of the explicit filters (own rows,
@@ -18,7 +19,8 @@ export async function GET() {
     } = await supabase.auth.getUser();
     return NextResponse.json({ error: user ? "no_company" : "Unauthorized" }, { status: user ? 403 : 401 });
   }
-  const supabase = await createClient();
+  // The caller's own session (RLS), with the field codec: values are decrypted for this company.
+  const supabase = codecFrom(await createClient(), ctx.companyId);
   const { data, error } = await supabase
     .from("allocations")
     .select("*")

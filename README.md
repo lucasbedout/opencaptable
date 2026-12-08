@@ -145,6 +145,7 @@ In the Supabase dashboard:
 | `SUPABASE_SERVICE_ROLE_KEY` | **Required** | Supabase service-role key. Server only, never in the browser. |
 | `NEXT_PUBLIC_APP_URL` | Required in production | Public URL of the app, e.g. https://equity.example.com. Magic-link redirects and CSRF checks. Defaults to http://localhost:3000. |
 | `SECRETS_ENCRYPTION_KEY` | Required in production | 32 random bytes, base64 (openssl rand -base64 32). Encrypts company model keys; also keys recovery codes when RECOVERY_CODE_PEPPER is unset. |
+| `DATA_ENCRYPTION_KEY` | Hosted | 32 random bytes, base64 (openssl rand -base64 32). Encrypts cap-table values and files so the database operator only sees ciphertext ([docs/encryption.md](docs/encryption.md)). Required when HOSTED_MODE=true. Self-host: optional (unset = plaintext). Losing it loses the data. |
 | `HOSTED_MODE` | Optional | true: multi-company with self-serve signup (ADR-0006). Unset: self-host, one company. |
 | `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` | Self-host | Comma-separated email domains allowed to sign in. |
 | `ADMIN_EMAILS` | Self-host | Comma-separated admin emails. The first one to sign in becomes owner. |

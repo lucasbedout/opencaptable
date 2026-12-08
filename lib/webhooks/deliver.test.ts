@@ -165,3 +165,46 @@ describe("secrets and the write path", () => {
     expect(() => kickWebhooks("not-a-uuid")).not.toThrow();
   });
 });
+
+describe("encrypted outbox (docs/encryption.md)", () => {
+  it("the stored payload holds the share count encrypted; the request carries the rendered summary", async () => {
+    const saved = process.env.DATA_ENCRYPTION_KEY;
+    process.env.DATA_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
+    try {
+      const { attachCodec, decodeRow, encodeInsertRows } = await import("@/lib/field-codec.server");
+      const GRANT = "aaaaaaaa-0000-4000-8000-0000000000aa";
+      const grant = encodeInsertRows("allocations", ACME, { id: GRANT, shares: 4321 }) as Row;
+      const { tables, sent, deps } = setup();
+      delivery(tables).payload = { id: "evt_1", type: "grant.created", company_id: ACME, data: { grant_id: GRANT, equity_type: "BSA", shares: grant.shares } };
+      expect(JSON.stringify(delivery(tables).payload)).not.toContain("4321");
+      // The same codec tenantDb applies, on the in-memory tables.
+      const mem = memoryDb(ACME, tables) as unknown as { from: (t: string) => Record<string, (...a: unknown[]) => unknown> };
+      const db = {
+        ...mem,
+        from: (t: string) => {
+          const q = mem.from(t);
+          for (const op of ["select", "update", "insert"] as const) {
+            const orig = q[op].bind(q);
+            q[op] = (...a: unknown[]) => attachCodec(orig(...a), t, ACME, op);
+          }
+          // memoryDb resolves maybeSingle on its own (a real builder goes through then()).
+          const one = q.maybeSingle.bind(q) as () => Promise<{ data: unknown; error: unknown }>;
+          q.maybeSingle = async () => {
+            const r = await one();
+            return { ...r, data: decodeRow(t, ACME, r.data) };
+          };
+          return q;
+        },
+      } as unknown as TenantDb;
+      const o = await attemptDelivery(db, "dl-1", deps({ ok: true, status: 200, error: null }));
+      expect(o.status).toBe("delivered");
+      const body = JSON.parse(sent[0].body);
+      expect(body.data).toMatchObject({ grant_id: GRANT, shares: 4321, summary: "Grant of 4321 BSA created" });
+      // At rest, still ciphertext.
+      expect(JSON.stringify(delivery(tables).payload)).not.toContain("4321");
+    } finally {
+      if (saved === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+      else process.env.DATA_ENCRYPTION_KEY = saved;
+    }
+  });
+});

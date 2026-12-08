@@ -1,5 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { attachCodec, encodeInsertRows, isEncryptedTable } from "@/lib/field-codec.server";
+import { decryptBytes, encryptBytes, encryptionEnabled, isEncryptedBytes } from "@/lib/field-crypto.server";
 
 // The ONLY way server code touches company data with the service role (ADR-0006).
 //
@@ -7,7 +9,12 @@ import { createAdminClient } from "@/lib/supabase/admin";
 // pinned to one company:
 //   select / update / delete  get `.eq("company_id", companyId)` appended;
 //   insert / upsert           get `company_id` set on every row (a different value throws).
-// Storage paths must start with "<companyId>/". Tables without company_id (profiles, companies)
+// Storage paths must start with "<companyId>/".
+//
+// Field encryption (docs/encryption.md): the same wrapper applies the field codec
+// (lib/field-codec.server.ts). Cap-table columns are encrypted on insert / update and decrypted on
+// select; Storage objects are encrypted on upload and decrypted on download. The database and the
+// bucket only hold ciphertext when DATA_ENCRYPTION_KEY is set. Tables without company_id (profiles, companies)
 // are not reachable through it: see lib/tenant.ts for the few global lookups.
 //
 // The raw service-role client (`createAdminClient`) may only be imported by the files listed in
@@ -91,11 +98,16 @@ export function tenantDb(companyId: string) {
               throw new TenantError(`tenantDb: ${name} is not available`);
             };
     };
-    wrap("select", (orig) => (...a) => scope(orig(...a)));
-    wrap("update", (orig) => (values, ...a) => scope(orig(withoutCompany(values, companyId), ...a)));
-    wrap("delete", (orig) => (...a) => scope(orig(...a)));
-    wrap("insert", (orig) => (values, ...a) => orig(withCompany(values, companyId), ...a));
-    wrap("upsert", (orig) => (values, ...a) => orig(withCompany(values, companyId), ...a));
+    const codec = <B>(b: B, op: "select" | "insert" | "upsert" | "update" | "delete") => attachCodec(b, table, companyId, op);
+    wrap("select", (orig) => (...a) => codec(scope(orig(...a)), "select"));
+    wrap("update", (orig) => (values, ...a) => codec(scope(orig(withoutCompany(values, companyId), ...a)), "update"));
+    wrap("delete", (orig) => (...a) => codec(scope(orig(...a)), "delete"));
+    wrap("insert", (orig) => (values, ...a) => codec(orig(encodeInsertRows(table, companyId, withCompany(values, companyId)), ...a), "insert"));
+    wrap("upsert", (orig) => (values, ...a) => {
+      // An upsert may land on an existing row with another id: its ciphertexts would be bound to the wrong row.
+      if (isEncryptedTable(table)) throw new TenantError(`tenantDb: upsert is not available on ${table} (encrypted columns)`);
+      return codec(orig(withCompany(values, companyId), ...a), "upsert");
+    });
     return q;
   }
 
@@ -104,6 +116,13 @@ export function tenantDb(companyId: string) {
       throw new TenantError("tenantDb: storage path outside this company");
     return path;
   };
+
+  async function readObject(bucket: string, path: string) {
+    const { data, error } = await client.storage.from(bucket).download(path);
+    if (error || !data) return { data: null, error: error ?? new Error("not found") };
+    const bytes = decryptBytes(companyId, new Uint8Array(await data.arrayBuffer()), objectAad(bucket, path));
+    return { data: new Blob([bytes as BlobPart], { type: data.type }), error: null };
+  }
 
   return {
     companyId,
@@ -127,12 +146,65 @@ export function tenantDb(companyId: string) {
       const { data, error } = await client.rpc(fn as never, { ...args, p_company: companyId } as never);
       return { data: (data ?? null) as T | null, error: error ? { message: error.message, code: error.code } : null };
     },
+    /**
+     * Encryption backfill only (lib/encrypt-existing.server.ts): rows exactly as stored, scoped to
+     * this company, no decryption. Never use it to show data.
+     */
+    rawRows: (table: "allocations" | "company_facts" | "pending_changes" | "documents" | "equity_audit_log" | "webhook_deliveries", columns: string, range: [number, number]) =>
+      client.from(table).select(columns).eq("company_id", companyId).order("id").range(range[0], range[1]),
+    /**
+     * Encryption backfill only: replace plaintext values of one row with their ciphertexts through
+     * public.encrypt_backfill (bypasses the append-only and audit triggers for this one purpose; a
+     * value already encrypted is never overwritten).
+     */
+    backfill: async (table: string, id: string, values: Record<string, unknown>) => {
+      const { data, error } = await client.rpc("encrypt_backfill", { p_table: table, p_company: companyId, p_id: id, p_values: values as never });
+      if (error) throw new Error(`encrypt_backfill ${table}: ${error.message}`);
+      return data as number;
+    },
     storage: {
       /** A new object path under this company's prefix. */
       path: (rest: string) => `${companyId}/${rest.replace(/^\/+/, "")}`,
+      /** Encrypted with this company's key (AAD = bucket and path) when DATA_ENCRYPTION_KEY is set. */
       upload: (bucket: string, path: string, body: Uint8Array, opts: { contentType: string; upsert?: boolean }) =>
-        client.storage.from(bucket).upload(bucketPath(path), body, opts),
-      download: (bucket: string, path: string) => client.storage.from(bucket).download(bucketPath(path)),
+        client.storage.from(bucket).upload(bucketPath(path), encryptBytes(companyId, body, objectAad(bucket, path)), opts),
+      /** The object's plaintext bytes (decrypted; objects stored before encryption come back as is). */
+      download: (bucket: string, path: string) => readObject(bucket, bucketPath(path)),
+      /**
+       * Plaintext bytes of a document row read through this tenantDb (so it belongs to the company).
+       * Files uploaded before multi-company (self-host upgrade) have no prefix; their row still proves
+       * the company.
+       */
+      downloadForRow: (bucket: string, row: { company_id: string; storage_path: string }) => {
+        if (row.company_id !== companyId) throw new TenantError("tenantDb: document of another company");
+        return readObject(bucket, row.storage_path);
+      },
+      /**
+       * Encrypt an object in place (same path, upsert): a browser upload through a signed upload URL,
+       * or an object stored before encryption. Never deletes. Idempotent: an encrypted object is
+       * skipped. `path` is a company path, or a document row of this company (legacy paths).
+       */
+      encryptInPlace: async (
+        bucket: string,
+        target: string | { company_id: string; storage_path: string },
+        contentType: string
+      ): Promise<"encrypted" | "skipped" | "disabled"> => {
+        let path: string;
+        if (typeof target === "string") path = bucketPath(target);
+        else {
+          if (target.company_id !== companyId) throw new TenantError("tenantDb: document of another company");
+          path = target.storage_path;
+        }
+        const { data, error } = await client.storage.from(bucket).download(path);
+        if (error || !data) throw new Error(`storage download failed: ${error?.message ?? "not found"}`);
+        const bytes = new Uint8Array(await data.arrayBuffer());
+        if (isEncryptedBytes(bytes)) return "skipped";
+        const sealed = encryptBytes(companyId, bytes, objectAad(bucket, path));
+        if (sealed === bytes) return "disabled";
+        const { error: upErr } = await client.storage.from(bucket).upload(path, sealed, { contentType, upsert: true });
+        if (upErr) throw new Error(`storage upload failed: ${upErr.message}`);
+        return "encrypted";
+      },
       createSignedUploadUrl: (bucket: string, path: string) => client.storage.from(bucket).createSignedUploadUrl(bucketPath(path)),
       /** Objects directly under a folder of this company ("<companyId>/<folder>"), one page. */
       list: (bucket: string, folder: string, opts: { limit: number; offset: number }) =>
@@ -156,15 +228,18 @@ export function tenantDb(companyId: string) {
       },
       /**
        * Signed download URL for a document row read through this tenantDb (so it belongs to the
-       * company). Files uploaded before multi-company (self-host upgrade) have no prefix; their row
-       * still proves the company.
+       * company). Only when encryption is off: a signed URL serves the stored bytes as they are.
        */
       signedUrlForRow: (bucket: string, row: { company_id: string; storage_path: string }, seconds: number, download: string) => {
         if (row.company_id !== companyId) throw new TenantError("tenantDb: document of another company");
+        if (encryptionEnabled()) throw new TenantError("tenantDb: stored files are encrypted, stream them through the app");
         return client.storage.from(bucket).createSignedUrl(row.storage_path, seconds, { download });
       },
     },
   };
 }
+
+/** Storage objects are bound to their bucket and path: an object copied elsewhere does not decrypt. */
+export const objectAad = (bucket: string, path: string) => `storage.${bucket}.${path}`;
 
 export type TenantDb = ReturnType<typeof tenantDb>;

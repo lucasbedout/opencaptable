@@ -268,8 +268,12 @@ describe("Company default vesting (POST /api/admin/default-vesting)", () => {
     expect(r.status).toBe(200);
     const after = await svc.from("company_facts").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX).eq("key", "default_vesting");
     expect(after.count).toBe(before.count);
-    const { data } = await svc.from("company_facts").select("company_id, value, changed_via").eq("id", (await r.json()).fact.id).single();
-    expect(data).toMatchObject({ company_id: ACME, changed_via: "admin-ui", value: { totalMonths: 36 } });
+    const fact = (await r.json()).fact;
+    const { data } = await svc.from("company_facts").select("company_id, value, changed_via").eq("id", fact.id).single();
+    // The value is encrypted at rest (the operator sees ciphertext); the app answered the plaintext.
+    expect(data).toMatchObject({ company_id: ACME, changed_via: "admin-ui" });
+    if (process.env.OCT_TEST_ENCRYPTION !== "off") expect(String(data?.value)).toMatch(/^enc:v1:/);
+    else expect(data?.value).toMatchObject({ totalMonths: 36 });
   });
 });
 
@@ -306,8 +310,10 @@ describe("Holder APIs and documents", () => {
     it(`${p} ${allowed ? "can" : "cannot"} download document ${allowed ? "they may read" : "of someone else"}`, async () => {
       const r = await appFetch(`/api/documents/${doc()}`, { cookie: cookies[p] });
       if (allowed) {
-        expect(r.status).toBe(302);
-        expect(r.headers.get("location")).toContain("/storage/v1/object/sign/");
+        // Files are encrypted at rest: the app streams the decrypted bytes (no raw Storage URL).
+        expect(r.status).toBe(200);
+        expect(Buffer.from(await r.arrayBuffer()).equals(Buffer.from(PDF))).toBe(true);
+        expect(r.headers.get("location")).toBeNull();
       } else expect([401, 404]).toContain(r.status);
     });
   }

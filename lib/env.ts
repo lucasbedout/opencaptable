@@ -21,6 +21,7 @@ export const ENV_VARS: readonly EnvVar[] = [
   { name: "SUPABASE_SERVICE_ROLE_KEY", scope: "required", description: "Supabase service-role key. Server only, never in the browser." },
   { name: "NEXT_PUBLIC_APP_URL", scope: "production", description: "Public URL of the app, e.g. https://equity.example.com. Magic-link redirects and CSRF checks. Defaults to http://localhost:3000." },
   { name: "SECRETS_ENCRYPTION_KEY", scope: "production", description: "32 random bytes, base64 (openssl rand -base64 32). Encrypts company model keys; also keys recovery codes when RECOVERY_CODE_PEPPER is unset." },
+  { name: "DATA_ENCRYPTION_KEY", scope: "hosted", description: "32 random bytes, base64 (openssl rand -base64 32). Encrypts cap-table values and files so the database operator only sees ciphertext (docs/encryption.md). Required when HOSTED_MODE=true. Self-host: optional (unset = plaintext). Losing it loses the data." },
   { name: "HOSTED_MODE", scope: "optional", description: "true: multi-company with self-serve signup (ADR-0006). Unset: self-host, one company." },
   { name: "NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS", scope: "self-host", description: "Comma-separated email domains allowed to sign in." },
   { name: "ADMIN_EMAILS", scope: "self-host", description: "Comma-separated admin emails. The first one to sign in becomes owner." },
@@ -56,10 +57,16 @@ export function missingRequiredEnv(
     NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    HOSTED_MODE: process.env.HOSTED_MODE,
+    DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
   }
 ): string[] {
   // `vercel env pull` can leave a literal "\n" in values: a value of only that is blank.
-  return REQUIRED_ENV.filter((n) => !(env[n] ?? "").replace(/\\n/g, "").trim());
+  const blank = (n: string) => !(env[n] ?? "").replace(/\\n/g, "").trim();
+  const missing = REQUIRED_ENV.filter(blank);
+  // Hosted mode never stores cap-table data in plaintext: without the data key it does not start.
+  if (env.HOSTED_MODE === "true" && blank("DATA_ENCRYPTION_KEY")) missing.push("DATA_ENCRYPTION_KEY");
+  return missing;
 }
 
 /** "Server not configured: missing NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY" */

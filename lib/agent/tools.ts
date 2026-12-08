@@ -61,7 +61,7 @@ import {
   finalizeUpload,
   isFolder,
   sha256Hex,
-  signedDocumentUrl,
+  agentDownloadUrl,
   stageDocumentBytes,
   storeDocument,
 } from "@/lib/documents.server";
@@ -440,14 +440,15 @@ async function addHolder(email: string, fullName: string, attribution: Attributi
 }
 
 async function rejectDuplicate(userId: string, equityType: "BSPCE" | "BSA" | "SO", shares: number) {
-  const { data: existing, error } = await db()
+  const { data: rows, error } = await db()
     .from("allocations")
-    .select("id, grant_reference, grant_date")
+    .select("id, grant_reference, grant_date, shares")
     .eq("user_id", userId)
     .eq("equity_type", equityType)
-    .eq("shares", shares)
     .is("cancelled_at", null);
   if (error) throw dbFail(error);
+  // shares is encrypted: compared after decryption, never in SQL.
+  const existing = (rows ?? []).filter((r) => Number(r.shares) === shares).map(({ shares: _s, ...r }) => (void _s, r));
   if (existing.length > 0)
     throw new ToolError(
       "Holder already has an active grant with the same type and share count. Update it with update_grant, or pass allow_duplicate: true if this is a genuinely separate grant.",
@@ -467,21 +468,21 @@ async function rejectSameFileDuplicate(
   row: { equity_type: "BSPCE" | "BSA" | "SO"; shares: number; grant_date: string; document_id: string | null }
 ) {
   if (!row.document_id) return;
-  const { data, error } = await db()
+  const { data: rows, error } = await db()
     .from("allocations")
-    .select("id")
+    .select("id, shares")
     .eq("user_id", userId)
     .eq("equity_type", row.equity_type)
-    .eq("shares", row.shares)
     .eq("grant_date", row.grant_date)
     .eq("document_id", row.document_id)
     .is("cancelled_at", null);
   if (error) throw dbFail(error);
-  if ((data ?? []).length > 0)
+  const same = (rows ?? []).filter((r) => Number(r.shares) === row.shares).map((r) => ({ id: r.id }));
+  if (same.length > 0)
     throw new ToolError(
       "This grant was already recorded from the same import file (same holder, type, quantity and grant date). Reject this draft.",
       "conflict",
-      { existing: data }
+      { existing: same }
     );
 }
 
@@ -1048,7 +1049,7 @@ const TOOL_DEFS: ToolDef[] = [
         ...describeDocument(doc as DbDocument),
         links: links ?? [],
         replaced_by: newer?.id ?? null,
-        download_url: await signedDocumentUrl(db(), doc),
+        download_url: await agentDownloadUrl(db(), doc),
         download_url_expires_in_seconds: 120,
       };
     },
@@ -1509,21 +1510,27 @@ const TOOL_DEFS: ToolDef[] = [
         after: rows.map((r) => ({ id: r.id, termination_date })),
         targetVersion: rows.map((r) => `${r.id}@${r.updated_at}`).sort().join(","),
       });
-      const { data, error } = await db()
-        .from("allocations")
-        .update({
-          termination_date,
-          source_document,
-          document_id,
-          change_reason: reason,
-          ...attr(ctx),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("user_id", holder.id)
-        .is("cancelled_at", null)
-        .select();
-      if (error) throw dbFail(error);
-      for (const r of data as DbAllocation[]) await linkDocument(document_id, { allocation_id: r.id }, ctx);
+      // One update per grant: encrypted columns (source_document, change_reason) are bound to their row.
+      const data: DbAllocation[] = [];
+      for (const g of rows) {
+        const { data: updated, error } = await db()
+          .from("allocations")
+          .update({
+            termination_date,
+            source_document,
+            document_id,
+            change_reason: reason,
+            ...attr(ctx),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", g.id)
+          .eq("user_id", holder.id)
+          .is("cancelled_at", null)
+          .select();
+        if (error) throw dbFail(error);
+        data.push(...((updated ?? []) as DbAllocation[]));
+      }
+      for (const r of data) await linkDocument(document_id, { allocation_id: r.id }, ctx);
       return { updated_grants: data.length, grants: (data as DbAllocation[]).map(dbToApi) };
     },
   },

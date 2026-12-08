@@ -57,9 +57,10 @@ describe("tenantDb", () => {
     calls.length = 0;
     tenantDb(A).from("documents").insert([{ title: "x" }, { title: "y" }] as never);
     const ins = calls.find((c) => c.op === "insert")!;
+    // Rows of an encrypted table get their id from the app (the ciphertexts are bound to it).
     expect(ins.args[0]).toEqual([
-      { title: "x", company_id: A },
-      { title: "y", company_id: A },
+      { title: "x", company_id: A, id: expect.any(String) },
+      { title: "y", company_id: A, id: expect.any(String) },
     ]);
   });
 

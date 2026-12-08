@@ -112,6 +112,7 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 | `tests/isolation/register-reports.test.ts` | Register reports and evidence: admin downloads in both formats with no names in file names, other companies' accounts refused, holders and admins without MFA refused, a holder's statement holds only their own account, evidence only inside its company and at an unaltered file, links never edited or deleted, a tampered or missing file found by the hash check, valuations append-only and admin-only |
 | `tests/isolation/register-privacy.test.ts` | Register access is invite-only (a signed-in person in no company gets `no_company` on every register route and reads no register table or bucket, even with a forged company cookie); every admin register route needs MFA; importing holders with emails creates no login or membership; the staging cron needs its secret and purges every company while keeping published originals intact |
 | `tests/isolation/register-import.test.ts` | Register import with synthetic payloads: acceptance scenario through the importer, original kept with a matching hash, same payload refused, a second export adds nothing, a failure midway writes nothing, stale review refused, concurrent publishes post once, open problems block, staging encrypted per company and purged at expiry, staged data admin-only (RLS, bucket, scoped client); agent tools over MCP and REST: dry run writes nothing, malformed payload and open problems refused, approval mode drafts then applies once, a later export adds only what is new, another company's token sees nothing |
+| `tests/isolation/encryption.test.ts` | Field encryption: after app writes, the service-role view holds only `enc:v1` values and encrypted files; the app reads every figure back. Needs `DATA_ENCRYPTION_KEY` in the app (skip with `OCT_TEST_ENCRYPTION=off`) |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
 
 ## Backup and restore
@@ -166,6 +167,14 @@ company, moves every row into it, makes former admins admins (the earliest becom
 everyone else holders, with MFA off (`SELF_HOST_REQUIRE_MFA=true` turns it on for a fresh install;
 for an existing one set `companies.require_mfa`). Keep `HOSTED_MODE` unset. Deploy the code with the
 migration: the old code does not know `company_id`.
+
+## Field encryption (DATA_ENCRYPTION_KEY)
+
+Rollout, backfill (`POST /api/ops/encrypt-existing` with `CRON_SECRET`) and checks:
+[encryption.md](encryption.md) "Turning encryption on". Losing the key loses the data.
+
+Local stack: after `supabase db reset`, Storage can answer 502 through the API gateway until
+the gateway restarts (`docker restart supabase_kong_<project>`).
 
 ## Rotate the Supabase service-role key
 

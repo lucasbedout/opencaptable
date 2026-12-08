@@ -51,6 +51,11 @@ review what agents propose. The **database** holds real cap-table data; this rep
    (`requireCompany()`), an agent's from its token. A new table or route needs isolation tests in
    `tests/isolation/`.
 
+9. **The database operator never reads a cap table** ([docs/encryption.md](docs/encryption.md)).
+   Cap-table columns and files are encrypted in the app (`DATA_ENCRYPTION_KEY`). Never filter, sort
+   or sum them in SQL; update them one row id at a time; never hand out a raw Storage URL. A new
+   column holding a figure goes into `ENCRYPTED_COLUMNS` (lib/field-codec.server.ts).
+
 ## Where things live
 
 | You want to change… | Edit |
@@ -64,6 +69,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Approval inbox for agent writes | `lib/agent/approvals.ts`, `/admin` → Drafted changes |
 | Documents | `lib/documents.server.ts`, `/admin` → Documents, `/api/documents/[id]` |
 | Who can log in, admins, company name | Hosted: `company_members` (`/admin` → Invite). Self-host: env vars, read by `lib/app-config.ts` / `lib/auth-config.ts` / `lib/self-host.server.ts` |
+| Which columns are encrypted, and how (operator sees ciphertext only) | `lib/field-codec.server.ts`, `lib/field-crypto.server.ts`, [docs/encryption.md](docs/encryption.md) |
 | Tenancy (company context, scoped client) | `lib/tenant.ts`, `lib/tenant-db.ts`, ADR-0006 |
 | OCF (Open Cap Format) import / export | `lib/ocf/*`, `lib/import/ocf.server.ts`, `/api/admin/export/ocf` ([docs/ocf.md](docs/ocf.md)) |
 | Instrument labels (BSPCE, BSA, ABSA, BSA AIR, shares...) -> kinds | `lib/instruments.ts` (explicit alias table, tested; never substring-match a type) |

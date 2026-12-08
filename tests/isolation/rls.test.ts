@@ -220,6 +220,12 @@ describe("RLS reads: nobody sees another company's rows", () => {
 });
 
 describe("RLS writes: user sessions cannot write any tenant table", () => {
+  let grantsBefore: unknown = null;
+  beforeAll(async () => {
+    const { data } = await serviceClient().from("allocations").select("id, shares, updated_at").in("id", [GRANTS.globexHelene, GRANTS.acmeBruno]).order("id");
+    grantsBefore = data;
+    expect(data).toHaveLength(2);
+  });
   const WRITES: [string, Record<string, unknown>][] = [
     ["allocations", { company_id: GLOBEX, user_id: PEOPLE.helene.id, grant_date: "2025-01-01", shares: 1, equity_type: "SO", strike_price: 1 }],
     ["company_facts", { company_id: GLOBEX, key: "share_price", value: 1, effective_date: "2025-01-01", created_by: "x" }],
@@ -259,8 +265,9 @@ describe("RLS writes: user sessions cannot write any tenant table", () => {
     });
   }
   it("the grants are untouched", async () => {
-    const { data } = await serviceClient().from("allocations").select("id, shares").in("id", [GRANTS.globexHelene, GRANTS.acmeBruno]);
-    expect(data?.map((r) => r.shares).sort()).toEqual([1200, 5000]);
+    const { data } = await serviceClient().from("allocations").select("id, shares, updated_at").in("id", [GRANTS.globexHelene, GRANTS.acmeBruno]).order("id");
+    // shares is stored as text (plaintext seed values, or enc:v1 ciphertext after the backfill).
+    expect(JSON.stringify(data)).toBe(JSON.stringify(grantsBefore));
   });
 });
 
