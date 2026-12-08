@@ -177,12 +177,17 @@ export interface TerminationImpact {
   shares: number;
   terminationBefore: string | null;
   terminationAfter: string | null;
-  /** Vested on the departure date (all held shares when the date is cleared). */
-  vestedAtTermination: number;
-  /** Unvested shares that stop vesting and are forfeited on that date. */
-  forfeited: number;
-  /** Forfeited before the change (0 when no date was set). */
-  forfeitedBefore: number;
+  /**
+   * Vested on the departure date (all held shares when the date is cleared). Null when the grant's
+   * vesting is not recorded: the forfeiture cannot be computed and no figure is invented.
+   */
+  vestedAtTermination: number | null;
+  /** Unvested shares that stop vesting and are forfeited on that date. Null: vesting not recorded. */
+  forfeited: number | null;
+  /** Forfeited before the change (0 when no date was set). Null: vesting not recorded. */
+  forfeitedBefore: number | null;
+  /** False when the grant has no vesting terms and the company no recorded default. */
+  vestingRecorded: boolean;
 }
 
 type TerminationGrant = Pick<
@@ -211,16 +216,26 @@ function forfeitedAt(grant: TerminationGrant, date: string | null, defaults: Ves
 }
 
 export function terminationImpact(grant: TerminationGrant, terminationAfter: string | null, defaults: VestingTerms | null): TerminationImpact {
+  const base = { grantId: grant.id, shares: grant.shares, terminationBefore: grant.termination_date ?? null, terminationAfter };
+  // No recorded schedule: what vested on the departure date is unknown. Say so, invent nothing.
+  if (!effectiveVesting(grantVestingFromRow(grant), { defaultVesting: defaults }).recorded) {
+    const held = grant.shares - (grant.lapsed_shares ?? 0);
+    return {
+      ...base,
+      vestedAtTermination: terminationAfter ? null : held,
+      forfeited: terminationAfter ? null : 0,
+      forfeitedBefore: grant.termination_date ? null : 0,
+      vestingRecorded: false,
+    };
+  }
   const after = forfeitedAt(grant, terminationAfter, defaults);
   const before = forfeitedAt(grant, grant.termination_date ?? null, defaults);
   return {
-    grantId: grant.id,
-    shares: grant.shares,
-    terminationBefore: grant.termination_date ?? null,
-    terminationAfter,
+    ...base,
     vestedAtTermination: after.vested,
     forfeited: after.forfeited,
     forfeitedBefore: before.forfeited,
+    vestingRecorded: true,
   };
 }
 

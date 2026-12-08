@@ -58,7 +58,7 @@ const args = {
   equity_type: "BSPCE",
   grant_date: "2025-03-01",
   strike_price: 0.5,
-  vesting_months: 48,
+  vesting_template: "standard_4y_1y_cliff",
   document_id: DOC_ID,
   reason: "Imported from captable (1).csv, line 2",
 };

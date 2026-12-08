@@ -20,6 +20,7 @@ import { sendMagicLink } from "@/lib/magic-link.server";
 import { isHostedMode } from "@/lib/tenant";
 import { holderDeparture } from "@/lib/allocations";
 import { kickWebhooks } from "@/lib/webhooks/kick.server";
+import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -102,7 +103,8 @@ export async function POST(request: Request) {
   const parsed = emailFromInput(body.email);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const email = parsed.email;
-  const fullName = typeof body.fullName === "string" && body.fullName.trim() ? body.fullName.trim().slice(0, 200) : null;
+  // NFC, no control / bidi / zero-width characters, no HTML tags, max 200 (lib/validation.ts).
+  const fullName = normalizeName(body.fullName) || null;
 
   const { data: already } = await db.from("company_members").select("user_id").eq("email", email).maybeSingle();
   if (already) return NextResponse.json({ error: `${email} is already a member` }, { status: 409 });
@@ -111,10 +113,13 @@ export async function POST(request: Request) {
   const role = invite && body.role === "admin" ? "admin" : "holder";
   let shares = 0;
   if (!invite) {
-    shares = parseInt(String(body.shares), 10);
     if (!fullName || !body.vestingStartDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.vestingStartDate)))
       return NextResponse.json({ error: "fullName, email, shares, and vestingStartDate are required" }, { status: 400 });
-    if (!Number.isInteger(shares) || shares <= 0) return NextResponse.json({ error: "Shares must be a positive number" }, { status: 400 });
+    const parsedShares = parseShareCount(body.shares, "Shares");
+    if ("error" in parsedShares) return NextResponse.json({ error: parsedShares.error }, { status: 400 });
+    shares = parsedShares.value;
+    const dateError = checkDate(String(body.vestingStartDate), "vestingStartDate");
+    if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
   }
   // First grant's vesting and strike: checked before the login is created so a refusal leaves nothing behind.
   const vesting = invite ? null : vestingFromRequest(body.vesting);
@@ -160,7 +165,7 @@ export async function POST(request: Request) {
 
   // First grant. Strike: the admin's value or the strike tier of the date, never hardcoded, never 0.
   const vestingStartDate = String(body.vestingStartDate);
-  const grantRef = typeof body.grantReference === "string" && body.grantReference.trim() ? body.grantReference.trim() : null;
+  const grantRef = normalizeName(body.grantReference) || null;
   const { error: allocError } = await db.from("allocations").insert({
     user_id: userId,
     grant_date: vestingStartDate,

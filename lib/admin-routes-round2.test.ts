@@ -131,7 +131,7 @@ describe("manual grant strike (#19 / #43)", () => {
 });
 
 describe("import upload stores no document (#17) and shows the uploaded name (new)", () => {
-  const CSV = "Name,Email,Shares,Type,Grant date,Strike\nAlice,alice@acme.test,100,BSPCE,2025-01-01,1\n";
+  const CSV = "Name,Email,Shares,Type,Grant date,Strike,Vesting (months),Cliff\nAlice,alice@acme.test,100,BSPCE,2025-01-01,1,48,12\n";
   const upload = (name: string) => {
     const form = new FormData();
     form.append("file", new File([CSV], name, { type: "text/csv" }));

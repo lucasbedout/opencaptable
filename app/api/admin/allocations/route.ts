@@ -19,6 +19,7 @@ import { grantPosition } from "@/lib/allocations";
 import { poolUsage } from "@/lib/company-facts-pool";
 import { vestingFromRequest } from "@/lib/vesting-templates";
 import type { VestingTerms } from "@/lib/company-facts";
+import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
 
 /** Columns that store a grant's vesting terms. */
 function vestingColumns(t: VestingTerms) {
@@ -98,8 +99,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "equityType must be BSPCE, BSA, or SO" }, { status: 400 });
   if (status !== undefined && status !== "signed" && status !== "promised")
     return NextResponse.json({ error: "status must be signed or promised" }, { status: 400 });
-  const sharesNum = parseInt(String(shares), 10);
-  if (!Number.isInteger(sharesNum) || sharesNum <= 0) return NextResponse.json({ error: "shares must be a positive integer" }, { status: 400 });
+  // 1 to 2,147,483,647 (int4), no partial parse: a clear 400, never a database failure.
+  const parsedShares = parseShareCount(shares);
+  if ("error" in parsedShares) return NextResponse.json({ error: parsedShares.error }, { status: 400 });
+  const sharesNum = parsedShares.value;
+  const dateError = checkDate(grantDate, "grantDate");
+  if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
   // Every new grant states its vesting (a template, Custom terms, or No vesting).
   const vesting = vestingFromRequest(body.vesting);
   if ("error" in vesting) return NextResponse.json({ error: vesting.error }, { status: 400 });
@@ -124,7 +129,7 @@ export async function POST(request: Request) {
       vesting_start_date: grantDate,
       ...vestingColumns(vesting.terms),
       status: (status as "signed" | "promised" | undefined) ?? "signed",
-      grant_reference: typeof grantReference === "string" ? grantReference : null,
+      grant_reference: typeof grantReference === "string" ? normalizeName(grantReference) || null : null,
       updated_by: auth.actor,
       changed_via: "admin-ui",
       change_reason: "Added from admin UI",

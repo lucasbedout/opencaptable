@@ -28,12 +28,12 @@ that company, and tools reject arguments they do not declare (there is no compan
 
 | Tool | Scope | What it does |
 |---|---|---|
-| `get_cap_table` | read | Facts in effect, every holder + grants + vesting, pool usage, data-quality warnings |
-| `get_holder` | read | One holder by email, all grants including cancelled, per-grant vesting |
-| `list_holders` | read | All profiles with active share counts |
-| `get_company_facts` | read | Facts in effect with provenance; `include_history` for every row |
+| `get_cap_table` | read | Facts in effect, every holder + grants + vesting, pool usage (same math as the admin screen), data-quality warnings |
+| `get_holder` | read | One holder by email, all grants including cancelled, per-grant figures and vesting |
+| `list_holders` | read | All profiles with the same share figures as `get_holder` |
+| `get_company_facts` | read | Facts in effect with provenance; `default_vesting` says "not recorded" when none is; `include_history` for every row |
 | `get_audit_log` | read | Writes (before/after, `via`, `approved_by`, `document_id`) and drafts (status, proposer, client, decider), newest first. `include_drafts: false` for writes only |
-| `search_documents` | read | Find documents by text, folder, grant or holder |
+| `search_documents` | read | Find documents by text, folder, grant or holder. Archived documents only with `include_archived: true` |
 | `get_document` | read | Metadata, links, versions, and a 2-minute download URL |
 | `list_pending_changes` | read | The approval inbox (`pending`) or decided changes (`history`) |
 | `get_change` | read | One proposed change: preview, status, the admin's note, the result |
@@ -41,7 +41,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `export_ocf` | read | The cap table as an OCF 1.2.0 package (manifest + files as JSON). Audited. See [ocf.md](ocf.md) |
 | `upsert_holder` | write | Add a holder to this company (login created if needed, no email sent) or rename them here |
 | `change_holder_email` | write | Move a holder to a new email; grants stay attached. Refused if the person belongs to another company |
-| `create_grant` | write | Record a grant from a signed or promised document |
+| `create_grant` | write | Record a grant from a signed or promised document. Vesting required: `vesting_template` or the terms |
 | `update_grant` | write | Correct or amend fields; previous values stay in the audit log |
 | `cancel_grant` | write | Soft-cancel (duplicates, never signed, forfeited) |
 | `set_termination` | write | Holder left: vesting stops, unvested shares forfeited |
@@ -140,7 +140,37 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 calls without a valid token. Over the limit the answer is HTTP 429 with `Retry-After` (seconds) and
 a JSON body (JSON-RPC error `-32029` on `/api/mcp`, `{"error": "rate_limited"}` on the REST mirror).
 The counters live in Postgres (`rate_limit_hit`), so they hold across serverless instances. If the
-counter cannot be reached the call is refused (fail closed).
+counter cannot be reached (database down) the call is refused (fail closed) with HTTP 503 and
+`Retry-After: 5` (JSON-RPC error `-32603` "Service unavailable, retry in a few seconds.", or
+`{"error": "unavailable"}` on the REST mirror), never a 429.
+
+### Figures, vesting and bounds
+
+- Share figures per grant come from one helper (`lib/agent/holder-figures.ts`, built on the admin
+  screen's `grantPosition`): granted, vested, exercised, lapsed, forfeited, remaining, held. The pool
+  is `lib/company-facts-pool.ts`, the same function the admin screen uses: granted minus lapsed minus
+  leavers' forfeited unvested shares; exercised shares stay used. `get_cap_table`, `get_holder`,
+  `list_holders` and the admin screen agree.
+- Vesting is never invented. A grant vests by its own terms or by the company's recorded
+  `default_vesting` fact. Without either, tools report `vesting: "not recorded"` and `vested: null`.
+- `create_grant` / `import_grant` require the vesting: `vesting_template` (the admin form templates
+  of `lib/vesting-templates.ts`: `standard_4y_1y_cliff`, `backloaded_4y_10_20_30_40`, `3y_1y_cliff`,
+  `no_vesting` = fully vested at grant, `custom` with the terms; or `company_default` when one is
+  recorded) or `cliff_months` + `vesting_months` (+ `vesting_yearly_pct`; 0 months and 0 cliff = no
+  vesting). `record_exercise` / `set_pending_exercise` on a grant without recorded vesting warn that
+  the vested check could not be made; a departure on such a grant shows "cannot be computed" for the
+  forfeiture in Drafted changes. The terms are stored on the
+  grant. A BSA needs `subscription_price` (0 only when given).
+- Bounds (`lib/validation.ts`, shared with the CSV import and the admin routes): share counts 1 to
+  2,147,483,647; dates 1900-01-01 to 2100-12-31; vesting and cliff 0 to 120 months, cliff at most the
+  length, yearly % each 0 to 100 summing to 100; strike, share price and FMV at most 1,000,000 per
+  share; valuation at most 1e13. A grant larger than the pool left or the fully diluted count is a
+  warning, not an error. A new grant to a holder with a departure date is flagged in the warnings and
+  the draft summary.
+- Names, references and notes are normalised (NFC, no control, bidi override or zero-width
+  characters, whitespace collapsed); HTML tags are removed from names. Screens render text, not HTML.
+  Document titles are normalised the same way and never path-like (`../../etc/passwd.pdf` is stored
+  as `passwd.pdf`); the default title is the cleaned file name.
 
 ### Errors
 
