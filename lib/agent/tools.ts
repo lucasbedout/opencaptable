@@ -53,6 +53,7 @@ import type { AgentIdentity, AgentScope } from "./auth";
 
 import { ToolError, dbFail, documentFail } from "./tool-error";
 import { KNOWLEDGE_TOOLS } from "./knowledge";
+import { EXPORT_TOOLS } from "./tools-export";
 
 export { ToolError } from "./tool-error";
 
@@ -1797,6 +1798,7 @@ const TOOL_DEFS: ToolDef[] = [
   },
   // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
   ...KNOWLEDGE_TOOLS,
+  ...EXPORT_TOOLS,
 ];
 
 /** Every tool, with the approval / live note on each write tool's description. */

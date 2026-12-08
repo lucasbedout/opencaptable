@@ -143,6 +143,12 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
       if (before.mode !== after.mode) return `set the agent token ${name} to ${String(after.mode)} mode`;
       return `updated the agent token ${name}`;
     }
+    case "exports": {
+      const what = row.export === "holders" ? "the holders summary" : "the cap table";
+      const format = typeof row.format === "string" ? row.format.toUpperCase() : "CSV";
+      const rows = Number.isFinite(n(row.rows)) ? `, ${fmt(row.rows)} rows` : "";
+      return `exported ${what} (${format}${rows})`;
+    }
     case "mfa_factors":
       return after.method === "recovery_code"
         ? "reset their authenticator with a recovery code"

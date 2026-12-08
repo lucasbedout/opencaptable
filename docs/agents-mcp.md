@@ -15,7 +15,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | What | How |
 |---|---|
 | MCP endpoint | `<NEXT_PUBLIC_APP_URL>/api/mcp` (Streamable HTTP, bearer token) |
-| REST mirror | `GET /api/agent/tools`, `POST /api/agent/<tool_name>` with JSON args |
+| REST mirror | `GET /api/agent/tools`, `POST /api/agent/<tool_name>` with JSON args. Spec: `GET /api/openapi.json` |
 | Connect Claude Code | `claude mcp add --transport http equity <NEXT_PUBLIC_APP_URL>/api/mcp --header "Authorization: Bearer <token>"` |
 | First call | ask the agent to run `get_cap_table` and walk through the warnings |
 | New token (approval mode) | Owner: `/admin` → Company → Connected agents → Create token. Or `node --env-file=.env.prod bin/agent-token.mjs create <name> read write [--company <uuid>]` |
@@ -24,7 +24,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (25)
+### Tools (26)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -53,6 +53,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
+| `export_cap_table` | read | The cap table as CSV text or JSON rows: one row per grant (`view: "grants"`) or per member (`view: "holders"`). Audited. See [REST API and OpenAPI](#rest-api-and-openapi) |
 
 The count above is checked by a test (`lib/agent/qa-fixes.test.ts`): add a row here when you add a tool.
 
@@ -64,6 +65,72 @@ Neither is listed as required in the schema: the server checks that one of them 
 drafts nothing. Fields already at the requested value are dropped from the change. When only
 `vesting_months` changes and the grant's yearly percentages no longer fit the new length, they
 fall back to the company default, or to linear when the default does not fit either.
+
+### REST API and OpenAPI
+
+Every MCP tool is also a REST endpoint: `POST /api/agent/<tool_name>` with the arguments as a JSON
+body and the same bearer token. The answer is `{"result": ...}`, or `{error, message}` with a status
+code.
+
+`GET /api/openapi.json` describes all of it as an OpenAPI 3.1 document: one operation per tool
+(request body = the tool's `inputSchema`, scope in the description and in `x-scope`), the error
+responses, the CSV exports, `/api/health`, and the public knowledge base on its own server
+(`https://opencaptable.dev/api/kb`). It is public, needs no token, holds no company data, and is
+generated at runtime from the tool definitions, so it always matches the server. Load it in any
+OpenAPI client (Swagger UI, Postman, an SDK generator) or give it to an agent.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_input` | Bad or unknown argument, body not JSON |
+| 401 | `unauthorized` | Missing, malformed, unknown or revoked token |
+| 403 | `forbidden` | The token lacks the scope (`read` or `write`) |
+| 404 | `not_found` | Unknown tool, or an id that is not in the token's company |
+| 409 | `conflict` | Duplicate or conflicting change |
+| 429 | `rate_limited` | Over 60 calls a minute. `Retry-After` header and `retry_after_seconds` |
+| 500 | `internal` | Unexpected error (logged on the server) |
+| 503 | `unavailable` | Database, storage or knowledge base down. `Retry-After` header |
+
+```bash
+APP=https://app.opencaptable.dev          # or your own NEXT_PUBLIC_APP_URL
+TOKEN=eqa_...                              # from /admin > Company > Connected agents
+
+# The spec (no token needed)
+curl -s $APP/api/openapi.json | jq '.paths | keys'
+
+# Tools this token may call
+curl -s -H "Authorization: Bearer $TOKEN" $APP/api/agent/tools | jq '.tools[].name'
+
+# Run a tool
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"email": "someone@example.com"}' $APP/api/agent/get_holder
+
+# The cap table as a CSV file (read scope)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"format": "csv"}' $APP/api/agent/export_cap_table | jq -r .result.csv > cap-table.csv
+```
+
+### Cap table export (CSV)
+
+- Admins: `/admin` → People & grants → **Export CSV** downloads
+  `<short-name>-cap-table-YYYY-MM-DD.csv` (`GET /api/admin/export/cap-table.csv`), one row per
+  active grant: holder name, email, type, grant reference, shares, grant date, vesting start, cliff
+  months, vesting months, yearly %, strike price, subscription price (BSA), vested today, exercised,
+  forfeited or lapsed, remaining, status, departure date. **Holders CSV**
+  (`GET /api/admin/export/holders.csv`) gives one row per member with the totals of their active
+  grants. Owner or admin only, with MFA when the company requires it.
+- Agents: `export_cap_table` (read scope) returns the same rows, `format: "csv"` (the file as text
+  in `result.csv`) or `"json"` (`result.rows`), `view: "grants"` or `"holders"`.
+- The figures are the ones the admin grants table shows (`grantPosition` in `lib/allocations.ts`).
+  Cliff, length and yearly % are the grant's own recorded terms: empty when the grant records none.
+- Format: UTF-8 with BOM (Excel shows accents right), comma separated, CRLF, RFC 4180 quoting. A
+  text cell starting with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`, so a name
+  can never run as a spreadsheet formula.
+- Every export is written to the audit log (`entity: "exports"`, who, when, which export, how many
+  rows) and shows in `/admin` → Activity. If that entry cannot be written, the export is refused
+  (503): no unaudited copy leaves the app.
+- A French "registre des mouvements de titres" export is not offered: the data model records grants
+  of BSPCE, BSA and options and their exercise, not share issues and transfers between
+  shareholders, which that register lists.
 
 ### Rate limits
 
@@ -193,7 +260,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 25 tools
+                    lib/agent/tools.ts  validation + the 26 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id
@@ -257,6 +324,8 @@ Full list: `.env.local.example`.
 |---|---|
 | MCP route | `app/api/mcp/route.ts` |
 | REST route | `app/api/agent/[tool]/route.ts` |
+| OpenAPI document | `lib/openapi.ts` (tests `lib/openapi.test.ts`), `app/api/openapi.json/route.ts` |
+| CSV export | `lib/export/*`, `lib/agent/tools-export.ts`, `app/api/admin/export/*` |
 | Tools + validation | `lib/agent/tools.ts` |
 | Approval inbox | `lib/agent/approvals.ts`, `app/api/admin/changes/route.ts`, `components/admin/changes-panel.tsx` |
 | Token auth | `lib/agent/auth.ts`; CLI `bin/agent-token.mjs` |
