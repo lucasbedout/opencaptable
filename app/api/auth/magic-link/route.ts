@@ -1,10 +1,12 @@
 // POST { email, next? } -> send a sign-in (or sign-up) magic link. Rate-limited per IP and per email.
 // Hosted: anyone may get a link (what they see depends on memberships). Self-host: the domain
-// allow-list still applies to new people; the callback decides for good.
+// allow-list still applies to new people; the callback decides for good. A temporary inbox address
+// without a login is refused (no new accounts there).
 import { NextResponse } from "next/server";
 import { limitOr429 } from "@/lib/admin-guard";
 import { mayRequestLink } from "@/lib/auth-config";
-import { normalizeEmail } from "@/lib/accounts.server";
+import { findLoginByEmail, normalizeEmail } from "@/lib/accounts.server";
+import { DISPOSABLE_EMAIL_MESSAGE, isDisposableEmail } from "@/lib/disposable-email.server";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { clientIp } from "@/lib/rate-limit.server";
 import { isHostedMode } from "@/lib/tenant";
@@ -27,6 +29,10 @@ export async function POST(request: Request) {
 
   if (!isHostedMode() && !mayRequestLink(email))
     return NextResponse.json({ error: "This address cannot sign in here." }, { status: 403 });
+
+  // No new accounts on temporary inbox services. Someone a company already added keeps signing in.
+  if (isDisposableEmail(email) && !(await findLoginByEmail(email).catch(() => null)))
+    return NextResponse.json({ error: "disposable_email", message: DISPOSABLE_EMAIL_MESSAGE }, { status: 400 });
 
   const next = typeof body.next === "string" ? body.next : "/dashboard";
   const error = await sendMagicLink(email, { next, createUser: true });

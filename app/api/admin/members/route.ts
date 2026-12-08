@@ -16,7 +16,7 @@ import { AccountError, ensureLogin, normalizeEmail } from "@/lib/accounts.server
 import { resolveManualStrike } from "@/lib/vesting-defaults";
 import { vestingFromRequest } from "@/lib/vesting-templates";
 import { getCompanyFacts } from "@/lib/company-facts.server";
-import { sendMagicLink } from "@/lib/magic-link.server";
+import { sendInviteEmail } from "@/lib/invite-email.server";
 import { isHostedMode } from "@/lib/tenant";
 import { holderDeparture } from "@/lib/allocations";
 import { kickWebhooks } from "@/lib/webhooks/kick.server";
@@ -154,13 +154,13 @@ export async function POST(request: Request) {
   }
 
   if (invite) {
-    // Email only: the invitee signs in with the magic link, nothing else is sent.
-    const mailError = await sendMagicLink(email, {
-      next: "/dashboard",
-      createUser: false,
-      invite: { userId, companyName: auth.ctx.company.name, inviterName: auth.ctx.membership.full_name || auth.user.email || "An admin" },
-    });
-    return NextResponse.json({ success: true, invited: { id: userId, email, role }, emailSent: !mailError, emailError: mailError });
+    // Email only: the invitee signs in with the magic link, nothing else is sent. Capped per company
+    // (lib/invite-email.server.ts): over a cap the member stays, only the email is held back.
+    const mail = await sendInviteEmail(
+      { id: auth.ctx.companyId, name: auth.ctx.company.name, db },
+      { userId, email, inviterName: auth.ctx.membership.full_name, inviterEmail: auth.user.email ?? null }
+    );
+    return NextResponse.json({ success: true, invited: { id: userId, email, role }, ...mail });
   }
 
   // First grant. Strike: the admin's value or the strike tier of the date, never hardcoded, never 0.

@@ -121,6 +121,27 @@ export function tenantDb(companyId: string) {
       return data === true;
     },
     /**
+     * Invite email caps (lib/invite-email.server.ts only): count one invite email for this company,
+     * atomically, and return the counts (this one included) and recent recipient domains.
+     */
+    reserveInviteEmail: async (recipientDomain: string) => {
+      const { data, error } = await client.rpc("reserve_invite_email", { p_company: companyId, p_domain: recipientDomain });
+      if (error) throw new Error(`reserve_invite_email: ${error.message}`);
+      return data as {
+        id: string;
+        company_created_at: string;
+        now: string;
+        sent_last_24h: number;
+        sent_first_week: number;
+        domains_last_24h: string[];
+      };
+    },
+    /** Record what happened to a reserved invite email ("paused" stops it counting). */
+    settleInviteEmail: async (id: string, status: "sent" | "failed" | "paused") => {
+      const { error } = await client.rpc("settle_invite_email", { p_company: companyId, p_id: id, p_status: status });
+      if (error) throw new Error(`settle_invite_email: ${error.message}`);
+    },
+    /**
      * Encryption backfill only (lib/encrypt-existing.server.ts): rows exactly as stored, scoped to
      * this company, no decryption. Never use it to show data.
      */

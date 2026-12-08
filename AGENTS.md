@@ -68,6 +68,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Agent tokens | `bin/agent-token.mjs` (create / list / revoke) |
 | Approval inbox for agent writes | `lib/agent/approvals.ts`, `/admin` → Drafted changes |
 | Documents | `lib/documents.server.ts`, `/admin` → Documents, `/api/documents/[id]` |
+| Invite emails (caps per company, operator alert) and refused temporary inbox domains | `lib/invite-email.server.ts` (the one sender), `lib/invite-limits.ts`, `lib/disposable-email.server.ts` (list: `lib/disposable-email/`, refresh `node bin/refresh-disposable-domains.mjs`) |
 | Who can log in, admins, company name | Hosted: `company_members` (`/admin` → Invite). Self-host: env vars, read by `lib/app-config.ts` / `lib/auth-config.ts` / `lib/self-host.server.ts` |
 | Which columns are encrypted, and how (operator sees ciphertext only) | `lib/field-codec.server.ts`, `lib/field-crypto.server.ts`, [docs/encryption.md](docs/encryption.md) |
 | Tenancy (company context, scoped client) | `lib/tenant.ts`, `lib/tenant-db.ts`, ADR-0006 |

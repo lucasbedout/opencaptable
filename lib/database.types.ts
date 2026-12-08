@@ -1039,6 +1039,21 @@ export type Database = {
         }
         Returns: boolean
       }
+      reserve_invite_email: {
+        Args: {
+          p_company: string
+          p_domain: string
+        }
+        Returns: Json
+      }
+      settle_invite_email: {
+        Args: {
+          p_company: string
+          p_id: string
+          p_status: string
+        }
+        Returns: undefined
+      }
     }
     Enums: {
       [_ in never]: never
