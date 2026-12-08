@@ -95,7 +95,15 @@ export interface ToolContext {
 /** What a write would do. Returned by a dry run, stored on the pending change. */
 export interface ChangePreview {
   summary: string;
-  entity: "allocations" | "company_members" | "company_facts" | "documents" | "document_links" | "register_operations";
+  entity:
+    | "allocations"
+    | "company_members"
+    | "company_facts"
+    | "documents"
+    | "document_links"
+    | "register_operations"
+    | "shareholder_accounts"
+    | "register_grant_vesting";
   entityId: string | null;
   before: unknown;
   after: unknown;

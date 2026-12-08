@@ -24,7 +24,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (32)
+### Tools (34)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -56,6 +56,8 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `list_register_operations` | read | Posted register movements in order, with their lines |
 | `check_register_import` | read | Dry run of a register import: what would be created, problems with keys and options, differences, the register after. Writes nothing |
 | `import_register` | write | Publish a checked register import in one transaction, or nothing. Same arguments as the check, plus `reason` |
+| `set_holder_group` | write | Classify a register account (`account_number` or `source_id`) as `founder`, `investor`, `employee` or `other` (`null` clears). Groups the company overview's ownership |
+| `set_grant_vesting` | write | Record a register grant's vesting terms (`operation_number`, holder or `line_no`, `vesting_start_date`, `cliff_months`, `total_months`). A new call replaces the terms in force; history is kept |
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
@@ -329,7 +331,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 32 tools
+                    lib/agent/tools.ts  validation + the 34 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id

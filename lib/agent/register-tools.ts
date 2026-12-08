@@ -1,4 +1,5 @@
-// Agent tools for the shareholder register (ADR-0007): read it, and import into it.
+// Agent tools for the shareholder register (ADR-0007): read it, import into it, and record what the
+// company overview needs on top of the movements (holder groups, vesting terms of grants).
 //
 // Migrating from another product, a spreadsheet or signed minutes is the agent's job: it reads the
 // source, sends the records with the fields of lib/register/import/fields.ts, fixes or decides each
@@ -8,7 +9,7 @@ import { FIELDS, ROLES } from "@/lib/register/import/fields";
 import { INSTRUMENT_KINDS } from "@/lib/instruments";
 import type { TenantDb } from "@/lib/tenant-db";
 import type { ChangePreview, ToolContext, ToolDef } from "./tools";
-import { ToolError } from "./tool-error";
+import { ToolError, dbFail } from "./tool-error";
 
 const FIELD_HELP: Record<string, string> = {
   "accounts.source_id": "The source's id for this holder (stable: importing it again finds the same account).",
@@ -69,6 +70,35 @@ async function parse(args: Record<string, unknown>) {
   return r.data;
 }
 
+const GROUPS = ["founder", "investor", "employee", "other"] as const;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ACCOUNT_PROPS = {
+  account_number: { type: "integer", minimum: 1, description: "The holder's account number (get_register)." },
+  source_id: { type: "string", description: "Or the holder's source_id (get_register)." },
+};
+
+/** The account named by account_number or source_id (exactly one), in the token's company. */
+async function findAccount(d: TenantDb, args: Record<string, unknown>, required = true) {
+  const hasNumber = args.account_number !== undefined && args.account_number !== null;
+  const hasSource = typeof args.source_id === "string" && args.source_id.length > 0;
+  if (hasNumber && hasSource) throw new ToolError("pass account_number or source_id, not both");
+  if (!hasNumber && !hasSource) {
+    if (required) throw new ToolError("account_number or source_id is required");
+    return null;
+  }
+  if (hasNumber && !Number.isInteger(args.account_number)) throw new ToolError("account_number must be an integer");
+  const q = d.from("shareholder_accounts").select("id, account_number, display_name, holder_group, updated_at");
+  const { data, error } = await (hasNumber ? q.eq("account_number", args.account_number as number) : q.eq("source_id", args.source_id as string)).maybeSingle();
+  if (error) throw dbFail(error, "read the account");
+  if (!data) throw new ToolError("No such account in this company's register", "not_found");
+  return data;
+}
+
+function reasonArg(args: Record<string, unknown>): string {
+  if (typeof args.reason !== "string" || args.reason.trim().length < 3) throw new ToolError("reason is required");
+  return args.reason.trim();
+}
+
 function registerFail(e: unknown): never {
   const status = (e as { status?: number })?.status;
   if (typeof status === "number" && e instanceof Error) throw new ToolError(e.message, status === 409 ? "conflict" : status === 404 ? "not_found" : status < 500 ? "invalid_input" : "internal");
@@ -82,7 +112,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
       title: "Get the shareholder register",
       scope: "read",
       description:
-        "The share register (registre des mouvements de titres) on a date: each holder's quantity per class, the classes, shares issued, fully diluted, share capital and pools. Built from the posted movements, by inscription date (ownership passes then) unless basis is effective.",
+        "The share register (registre des mouvements de titres) on a date: each holder's quantity per class (with the holder's account number and group), the classes, shares issued, fully diluted, share capital and pools. Built from the posted movements, by inscription date (ownership passes then) unless basis is effective.",
       inputSchema: {
         type: "object",
         properties: {
@@ -100,7 +130,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
         const d = db();
         const [ledger, accounts] = await Promise.all([
           loadLedger(d),
-          readAll((x, y) => d.from("shareholder_accounts").select("id, account_number, display_name, source_id").order("account_number").range(x, y)),
+          readAll((x, y) => d.from("shareholder_accounts").select("id, account_number, display_name, source_id, holder_group").order("account_number").range(x, y)),
         ]);
         const basis = args.basis === "effective" ? "effective" : "inscription";
         const t = capTable(ledger, { asOf, basis });
@@ -115,7 +145,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           classes: t.classes.map((c) => ({ code: c.code, name: c.name, kind: c.kind, quantity: c.quantity })),
           holdings: t.holdings
             .filter((h) => h.quantity !== 0)
-            .map((h) => ({ account_number: acct.get(h.account_id)?.account_number, holder: acct.get(h.account_id)?.display_name, source_id: acct.get(h.account_id)?.source_id ?? null, class: code.get(h.security_class_id), quantity: h.quantity })),
+            .map((h) => ({ account_number: acct.get(h.account_id)?.account_number, holder: acct.get(h.account_id)?.display_name, source_id: acct.get(h.account_id)?.source_id ?? null, group: acct.get(h.account_id)?.holder_group ?? null, class: code.get(h.security_class_id), quantity: h.quantity })),
           pools: t.pools.map((p) => ({ name: p.name, authorized: p.authorized, granted: p.granted, lapsed: p.lapsed, available: p.available })),
         };
       },
@@ -124,7 +154,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
       name: "list_register_operations",
       title: "List register movements",
       scope: "read",
-      description: "Posted register movements in order (number, date, kind, lines per holder and class), from a number on. Up to 200 per call.",
+      description: "Posted register movements in order (number, date, kind, lines per holder and class), from a number on. Up to 200 per call. A grant line (pool_effect grant) shows its vesting terms, or null when none are recorded.",
       inputSchema: {
         type: "object",
         properties: {
@@ -145,18 +175,22 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           .limit(limit);
         if (error) throw new ToolError("Could not read the register", "internal");
         const ids = (ops ?? []).map((o) => o.id);
-        const lines: { operation_id: string; account_id: string; security_class_id: string; quantity: number }[] = [];
+        type Line = { id: string; operation_id: string; line_no: number; account_id: string; security_class_id: string; quantity: number; pool_effect: string | null };
+        const lines: Line[] = [];
         for (let i = 0; i < ids.length; i += 100) {
-          const { data } = await d.from("register_lines").select("operation_id, account_id, security_class_id, quantity").in("operation_id", ids.slice(i, i + 100));
-          lines.push(...((data ?? []) as typeof lines));
+          const { data } = await d.from("register_lines").select("id, operation_id, line_no, account_id, security_class_id, quantity, pool_effect").in("operation_id", ids.slice(i, i + 100));
+          lines.push(...((data ?? []) as Line[]));
         }
         const { readAll } = await import("@/lib/register/read-all.server");
-        const [accts, classes] = await Promise.all([
-          readAll((x, y) => d.from("shareholder_accounts").select("id, display_name").order("id").range(x, y)),
+        const { loadGrantVesting } = await import("@/lib/register/overview.server");
+        const [accts, classes, vesting] = await Promise.all([
+          readAll((x, y) => d.from("shareholder_accounts").select("id, account_number, display_name").order("id").range(x, y)),
           readAll((x, y) => d.from("security_classes").select("id, code").order("id").range(x, y)),
+          loadGrantVesting(d),
         ]);
-        const name = new Map(accts.map((a) => [a.id, a.display_name]));
+        const acct = new Map(accts.map((a) => [a.id as string, a]));
         const code = new Map(classes.map((c) => [c.id, c.code]));
+        const terms = new Map(vesting.map((v) => [v.line_id, v]));
         return {
           operations: (ops ?? []).map((o) => ({
             number: o.operation_number,
@@ -167,7 +201,23 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
             description: o.description,
             source_id: o.source_id,
             source_document: o.source_document,
-            lines: lines.filter((l) => l.operation_id === o.id).map((l) => ({ holder: name.get(l.account_id), class: code.get(l.security_class_id), quantity: l.quantity })),
+            lines: lines
+              .filter((l) => l.operation_id === o.id)
+              .sort((a, b) => a.line_no - b.line_no)
+              .map((l) => {
+                const t = l.pool_effect === "grant" && l.quantity > 0 ? terms.get(l.id) : undefined;
+                return {
+                  line_no: l.line_no,
+                  account_number: acct.get(l.account_id)?.account_number,
+                  holder: acct.get(l.account_id)?.display_name,
+                  class: code.get(l.security_class_id),
+                  quantity: l.quantity,
+                  pool_effect: l.pool_effect,
+                  ...(l.pool_effect === "grant" && l.quantity > 0
+                    ? { vesting: t ? { vesting_start_date: t.vesting_start_date, cliff_months: t.cliff_months, total_months: t.total_months } : null }
+                    : {}),
+                };
+              }),
           })),
           next_from_number: (ops ?? []).length === limit ? (ops![ops!.length - 1].operation_number as number) + 1 : null,
         };
@@ -234,6 +284,147 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           if (e instanceof ToolError) throw e;
           registerFail(e);
         }
+      },
+    },
+    {
+      name: "set_holder_group",
+      title: "Set a holder's group",
+      scope: "write",
+      description:
+        "Classify a register account as founder, investor, employee or other (null clears it). The company overview groups ownership by it; an account without a group counts as other. Audited.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...ACCOUNT_PROPS,
+          group: { type: ["string", "null"], enum: [...GROUPS, null], description: "founder, investor, employee, other, or null to clear." },
+          reason: { type: "string", description: "Why, in one sentence. Required." },
+        },
+        required: ["group", "reason"],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const reason = reasonArg(args);
+        if (!(args.group === null || GROUPS.includes(args.group as (typeof GROUPS)[number])))
+          throw new ToolError(`group must be one of ${GROUPS.join(", ")}, or null`);
+        const group = args.group as (typeof GROUPS)[number] | null;
+        const d = db();
+        const account = (await findAccount(d, args))!;
+        if ((account.holder_group ?? null) === group) return { changed: false, account_number: account.account_number, group };
+        stage(ctx, {
+          summary: `Set the group of account ${account.account_number} (${account.display_name}) to ${group ?? "none"}`,
+          entity: "shareholder_accounts",
+          entityId: account.id,
+          before: { holder_group: account.holder_group ?? null },
+          after: { holder_group: group },
+          targetVersion: account.updated_at,
+        });
+        const { data, error } = await d
+          .from("shareholder_accounts")
+          .update({ holder_group: group, updated_by: ctx.agent.actor, changed_via: ctx.agent.via, approved_by: ctx.approvedBy ?? null, change_reason: reason })
+          .eq("id", account.id)
+          .eq("updated_at", account.updated_at)
+          .select("account_number, holder_group")
+          .maybeSingle();
+        if (error) throw dbFail(error, "update the account");
+        if (!data) throw new ToolError("The account changed meanwhile: read it again and retry", "conflict");
+        return { changed: true, account_number: data.account_number, group: data.holder_group, before: account.holder_group ?? null };
+      },
+    },
+    {
+      name: "set_grant_vesting",
+      title: "Record a register grant's vesting terms",
+      scope: "write",
+      description:
+        "Record the vesting terms of a grant in the register (a line with pool_effect grant, see list_register_operations): start date, cliff and total months, vesting monthly after the cliff. " +
+        "Name the grant by its operation number, plus the holder (account_number or source_id) when the operation grants to several holders, or line_no. " +
+        "Recording again replaces the terms in force; earlier terms stay in the history. Grants without terms are left out of the vested figures. Audited.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          operation_number: { type: "integer", minimum: 1, description: "Number of the operation that granted the rights." },
+          ...ACCOUNT_PROPS,
+          line_no: { type: "integer", minimum: 1, description: "The grant's line in that operation, when the holder alone does not identify it." },
+          vesting_start_date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD: the date vesting counts from." },
+          cliff_months: { type: "integer", minimum: 0, maximum: 600, description: "Months before anything vests; what accrued until then vests at the cliff." },
+          total_months: { type: "integer", minimum: 0, maximum: 600, description: "Months until everything has vested (0: vested at the start). At least cliff_months." },
+          source_document: { type: "string", description: "The signed document the terms come from (plan rules, grant letter), precise enough to find it again." },
+          reason: { type: "string", description: "Why, in one sentence. Required." },
+        },
+        required: ["operation_number", "vesting_start_date", "cliff_months", "total_months", "reason"],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const reason = reasonArg(args);
+        const start = args.vesting_start_date;
+        if (typeof start !== "string" || !DATE_RE.test(start) || new Date(`${start}T00:00:00Z`).toISOString().slice(0, 10) !== start)
+          throw new ToolError("vesting_start_date must be a date, YYYY-MM-DD");
+        const months = (k: string) => {
+          const v = args[k];
+          if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 600) throw new ToolError(`${k} must be a whole number of months, 0 to 600`);
+          return v as number;
+        };
+        const cliff = months("cliff_months");
+        const total = months("total_months");
+        if (cliff > total) throw new ToolError("cliff_months cannot exceed total_months");
+        if (!Number.isInteger(args.operation_number)) throw new ToolError("operation_number must be an integer");
+        if (args.line_no !== undefined && !Number.isInteger(args.line_no)) throw new ToolError("line_no must be an integer");
+        const sourceDocument = typeof args.source_document === "string" && args.source_document.trim() ? args.source_document.trim().slice(0, 500) : null;
+
+        const d = db();
+        const { data: op, error: opErr } = await d
+          .from("register_operations")
+          .select("id, operation_number, effective_date")
+          .eq("operation_number", args.operation_number as number)
+          .eq("status", "posted")
+          .maybeSingle();
+        if (opErr) throw dbFail(opErr, "read the operation");
+        if (!op) throw new ToolError(`No posted operation ${args.operation_number} in this company's register`, "not_found");
+        const account = await findAccount(d, args, false);
+        let q = d.from("register_lines").select("id, line_no, account_id, quantity").eq("operation_id", op.id).eq("pool_effect", "grant").gt("quantity", 0);
+        if (account) q = q.eq("account_id", account.id);
+        if (args.line_no !== undefined) q = q.eq("line_no", args.line_no as number);
+        const { data: grants, error: lErr } = await q;
+        if (lErr) throw dbFail(lErr, "read the grant");
+        if (!grants?.length) throw new ToolError(`Operation ${op.operation_number} has no grant line${account ? ` for account ${account.account_number}` : ""}`, "not_found");
+        if (grants.length > 1)
+          throw new ToolError(`Operation ${op.operation_number} has ${grants.length} grant lines (${grants.map((g) => g.line_no).join(", ")}): pass the holder or line_no`);
+        const line = grants[0];
+
+        const { data: chain, error: vErr } = await d.from("register_grant_vesting").select("id, replaces_id, vesting_start_date, cliff_months, total_months").eq("line_id", line.id);
+        if (vErr) throw dbFail(vErr, "read the vesting terms");
+        const replaced = new Set((chain ?? []).map((r) => r.replaces_id).filter(Boolean));
+        const current = (chain ?? []).find((r) => !replaced.has(r.id)) ?? null;
+        const after = { vesting_start_date: start, cliff_months: cliff, total_months: total };
+        if (current && current.vesting_start_date === start && current.cliff_months === cliff && current.total_months === total)
+          return { changed: false, operation_number: op.operation_number, line_no: line.line_no, vesting: after };
+        const holder = account ?? (await d.from("shareholder_accounts").select("account_number, display_name").eq("id", line.account_id).maybeSingle()).data;
+        stage(ctx, {
+          summary: `Vesting of the grant in operation ${op.operation_number}${holder ? ` to account ${holder.account_number} (${holder.display_name})` : ""}: ${line.quantity} rights from ${start}, ${cliff}-month cliff, ${total} months`,
+          entity: "register_grant_vesting",
+          entityId: line.id,
+          before: current ? { vesting_start_date: current.vesting_start_date, cliff_months: current.cliff_months, total_months: current.total_months } : null,
+          after,
+          targetVersion: current?.id ?? null,
+        });
+        const { data, error } = await d
+          .from("register_grant_vesting")
+          .insert({
+            line_id: line.id,
+            ...after,
+            replaces_id: current?.id ?? null,
+            created_by: ctx.agent.actor,
+            changed_via: ctx.agent.via,
+            approved_by: ctx.approvedBy ?? null,
+            change_reason: reason,
+            source_document: sourceDocument,
+          })
+          .select("id")
+          .single();
+        if (error) {
+          if (error.code === "23505") throw new ToolError("The terms changed meanwhile: read them again and retry", "conflict");
+          throw dbFail(error, "record the vesting terms");
+        }
+        return { changed: true, id: data.id, operation_number: op.operation_number, line_no: line.line_no, vesting: after, replaced: current ? current.id : null };
       },
     },
   ];
