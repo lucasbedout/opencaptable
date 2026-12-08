@@ -76,6 +76,16 @@ export interface VestingPoint {
   /** From today on. */
   scheduled: number | null;
 }
+/** One holder's rights today: granted net of rights returned or lapsed, and vested on the recorded terms. */
+export interface VestingHolder {
+  name: string;
+  granted: number;
+  vested: number;
+  /** Earliest vesting start among the holder's grants; null when no terms are recorded. */
+  start: string | null;
+  /** Date the last grant is fully vested; null when no terms are recorded. */
+  end: string | null;
+}
 export interface VestingView {
   today: string;
   granted: number;
@@ -83,6 +93,8 @@ export interface VestingView {
   /** Grants with no vesting terms recorded: left out of vested. */
   grantsWithoutTerms: number;
   points: VestingPoint[];
+  /** Holders with rights today, largest first. */
+  holders: VestingHolder[];
 }
 
 export interface CompanyOverview {
@@ -169,7 +181,7 @@ const monthEnd = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMont
  * after the cliff); a holder never vests more than they were granted net. Grants without terms
  * count as granted but not as vested.
  */
-export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: string): VestingView | null {
+export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: string, names: Map<string, string> = new Map()): VestingView | null {
   const posted = new Map(postedInOrder(ledger.operations).map((o) => [o.id, o]));
   const poolLines = ledger.lines.filter((l) => posted.has(l.operation_id) && (l.pool_effect === "grant" || l.pool_effect === "return" || l.pool_effect === "forfeit"));
   const reversed = new Set(ledger.lines.filter((l) => posted.has(l.operation_id) && l.reverses_line_id).map((l) => l.reverses_line_id!));
@@ -194,10 +206,15 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
     const atDate = parseDateOnly(at);
     const vestedBy = new Map<string, number>();
     for (const g of withTerms) vestedBy.set(g.account, (vestedBy.get(g.account) ?? 0) + (g.start <= atDate ? vestedSharesAt({ shares: g.shares, vestingStartDate: g.start }, g.terms, atDate) : 0));
+    const perHolder = new Map<string, { granted: number; vested: number }>();
+    for (const [account, n] of net) if (n > 0) perHolder.set(account, { granted: n, vested: Math.max(0, Math.min(vestedBy.get(account) ?? 0, n)) });
+    let granted = 0;
     let vested = 0;
-    for (const [account, v] of vestedBy) vested += Math.max(0, Math.min(v, net.get(account) ?? 0));
-    const granted = [...net.values()].reduce((s, n) => s + Math.max(0, n), 0);
-    return { granted, vested };
+    for (const h of perHolder.values()) {
+      granted += h.granted;
+      vested += h.vested;
+    }
+    return { granted, vested, perHolder };
   };
 
   const starts = [...grants.map(dateOf), ...withTerms.map((g) => toDateOnly(g.start))].sort();
@@ -212,7 +229,15 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
     return { date, granted: v.granted, vested: date <= today ? v.vested : null, scheduled: date >= today ? v.vested : null };
   });
   const now = valuesAt(today);
-  return { today, granted: now.granted, vested: now.vested, grantsWithoutTerms: grants.length - withTerms.length, points };
+  const holders = [...now.perHolder.entries()]
+    .map(([account, h]) => {
+      const own = withTerms.filter((g) => g.account === account);
+      const startDates = own.map((g) => toDateOnly(g.start)).sort();
+      const endDates = own.map((g) => toDateOnly(addMonthsUTC(g.start, g.terms.totalMonths))).sort();
+      return { name: names.get(account) ?? "Unknown holder", granted: h.granted, vested: h.vested, start: startDates[0] ?? null, end: endDates[endDates.length - 1] ?? null };
+    })
+    .sort((a, b) => b.granted - a.granted || a.name.localeCompare(b.name));
+  return { today, granted: now.granted, vested: now.vested, grantsWithoutTerms: grants.length - withTerms.length, points, holders };
 }
 
 export function companyOverview(input: OverviewInput): CompanyOverview {
@@ -249,6 +274,6 @@ export function companyOverview(input: OverviewInput): CompanyOverview {
       issued: ownershipView(issued, 0, accounts),
     },
     rounds,
-    vesting: vestingView(ledger, input.vesting, today),
+    vesting: vestingView(ledger, input.vesting, today, new Map(input.accounts.map((a) => [a.id, a.display_name]))),
   };
 }

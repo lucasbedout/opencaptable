@@ -286,6 +286,44 @@ function VestingCard({ vesting }: { vesting: VestingView }) {
           </ResponsiveContainer>
         ) : null}
       </div>
+      {vesting.holders.length > 0 && (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[480px] border-collapse text-[13px]">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="pb-1.5 font-normal">Holder</th>
+                <th className="pb-1.5 pl-3 text-right font-normal">Granted</th>
+                <th className="pb-1.5 pl-3 text-right font-normal">Vested</th>
+                <th className="w-[28%] pb-1.5 pl-3 font-normal">Share vested</th>
+                <th className="pb-1.5 pl-3 text-right font-normal">Fully vested</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vesting.holders.map((h) => {
+                const share = h.granted > 0 ? h.vested / h.granted : 0;
+                return (
+                  <tr key={h.name} className="border-t border-line whitespace-nowrap">
+                    <td className="py-[7px] pr-3">{h.name}</td>
+                    <Num value={f.number(h.granted)} unknown={false} />
+                    <Num value={h.end ? f.number(h.vested) : DASH} unknown={!h.end} />
+                    <td className="py-[7px] pl-3">
+                      {h.end && (
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                            <div className="h-full rounded-full bg-chart-1" style={{ width: `${Math.round(share * 100)}%` }} />
+                          </div>
+                          <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">{Math.round(share * 100)}%</span>
+                        </div>
+                      )}
+                    </td>
+                    <Num value={h.end ? formatDateOnly(h.end, f.locale) : DASH} unknown={!h.end} />
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Card>
   );
 }

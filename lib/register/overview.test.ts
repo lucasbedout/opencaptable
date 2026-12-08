@@ -154,6 +154,17 @@ describe("vestingView", () => {
     expect(v.points.find((p) => p.date === "2025-01-31")!.vested).toBe(750 + 500 + 250);
   });
 
+  it("lists each holder with rights today, largest first, with their vesting dates", () => {
+    const named = vestingView(ledger, vesting, today, new Map([["e1", "Ada (fictional)"]]))!;
+    expect(named.holders.reduce((s, h) => s + h.granted, 0)).toBe(named.granted);
+    expect(named.holders.reduce((s, h) => s + h.vested, 0)).toBe(named.vested);
+    expect(named.holders.map((h) => h.granted)).toEqual([...named.holders.map((h) => h.granted)].sort((x, y) => y - x));
+    expect(named.holders.some((h) => h.name === "Ada (fictional)")).toBe(true);
+    expect(named.holders.every((h) => h.granted > 0)).toBe(true);
+    const noTerms = named.holders.filter((h) => h.end === null);
+    expect(noTerms.every((h) => h.vested === 0 && h.start === null)).toBe(true);
+  });
+
   it("leaves out a grant a correction reversed", () => {
     const l = [...lines.filter((x) => x.id !== "g7"), { operation_id: "op6", line_no: 9, account_id: "e1", security_class_id: BSPCE, quantity: -3000, pool_id: POOL, pool_effect: "grant" as const, reverses_line_id: "g1" }];
     const r = vestingView({ ...ledger, lines: l }, vesting, today)!;
