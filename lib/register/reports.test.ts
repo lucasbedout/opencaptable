@@ -123,7 +123,8 @@ describe("capTableReport: acceptance figures", () => {
     expect(classes.find((c) => c[0] === "P2")![3]).toBe(30);
     const pool = r.tables[2].rows[0];
     expect(pool[2]).toBe(20); // authorized
-    expect(pool[8]).toBe(20); // available
+    expect(pool[8]).toBe(0); // lapsed (expired authorizations)
+    expect(pool[9]).toBe(20); // available
   });
   it("shows the holders before the split", () => {
     const r = capTableReport(input(), { before: "op3" });

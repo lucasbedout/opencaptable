@@ -408,9 +408,10 @@ export function capTableReport(input: ReportInput, cut: Cut): Report {
           { label: "Revenu au plan", width: 6, numeric: true },
           { label: "Caduc", width: 6, numeric: true },
           { label: "En circulation", width: 6, numeric: true },
+          { label: "Délégation expirée", width: 6, numeric: true },
           { label: "Disponible", width: 6, numeric: true },
         ],
-        rows: t.pools.map((p) => [p.name, cls.get(p.security_class_id)?.code ?? "", p.authorized, p.granted, p.exercised, p.returned, p.forfeited, p.outstanding, p.available]),
+        rows: t.pools.map((p) => [p.name, cls.get(p.security_class_id)?.code ?? "", p.authorized, p.granted, p.exercised, p.returned, p.forfeited, p.outstanding, p.lapsed, p.available]),
       },
     ],
   };
