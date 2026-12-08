@@ -48,6 +48,7 @@ adding a table or a route.
 | Server code reaches company data only through `tenantDb(companyId)` | `lib/tenant-db.ts`; ESLint blocks the raw client elsewhere |
 | The active company comes from the session cookie, re-checked against memberships each request | `lib/tenant.ts` (`getCompanyContext`, `requireCompany`) |
 | An agent's company comes from its token only; tools run in `runInTenant` and reject unknown arguments | `lib/agent/auth.ts`, `lib/agent/tools.ts` |
+| Cap-table values and files are encrypted in the app; the database and Storage hold ciphertext | `lib/field-codec.server.ts` (applied by `tenantDb`), [encryption.md](encryption.md) |
 | Proof | `tests/isolation/` (`pnpm test:isolation`, local stack only) |
 
 ## Source of truth: read this table before adding a data source
