@@ -424,15 +424,25 @@ export function buildPlan(input: PlanInput): Plan {
   for (const p of existing.pools) poolByName.set(norm(p.name), p.id);
   const pools: PlanPool[] = [];
   const authorizations: PlanAuthorization[] = [];
+  const countedPools = new Set<string>();
   for (const r of byRole("pools")) {
     const d = r.data as { name: string; class: string; quantity: number; authorized_on: string; expires_on: string | null; resolution: string | null; returns_lapsed: boolean };
     const n = norm(d.name);
     let pid = poolByName.get(n);
+    if (pid && !pid.startsWith("@") && !countedPools.has(pid)) {
+      countedPools.add(pid);
+      already.pools += 1;
+    }
     if (!pid) {
       const sid = ns("pool", n);
       const known = existing.pools.find((p) => p.source_id === sid);
-      if (known) pid = known.id;
-      else {
+      if (known) {
+        pid = known.id;
+        if (!countedPools.has(pid)) {
+          countedPools.add(pid);
+          already.pools += 1;
+        }
+      } else {
         const cls = resolveClass(d.class, ref(r));
         if (!cls) continue;
         const info = classInfo(cls);

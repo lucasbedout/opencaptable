@@ -89,7 +89,7 @@ describe("acceptance through the importer", () => {
     const before = capTable(await loadLedger(d), { asOf: "2024-12-31" });
     const again = (await stagePayload(d, payload({ label: "second export (fictional)" }), actor)).batch_id;
     const r = await reviewBatch(d, again);
-    expect(r.plan!.already).toEqual({ accounts: 2, classes: 4, pools: 0, authorizations: 1, operations: 4 });
+    expect(r.plan!.already).toEqual({ accounts: 2, classes: 4, pools: 1, authorizations: 1, operations: 4 });
     expect(r.plan!.operations).toEqual([]);
     const res = await publishBatch(d, again, actor);
     expect(res.created).toMatchObject({ accounts: 0, classes: 0, operations: 0 });
