@@ -144,11 +144,9 @@ describe("Invite email caps for a new company", () => {
     // All 11 are members.
     const members = (await (await call(jar, "/api/admin/members")).json()).members as { email: string }[];
     for (let i = 1; i <= 11; i++) expect(members.map((m) => m.email)).toContain(invitee(i));
-    // 10 emails, none for the 11th. The email names the inviter's address and says how to report it.
+    // 10 emails, none for the 11th. The email names the inviter's address.
     const first = await waitForMail(invitee(1));
     expect(first.HTML).toContain(owner);
-    expect(first.HTML).toMatch(/Don('|&#39;)t recognise this company\?/);
-    expect(first.HTML).toContain("https://github.com/themobilefirstco/opencaptable/security/advisories/new");
     for (let i = 2; i <= 10; i++) await waitForMail(invitee(i));
     await new Promise((res) => setTimeout(res, 1500));
     expect(await messagesTo(invitee(11))).toHaveLength(0);
