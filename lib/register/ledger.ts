@@ -57,6 +57,8 @@ export interface LedgerAuthorization {
   pool_id: string;
   quantity: number;
   authorized_on: string;
+  /** Last day rights can be granted under it (the delegation's end); null or absent: no end. */
+  expires_on?: string | null;
 }
 export interface LedgerData {
   classes: LedgerClass[];
@@ -135,7 +137,9 @@ export interface PoolStatus {
   exercised: number;
   /** Rights granted from this pool still held (granted - returned - forfeited - exercised). */
   outstanding: number;
-  /** Authorized and not granted (rights returned count again). Never below 0. */
+  /** Rights of expired authorizations never granted: they can no longer be granted. */
+  lapsed: number;
+  /** Authorized under authorizations still open on the date and not granted (rights returned count again). Never below 0. */
   available: number;
 }
 
@@ -143,7 +147,10 @@ export function poolStatus(data: LedgerData, cut: Cut): PoolStatus[] {
   const date = cutDate(data, cut);
   const included = new Set(operationsUpTo(data, cut).map((o) => o.id));
   return data.pools.map((p) => {
-    const authorized = data.authorizations.filter((a) => a.pool_id === p.id && a.authorized_on <= date).reduce((s, a) => s + a.quantity, 0);
+    const auths = data.authorizations.filter((a) => a.pool_id === p.id && a.authorized_on <= date);
+    const authorized = auths.reduce((s, a) => s + a.quantity, 0);
+    // An authorization is open through its expires_on; after it, what it left ungranted lapses.
+    const expired = auths.filter((a) => a.expires_on && a.expires_on < date).reduce((s, a) => s + a.quantity, 0);
     const sum = (effect: LedgerLine["pool_effect"]) =>
       data.lines.filter((l) => l.pool_id === p.id && l.pool_effect === effect && included.has(l.operation_id)).reduce((s, l) => s + l.quantity, 0);
     const granted = sum("grant");
@@ -161,9 +168,23 @@ export function poolStatus(data: LedgerData, cut: Cut): PoolStatus[] {
       forfeited,
       exercised,
       outstanding: granted - returned - forfeited - exercised,
-      available: Math.max(0, authorized - granted + returned),
+      ...openRights(authorized, expired, granted - returned),
     };
   });
+}
+
+/**
+ * Splits a pool's ungranted rights between still available and lapsed. The register does not say
+ * which authorization a grant drew on, so grants are taken from the expired authorizations first:
+ * only what they could not have covered reduces the open ones. A pool whose only authorization
+ * expired unused therefore has nothing available; a fully used expired one leaves the open ones whole.
+ */
+function openRights(authorized: number, expired: number, netGranted: number): { lapsed: number; available: number } {
+  const used = Math.max(0, netGranted);
+  return {
+    lapsed: Math.max(0, expired - used),
+    available: Math.max(0, authorized - expired - Math.max(0, used - expired)),
+  };
 }
 
 /** Nominal value of a class on a date: the last split's new value, else the class's own. */

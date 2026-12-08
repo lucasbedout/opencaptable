@@ -105,6 +105,29 @@ describe("pools", () => {
     expect(t.fully_diluted).toBe(235 + 4 + 11);
   });
 
+  it("an authorization that expired unused stops counting as available or fully diluted", () => {
+    const data = scenario();
+    data.authorizations[0].expires_on = "2024-06-30";
+    expect(poolStatus(data, { asOf: "2024-06-30" })[0]).toMatchObject({ authorized: 20, lapsed: 0, available: 20 });
+    expect(poolStatus(data, { asOf: "2024-07-01" })[0]).toMatchObject({ authorized: 20, granted: 0, lapsed: 20, available: 0 });
+    expect(capTable(data, { asOf: "2024-06-30" }).fully_diluted).toBe(250);
+    expect(capTable(data, { asOf: "2024-07-01" }).fully_diluted).toBe(230);
+  });
+
+  it("grants count against the expired authorization first; later authorizations stay whole", () => {
+    const data = scenario();
+    data.authorizations[0].expires_on = "2024-06-30";
+    data.authorizations.push({ pool_id: POOL, quantity: 10, authorized_on: "2024-09-01", expires_on: null });
+    data.operations.push(op(5, "issuance", "2024-06-01"));
+    data.lines.push(line("op5", 1, A, BSPCE, 12, { id: POOL, effect: "grant" }));
+    // 20 expired, 12 granted from it: 8 lapse; the 10 authorized later are all available.
+    expect(poolStatus(data, { asOf: "2024-12-31" })[0]).toMatchObject({ authorized: 30, granted: 12, outstanding: 12, lapsed: 8, available: 10 });
+    expect(capTable(data, { asOf: "2024-12-31" }).fully_diluted).toBe(230 + 12 + 10);
+    // Fully used before it expired: nothing lapses.
+    data.lines.push(line("op5", 2, A, BSPCE, 8, { id: POOL, effect: "grant" }));
+    expect(poolStatus(data, { asOf: "2024-12-31" })[0]).toMatchObject({ granted: 20, lapsed: 0, available: 10 });
+  });
+
   it("a pending exercise changes nothing until it is posted", () => {
     const data = scenario();
     data.operations.push(op(5, "issuance", "2024-06-01"), { ...op(0, "exercise", "2024-07-01"), id: "pending", operation_number: null, status: "pending" });
