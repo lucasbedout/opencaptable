@@ -1,5 +1,5 @@
 // Cap-table import, after the upload (owner / admin with MFA, active company only):
-//   POST { action: "preview", staging, fileName, sheet?, mapping, defaultType?, expectedTotal? } -> rows + totals
+//   POST { action: "preview", staging, fileName, sheet?, mapping, defaultType?, vestingTemplate?, expectedTotal? } -> rows + totals
 //   POST { action: "draft",   staging, fileName, sheet?, mapping, defaultType?, expectedTotal?, confirmMismatch? } -> drafts (spreadsheet)
 //   POST { action: "draft",   staging, fileName, rows, expectedTotal?, confirmMismatch? }                       -> drafts (reviewed PDF rows)
 // `staging` is the handle /api/onboarding/upload returned. It is resolved under the caller's company
@@ -8,6 +8,7 @@
 // Drafts are pending_changes (tool import_grant) in one batch; nothing is applied here.
 // The preview runs every check the draft step runs. A totals mismatch blocks drafting unless the admin
 // ticked "Create anyway" (confirmMismatch: true).
+import { importVestingChoice } from "@/lib/import/validate";
 import { NextResponse } from "next/server";
 import { DocumentError, sha256Hex } from "@/lib/documents.server";
 import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
@@ -69,11 +70,13 @@ export async function POST(request: Request) {
     return { fileName: doc.file_name, bytes };
   };
   const defaultType = body.defaultType === "BSPCE" || body.defaultType === "BSA" || body.defaultType === "SO" ? body.defaultType : null;
+  // Vesting for rows with no vesting columns, chosen in the preview (preselected template).
+  const vestingTemplate = importVestingChoice(body.vestingTemplate);
   const expectedTotal = typeof body.expectedTotal === "number" && Number.isInteger(body.expectedTotal) ? body.expectedTotal : null;
 
   try {
     if (body.action === "preview") {
-      const r = await sheetRows(db, await source(), { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
+      const r = await sheetRows(db, await source(), { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal, vestingTemplate });
       return NextResponse.json({ rows: r.rows, totals: r.totals, mapping: r.mapping, strikeNote: r.strikeNote });
     }
     if (body.action === "draft") {
@@ -97,11 +100,11 @@ export async function POST(request: Request) {
             )
           : null;
       if (Array.isArray(body.rows)) {
-        const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal, sha256Hex(src.bytes));
-        return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals));
+        const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal, sha256Hex(src.bytes), { vestingTemplate });
+        return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
       }
-      const r = await sheetRows(db, src, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal });
-      return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals));
+      const r = await sheetRows(db, src, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal, vestingTemplate });
+      return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (e) {

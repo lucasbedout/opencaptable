@@ -4,6 +4,7 @@ import type { TenantDb } from "@/lib/tenant-db";
 import { DOCUMENT_BUCKET, detectMimeType, sha256Hex, storeDocument } from "@/lib/documents.server";
 import type { DbDocument } from "@/lib/database.types";
 import { getCompanyFacts } from "@/lib/company-facts.server";
+import { recordedDefaultVesting } from "@/lib/vesting";
 import { strikeTiersConfigured } from "@/lib/vesting-defaults";
 import type { AgentIdentity } from "@/lib/agent/auth";
 import { ToolError } from "@/lib/agent/tools";
@@ -175,7 +176,7 @@ export function mappingFromInput(sheet: ParsedSheet, input: Partial<Record<Impor
 export async function sheetRows(
   db: TenantDb,
   src: ImportSource,
-  opts: { sheet?: string | null; mapping?: Partial<Record<ImportField, string | number>> | null; defaultType?: "BSPCE" | "BSA" | "SO" | null; expectedTotal?: number | null }
+  opts: { sheet?: string | null; mapping?: Partial<Record<ImportField, string | number>> | null; defaultType?: "BSPCE" | "BSA" | "SO" | null; expectedTotal?: number | null; vestingTemplate?: string | null }
 ) {
   const sheets = await parseSpreadsheet(src.fileName, src.bytes);
   const sheet = (opts.sheet ? sheets.find((s) => s.name === opts.sheet) : sheets[0]) ?? null;
@@ -184,7 +185,7 @@ export async function sheetRows(
   const parsed = rowsFromSheet(sheet, mapping, { equityType: opts.defaultType ?? null }, opts.expectedTotal ?? null);
   if (parsed.rowCount > MAX_IMPORT_ROWS)
     throw new ImportError(`This file has ${parsed.rowCount} rows, the limit is ${MAX_IMPORT_ROWS} per import: split the file.`);
-  const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null, sha256Hex(src.bytes));
+  const checked = await checkRows(db, parsed.rows, parsed.totals.declaredTotal, opts.expectedTotal ?? null, sha256Hex(src.bytes), { vestingTemplate: opts.vestingTemplate ?? null });
   return { sheet: sheet.name, mapping, ...checked };
 }
 
@@ -255,7 +256,7 @@ export async function pendingDrafts(db: TenantDb, fileHash: string | null): Prom
  * "Create N drafts" creates N drafts. `fileHash` (SHA-256 of the file) spots the same file imported
  * again under another name.
  */
-export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: number | null, expectedTotal: number | null, fileHash: string | null = null) {
+export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: number | null, expectedTotal: number | null, fileHash: string | null = null, opts: { vestingTemplate?: string | null } = {}) {
   const facts = await getCompanyFacts(db.companyId);
   const dupes = duplicateProblems(rows, await existingGrants(db));
   const pending = pendingDuplicateProblems(rows, await pendingDrafts(db, fileHash));
@@ -265,7 +266,7 @@ export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: 
     // Already waiting in the inbox: that is the only thing to say about the row.
     const waiting = pending.get(r.line);
     if (waiting) return { ...r, problems: [waiting] };
-    const problems = [...grantArgsForRow(r, facts, placeholder).problems];
+    const problems = [...grantArgsForRow(r, facts, placeholder, opts).problems];
     const dupe = dupes.get(r.line);
     if (dupe) problems.push(dupe);
     return problems.length ? { ...r, problems } : r;
@@ -275,6 +276,8 @@ export async function checkRows(db: TenantDb, rows: ImportRow[], declaredTotal: 
     rows: out,
     totals: computeTotals(out, declaredTotal, expectedTotal),
     /** Shown once in the preview instead of a per-row comparison with a tier that does not exist. */
+    /** The preview preselects the company default for rows without vesting when one is recorded. */
+    defaultVestingRecorded: recordedDefaultVesting(facts) !== null,
     strikeNote: strikeTiersConfigured(facts)
       ? null
       : strikeFromFile
@@ -350,7 +353,7 @@ export interface DraftResult {
 }
 
 /** One import_grant draft per valid row, all in one batch, linked to the uploaded document. */
-export async function draftRows(imp: Importer, doc: Pick<DbDocument, "id" | "file_name">, rows: ImportRow[], totals: ImportTotals): Promise<DraftResult> {
+export async function draftRows(imp: Importer, doc: Pick<DbDocument, "id" | "file_name">, rows: ImportRow[], totals: ImportTotals, opts: { vestingTemplate?: string | null } = {}): Promise<DraftResult> {
   const facts = await getCompanyFacts(imp.db.companyId);
   const agent: AgentIdentity = {
     id: "import",
@@ -369,7 +372,7 @@ export async function draftRows(imp: Importer, doc: Pick<DbDocument, "id" | "fil
       result.skipped.push({ line: row.line, problems: row.problems });
       continue;
     }
-    const { args, problems } = grantArgsForRow(row, facts, doc);
+    const { args, problems } = grantArgsForRow(row, facts, doc, opts);
     if (problems.length) {
       result.skipped.push({ line: row.line, problems });
       continue;

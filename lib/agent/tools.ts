@@ -71,6 +71,7 @@ import type { AgentIdentity, AgentScope } from "./auth";
 
 import { ToolError, dbFail, documentFail } from "./tool-error";
 import { KNOWLEDGE_TOOLS } from "./knowledge";
+import { importVestingChoice } from "@/lib/import/validate";
 import { EXPORT_TOOLS } from "./tools-export";
 import { WEBHOOK_TOOLS } from "./tools-webhooks";
 import { OCF_TOOLS } from "./tools-ocf";
@@ -1944,6 +1945,11 @@ const TOOL_DEFS: ToolDef[] = [
         },
         default_equity_type: { type: "string", enum: [...EQUITY_TYPES], description: "Type for rows without a type column." },
         expected_total_shares: { type: "integer", description: "Total the drafts must add up to (checked, reported)." },
+        vesting_template: {
+          type: "string",
+          enum: ["company_default", "standard_4y_1y_cliff", "backloaded_4y_10_20_30_40", "3y_1y_cliff", "no_vesting"],
+          description: "Vesting for rows that have no vesting columns. Without it, such rows use the company's recorded default, or are skipped if none is recorded. Nothing is defaulted silently.",
+        },
         reason: { type: "string" },
       },
       required: ["file_name", "content_base64", "reason"],
@@ -1961,6 +1967,9 @@ const TOOL_DEFS: ToolDef[] = [
       const bytes = new Uint8Array(Buffer.from(clean, "base64"));
       const defaultType = equityTypeArg(args, "default_equity_type", false) ?? null;
       const expected = sharesArg(args, "expected_total_shares", { min: 0 }) ?? null;
+      const vestingTemplate = has(args, "vesting_template") ? str(args, "vesting_template") ?? null : null;
+      if (vestingTemplate !== null && !importVestingChoice(vestingTemplate))
+        throw new ToolError("vesting_template must be one of company_default, standard_4y_1y_cliff, backloaded_4y_10_20_30_40, 3y_1y_cliff, no_vesting");
       let mapping: Record<string, string> | null = null;
       if (has(args, "mapping")) {
         if (!args.mapping || typeof args.mapping !== "object" || Array.isArray(args.mapping)) throw new ToolError("mapping must be an object");
@@ -1975,13 +1984,13 @@ const TOOL_DEFS: ToolDef[] = [
         if (imp.fileKind(fileName) === "pdf") {
           const r = await imp.pdfRows(importer.db, src);
           const doc = await imp.storeImportFile(importer, fileName, bytes);
-          const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares });
+          const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, { ...r.totals, matches: expected === null ? null : expected === r.totals.shares }, { vestingTemplate });
           return { document_id: doc.id, kind: "pdf", model: r.model, notes: r.notes, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
         }
-        const r = await imp.sheetRows(importer.db, src, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected });
+        const r = await imp.sheetRows(importer.db, src, { sheet: str(args, "sheet") ?? null, mapping: mapping as never, defaultType, expectedTotal: expected, vestingTemplate });
         // The file becomes a document once it parsed; the drafts cite it.
         const doc = await imp.storeImportFile(importer, fileName, bytes);
-        const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, r.totals);
+        const result = await imp.draftRows(importer, { id: doc.id, file_name: fileName }, r.rows, r.totals, { vestingTemplate });
         return { document_id: doc.id, kind: "spreadsheet", sheet: r.sheet, mapping: r.mapping, ...result, next: "An admin reviews and applies the drafts in /admin -> Drafted changes." };
       } catch (e) {
         if (e instanceof DocumentError) throw documentFail(e);

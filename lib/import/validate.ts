@@ -7,6 +7,7 @@ import { ALREADY_DRAFTED, type ImportRow } from "./columns";
 import { bsaSubscriptionRule, checkDate, checkShareCount, normalizeName } from "@/lib/validation";
 import { COMPANY_DEFAULT_TEMPLATE, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
 import { recordedDefaultVesting } from "@/lib/vesting";
+import { VESTING_TEMPLATES } from "@/lib/vesting-templates";
 
 export { ALREADY_DRAFTED };
 
@@ -17,10 +18,18 @@ export const STRIKE_ZERO = "Strike price required: the strike must be greater th
  * The import_grant arguments for one row, with the same vesting validation import_grant runs
  * (lib/agent/tools.ts grantFromArgs). `problems` lists what would make the draft fail.
  */
+/** Templates an admin may choose at import for rows with no vesting columns (Custom needs real terms). */
+export const IMPORT_VESTING_CHOICES = [COMPANY_DEFAULT_TEMPLATE, ...VESTING_TEMPLATES.map((t) => t.id).filter((id) => id !== "custom")];
+export function importVestingChoice(v: unknown): string | null {
+  return typeof v === "string" && IMPORT_VESTING_CHOICES.includes(v) ? v : null;
+}
+
 export function grantArgsForRow(
   row: ImportRow,
   facts: Pick<CompanyFacts, "strikeTiers" | "provenance" | "defaultVesting">,
-  doc: { id: string; file_name: string }
+  doc: { id: string; file_name: string },
+  /** The vesting the admin chose in the preview for rows with no vesting columns (Jeremy: people choose, a template is preselected). */
+  opts: { vestingTemplate?: string | null } = {}
 ): { args: Record<string, unknown>; problems: string[] } {
   const problems: string[] = [];
   let strike = row.strike_price;
@@ -75,8 +84,12 @@ export function grantArgsForRow(
   // row cannot be drafted.
   const ownTerms = row.cliff_months !== null || months !== null || yearly !== undefined;
   if (!ownTerms) {
-    if (recordedDefaultVesting(facts)) args.vesting_template = COMPANY_DEFAULT_TEMPLATE;
-    else problems.push("Vesting not recorded: add cliff and vesting length columns, or record the company's default vesting first");
+    const chosen = importVestingChoice(opts.vestingTemplate);
+    if (chosen === COMPANY_DEFAULT_TEMPLATE && !recordedDefaultVesting(facts))
+      problems.push("The company has no recorded default vesting: choose a vesting template for rows without vesting columns");
+    else if (chosen) args.vesting_template = chosen;
+    else if (recordedDefaultVesting(facts)) args.vesting_template = COMPANY_DEFAULT_TEMPLATE;
+    else problems.push("Vesting not recorded: choose a vesting template for rows without vesting columns, or add cliff and vesting length columns");
   } else {
     const v = resolveNewGrantVesting(
       {

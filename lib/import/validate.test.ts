@@ -203,3 +203,37 @@ describeBsa("BSA subscription price in the import (R2-5)", () => {
     expectBsa(src).not.toContain("row.subscription_price ?? 0");
   });
 });
+
+// Rows without vesting columns: the admin's choice in the preview (Jeremy: choose, template preselected).
+import { describe as describeVc, expect as expectVc, it as itVc } from "vitest";
+import { grantArgsForRow as argsVc, importVestingChoice } from "./validate";
+describeVc("vesting choice for rows without vesting columns", () => {
+  const facts = defaultCompanyFacts();
+  const doc = { id: "00000000-0000-0000-0000-000000000001", file_name: "cap.csv" };
+  const bare = row(2, ["Ana", "ana@acme.test", 1000, "BSPCE", "2025-01-15", 0.5, "", "", ""]);
+  itVc("no choice and no recorded default: a problem, nothing invented", () => {
+    const r = argsVc(bare, facts, doc);
+    expectVc(r.problems.join(" ")).toMatch(/choose a vesting template/);
+    expectVc(r.args.vesting_template).toBeUndefined();
+  });
+  itVc("the chosen template is drafted explicitly", () => {
+    const r = argsVc(bare, facts, doc, { vestingTemplate: "standard_4y_1y_cliff" });
+    expectVc(r.problems).toEqual([]);
+    expectVc(r.args.vesting_template).toBe("standard_4y_1y_cliff");
+  });
+  itVc("company_default without a recorded default is refused", () => {
+    const r = argsVc(bare, facts, doc, { vestingTemplate: "company_default" });
+    expectVc(r.problems.join(" ")).toMatch(/no recorded default vesting/);
+  });
+  itVc("custom and unknown ids are not import choices", () => {
+    expectVc(importVestingChoice("custom")).toBeNull();
+    expectVc(importVestingChoice("whatever")).toBeNull();
+    expectVc(importVestingChoice("no_vesting")).toBe("no_vesting");
+  });
+  itVc("a row with its own vesting columns ignores the choice", () => {
+    const own = row(3, ["Bo", "bo@acme.test", 1000, "BSPCE", "2025-01-15", 0.5, 36, 12, ""]);
+    const r = argsVc(own, facts, doc, { vestingTemplate: "no_vesting" });
+    expectVc(r.args.vesting_template).toBeUndefined();
+    expectVc(r.args.vesting_months).toBe(36);
+  });
+});
