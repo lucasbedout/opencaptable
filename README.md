@@ -40,7 +40,7 @@ agent tokens only the company that issued them.
 | `/dashboard` | One employee's equity: breakdown, vesting, rounds, projections, their documents |
 | `/admin` → People & grants | Members, roles, grants (admin writes apply directly) |
 | `/admin` → Drafted changes | Changes proposed by AI agents. Nothing changes until an admin applies them |
-| `/admin` → Documents | Private store (bylaws, board & shareholder meetings, equity plans, grant letters, share register, fundraising, import files), versions, links |
+| `/admin/documents` | Private store, by person or by folder (bylaws, board & shareholder meetings, equity plans, grant letters, share register, fundraising, import files), versions, links |
 | `/admin` → Activity | Every change in plain English: who, how ("via MCP (Claude Code)"), approved by, document |
 | `/admin` → Company | Company facts in effect with their source, agent tokens (owners create and revoke), the model used to read PDFs |
 | `/signup`, `/onboarding` | Hosted: 1. your company 2. import the cap table as drafts 3. secure your account (second factor), then apply |

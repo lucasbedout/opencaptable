@@ -1,14 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, ArchiveRestore, FileText, Link2, Loader2, RefreshCw, Upload, X } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Archive, ArchiveRestore, FileText, Info, Link2, Loader2, RefreshCw, Upload, X } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/admin/confirm-dialog";
 import { createClient } from "@/lib/supabase/client";
 import type { DbDocument, DbDocumentLink, DocumentFolder } from "@/lib/database.types";
 
 type MemberOption = { id: string; email: string; full_name: string | null };
+type AccountOption = { id: string; accountNumber: number; displayName: string };
 import { DOCUMENT_FOLDERS, FOLDER_HINTS, FOLDER_LABELS, formatBytes } from "@/lib/documents";
 import { actorLabel, viaLabel } from "@/lib/activity";
 import { useBrand } from "@/components/company-brand";
@@ -28,12 +29,18 @@ const inputCls = "w-full rounded-md border border-input bg-background px-3 py-2 
 export function DocumentsPanel({
   members,
   allocations,
+  accounts = [],
   isOwner = false,
+  onChanged,
 }: {
   members: MemberOption[];
   allocations: GrantOption[];
+  /** Shareholder accounts of the register. A link to an account is for admins only. */
+  accounts?: AccountOption[];
   /** Only the owner archives and restores documents. */
   isOwner?: boolean;
+  /** Called after an upload, a link change or an archive, so other views can reload. */
+  onChanged?: () => void;
 }) {
   const { locale } = useBrand();
   const [docs, setDocs] = useState<DbDocument[]>([]);
@@ -52,11 +59,13 @@ export function DocumentsPanel({
   const [title, setTitle] = useState("");
   const [linkTarget, setLinkTarget] = useState("");
   const [replacing, setReplacing] = useState<DbDocument | null>(null);
+  const [showUpload, setShowUpload] = useState(false);
   const [linkingDoc, setLinkingDoc] = useState<string | null>(null);
   const [linkChoice, setLinkChoice] = useState("");
   const [fileKey, setFileKey] = useState(0);
 
   const peopleById = useMemo(() => Object.fromEntries(members.map((m) => [m.id, m.full_name || m.email])), [members]);
+  const accountsById = useMemo(() => Object.fromEntries(accounts.map((a) => [a.id, a])), [accounts]);
   const grantLabel = useCallback(
     (id: string) => {
       const g = allocations.find((a) => a.id === id);
@@ -94,6 +103,7 @@ export function DocumentsPanel({
       await post({ action: archiving.action, documentId: archiving.doc.id });
       setArchiving(null);
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed");
       setArchiving(null);
@@ -105,6 +115,7 @@ export function DocumentsPanel({
   const targetBody = (choice: string) => {
     if (choice.startsWith("p:")) return { profileId: choice.slice(2) };
     if (choice.startsWith("g:")) return { allocationId: choice.slice(2) };
+    if (choice.startsWith("a:")) return { shareholderAccountId: choice.slice(2) };
     return null;
   };
 
@@ -146,8 +157,10 @@ export function DocumentsPanel({
       setTitle("");
       setLinkTarget("");
       setReplacing(null);
+      setShowUpload(false);
       setFileKey((k) => k + 1);
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
@@ -164,6 +177,7 @@ export function DocumentsPanel({
       setLinkingDoc(null);
       setLinkChoice("");
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed");
     } finally {
@@ -177,6 +191,7 @@ export function DocumentsPanel({
     try {
       await post({ action: "unlink", linkId });
       await load();
+      onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed");
     } finally {
@@ -186,98 +201,124 @@ export function DocumentsPanel({
 
   const targetOptions = (
     <>
-      <optgroup label="Person (they will see it)">
+      <optgroup label="Person (sees it)">
         {members.map((m) => (
           <option key={m.id} value={`p:${m.id}`}>
             {m.full_name || m.email}
           </option>
         ))}
       </optgroup>
-      <optgroup label="Grant (its holder will see it)">
+      <optgroup label="Grant (holder sees it)">
         {allocations.map((a) => (
           <option key={a.id} value={`g:${a.id}`}>
             {grantLabel(a.id)}
           </option>
         ))}
       </optgroup>
+      {accounts.length > 0 && (
+        <optgroup label="Shareholder account (admins only)">
+          {accounts.map((a) => (
+            <option key={a.id} value={`a:${a.id}`}>
+              Account {a.accountNumber}: {a.displayName}
+            </option>
+          ))}
+        </optgroup>
+      )}
     </>
   );
 
   const shown = docs.filter((d) => folder === "all" || d.folder === folder);
 
+  const uploadOpen = showUpload || !!replacing;
+  const closeUpload = () => {
+    setReplacing(null);
+    setShowUpload(false);
+  };
+
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>{replacing ? `New version of "${replacing.title}"` : "Upload a document"}</CardTitle>
-          <CardDescription>
-            PDF, PNG, JPEG, DOCX or XLSX, up to 25 MB. Files are private: admins see all of them, a holder only the ones linked
-            to them. Nothing is ever deleted; a new version replaces the old one and keeps its links. The owner can archive a
-            document to hide it from holders and from this list; the file is kept and can be restored.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={upload} className="grid gap-3 md:grid-cols-2">
-            <div className="md:col-span-2">
-              <input
-                key={fileKey}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                className="text-sm"
-                required
-              />
-            </div>
-            {!replacing && (
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">Folder</label>
-                <select className={`mt-1 ${inputCls}`} value={upFolder} onChange={(e) => setUpFolder(e.target.value as DocumentFolder)}>
-                  {DOCUMENT_FOLDERS.map((f) => (
-                    <option key={f} value={f}>
-                      {FOLDER_LABELS[f]}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-xs text-muted-foreground mt-1">{FOLDER_HINTS[upFolder]}</p>
-              </div>
-            )}
-            <div>
-              <label className="text-xs font-medium text-muted-foreground">Title</label>
-              <input className={`mt-1 ${inputCls}`} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={file?.name ?? "e.g. Grant letter, March 2026"} />
-            </div>
-            {!replacing && (
+      {uploadOpen && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-1.5">
+              {replacing ? `New version of "${replacing.title}"` : "Upload document"}
+              <span
+                title="PDF, PNG, JPEG, DOCX or XLSX, up to 25 MB. Admins see every document; a holder sees only those linked to them."
+                aria-label="PDF, PNG, JPEG, DOCX or XLSX, up to 25 MB. Admins see every document; a holder sees only those linked to them."
+                className="text-muted-foreground"
+              >
+                <Info className="h-3.5 w-3.5" />
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={upload} className="grid gap-3 md:grid-cols-2">
               <div className="md:col-span-2">
-                <label className="text-xs font-medium text-muted-foreground">Link to (optional)</label>
-                <select className={`mt-1 ${inputCls}`} value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)}>
-                  <option value="">Nobody: admins only</option>
-                  {targetOptions}
-                </select>
+                <input
+                  key={fileKey}
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"
+                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                  className="text-sm"
+                  required
+                />
               </div>
-            )}
-            <div className="md:col-span-2 flex justify-end gap-2">
-              {replacing && (
-                <Button type="button" variant="outline" onClick={() => setReplacing(null)}>
+              {!replacing && (
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">Folder</label>
+                  <select className={`mt-1 ${inputCls}`} value={upFolder} onChange={(e) => setUpFolder(e.target.value as DocumentFolder)}>
+                    {DOCUMENT_FOLDERS.map((f) => (
+                      <option key={f} value={f} title={FOLDER_HINTS[f]}>
+                        {FOLDER_LABELS[f]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">Title</label>
+                <input className={`mt-1 ${inputCls}`} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={file?.name ?? "Grant letter, March 2026"} />
+              </div>
+              {!replacing && (
+                <div className="md:col-span-2">
+                  <label className="text-xs font-medium text-muted-foreground">Link to</label>
+                  <select className={`mt-1 ${inputCls}`} value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)}>
+                    <option value="">No one</option>
+                    {targetOptions}
+                  </select>
+                </div>
+              )}
+              <div className="md:col-span-2 flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={closeUpload}>
                   Cancel
                 </Button>
-              )}
-              <Button type="submit" disabled={busy || !file}>
-                {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Upload className="h-4 w-4 mr-2" />}
-                {replacing ? "Upload new version" : "Upload"}
-              </Button>
-            </div>
-          </form>
-          {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
-        </CardContent>
-      </Card>
+                <Button type="submit" disabled={busy || !file}>
+                  {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Upload className="h-4 w-4 mr-2" />}
+                  {replacing ? "Upload new version" : "Upload"}
+                </Button>
+              </div>
+            </form>
+            {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-3">
             <CardTitle>Documents</CardTitle>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-              Show archived{archivedCount ? ` (${archivedCount})` : ""}
-            </label>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+                Show archived{archivedCount ? ` (${archivedCount})` : ""}
+              </label>
+              {!uploadOpen && (
+                <Button size="sm" onClick={() => setShowUpload(true)}>
+                  <Upload className="h-4 w-4 mr-2" />
+                  Upload document
+                </Button>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap gap-1.5 pt-2">
             {(["all", ...DOCUMENT_FOLDERS] as const).map((f) => (
@@ -294,7 +335,7 @@ export function DocumentsPanel({
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
           ) : shown.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">No documents in this folder yet.</p>
+            <p className="py-8 text-center text-sm text-muted-foreground">No documents</p>
           ) : (
             <ul className="divide-y divide-border">
               {shown.map((d) => {
@@ -308,9 +349,11 @@ export function DocumentsPanel({
                           {d.title}
                         </a>
                         {d.archived_at && (
-                          <span className="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                          <span
+                            title={`Hidden from holders${d.archived_by ? `. Archived by ${actorLabel(d.archived_by)}` : ""}`}
+                            className="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+                          >
                             Archived {formatTimestamp(d.archived_at, locale)}
-                            {d.archived_by ? ` by ${actorLabel(d.archived_by)}` : ""}. Hidden from holders.
                           </span>
                         )}
                         <p className="text-xs text-muted-foreground">
@@ -322,7 +365,15 @@ export function DocumentsPanel({
                           {mine.length === 0 && <span className="text-xs text-muted-foreground">Admins only</span>}
                           {mine.map((l) => (
                             <span key={l.id} className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs">
-                              {l.profile_id ? peopleById[l.profile_id] ?? "Person" : l.allocation_id ? grantLabel(l.allocation_id) : "Company fact"}
+                              {l.profile_id
+                                ? peopleById[l.profile_id] ?? "Person"
+                                : l.allocation_id
+                                  ? grantLabel(l.allocation_id)
+                                  : l.shareholder_account_id
+                                    ? accountsById[l.shareholder_account_id]
+                                      ? `Account ${accountsById[l.shareholder_account_id].accountNumber}: ${accountsById[l.shareholder_account_id].displayName}`
+                                      : "Shareholder account"
+                                    : "Company fact"}
                               <button aria-label="Remove link" onClick={() => unlink(l.id)} className="hover:text-destructive">
                                 <X className="h-3 w-3" />
                               </button>
@@ -332,7 +383,7 @@ export function DocumentsPanel({
                         {linkingDoc === d.id && (
                           <div className="flex gap-2 mt-2">
                             <select className={inputCls} value={linkChoice} onChange={(e) => setLinkChoice(e.target.value)}>
-                              <option value="">Choose a person or a grant</option>
+                              <option value="">Link to</option>
                               {targetOptions}
                             </select>
                             <Button size="sm" disabled={!linkChoice || busy} onClick={() => addLink(d.id)}>
@@ -347,7 +398,7 @@ export function DocumentsPanel({
                       <div className="flex gap-1 shrink-0">
                         {!d.archived_at && (
                           <>
-                            <Button size="sm" variant="ghost" title="Link to a person or grant" onClick={() => setLinkingDoc(d.id)}>
+                            <Button size="sm" variant="ghost" title="Link to a person, a grant or an account" onClick={() => setLinkingDoc(d.id)}>
                               <Link2 className="h-4 w-4" />
                             </Button>
                             <Button size="sm" variant="ghost" title="Upload a new version" onClick={() => { setReplacing(d); window.scrollTo({ top: 0, behavior: "smooth" }); }}>

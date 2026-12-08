@@ -31,7 +31,6 @@ import type { CompanyFacts } from "@/lib/company-facts";
 import { ExportOcfButton } from "@/components/admin/export-ocf-button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChangesPanel } from "@/components/admin/changes-panel";
-import { DocumentsPanel } from "@/components/admin/documents-panel";
 import { ActivityPanel } from "@/components/admin/activity-panel";
 import { CompanyPanel } from "@/components/admin/company-panel";
 import { ExportButtons } from "@/components/admin/export-buttons";
@@ -58,7 +57,7 @@ interface AdminClientProps {
   isOwner?: boolean;
 }
 
-type AdminTab = "people" | "changes" | "register" | "documents" | "activity" | "webhooks" | "company";
+type AdminTab = "people" | "changes" | "register" | "activity" | "webhooks" | "company";
 
 interface AdminAllocation {
   id: string;
@@ -513,7 +512,13 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
               Drafted changes{pendingCount > 0 ? ` (${pendingCount})` : ""}
             </TabsTrigger>
             <TabsTrigger value="register">Register</TabsTrigger>
-            <TabsTrigger value="documents">Documents</TabsTrigger>
+            {/* Documents has its own page (by person, by folder). */}
+            <Link
+              href="/admin/documents"
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
+            >
+              Documents
+            </Link>
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
             <TabsTrigger value="company">Company</TabsTrigger>
@@ -532,7 +537,6 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
             }}
           />
         )}
-        {tab === "documents" && <DocumentsPanel members={members} allocations={allocations} isOwner={isOwner} />}
         {tab === "register" && <RegisterPanel />}
         {tab === "activity" && <ActivityPanel />}
         {tab === "webhooks" && <WebhooksPanel />}

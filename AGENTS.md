@@ -67,7 +67,7 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Agent MCP / REST tools | `lib/agent/tools.ts`, `app/api/mcp`, `app/api/agent/[tool]` (guide: `docs/agents-mcp.md`) |
 | Agent tokens | `bin/agent-token.mjs` (create / list / revoke) |
 | Approval inbox for agent writes | `lib/agent/approvals.ts`, `/admin` → Drafted changes |
-| Documents | `lib/documents.server.ts`, `/admin` → Documents, `/api/documents/[id]` |
+| Documents | `lib/documents.server.ts`, `/admin/documents` (by person: `lib/documents-by-person.ts`, loaded by `lib/documents-by-person.server.ts`; by folder), `/api/documents/[id]` |
 | Invite emails (same-domain rule, caps per company, operator alert) and refused temporary inbox domains | `lib/invite-email.server.ts` (the one sender), `lib/invite-domain.ts`, `lib/invite-limits.ts`, `lib/disposable-email.server.ts` (list: `lib/disposable-email/`, refresh `node bin/refresh-disposable-domains.mjs`) |
 | Invitations must be accepted (`company_members.status` invited / active / declined, accept and decline cards, 30-day block after a decline) | `lib/invitations.server.ts`, `app/invitations`, `app/api/invitations`, `membershipsOf` / `invitationsOf` in `lib/tenant.ts`, migration `20261209010000_invite_acceptance.sql`, runbook "Invitations must be accepted". A new path that adds someone else to a company inserts `status: newMemberStatus()` |
 | No links in names (company names, people's names) | `containsLinkOrEmail` / `nameLinkError` in `lib/validation.ts` |
