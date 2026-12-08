@@ -238,13 +238,13 @@ function CapTableView({ table, accountName }: { table: CapTable; accountName: Re
       {table.pools.length > 0 && (
         <table className="w-full">
           <thead className="text-left text-xs text-muted-foreground">
-            <tr><th className="p-1">Pool</th><th className="p-1 text-right">Authorized</th><th className="p-1 text-right">Granted</th><th className="p-1 text-right">Exercised</th><th className="p-1 text-right">Returned</th><th className="p-1 text-right">Outstanding</th><th className="p-1 text-right">Available</th></tr>
+            <tr><th className="p-1">Pool</th><th className="p-1 text-right">Authorized</th><th className="p-1 text-right">Granted</th><th className="p-1 text-right">Exercised</th><th className="p-1 text-right">Returned</th><th className="p-1 text-right">Outstanding</th><th className="p-1 text-right" title="Never granted before the authorization expired">Lapsed</th><th className="p-1 text-right">Available</th></tr>
           </thead>
           <tbody>
             {table.pools.map((p) => (
               <tr key={p.pool_id} className="border-t">
                 <td className="p-1">{p.name}</td>
-                {[p.authorized, p.granted, p.exercised, p.returned, p.outstanding, p.available].map((v, i) => (
+                {[p.authorized, p.granted, p.exercised, p.returned, p.outstanding, p.lapsed, p.available].map((v, i) => (
                   <td key={i} className="p-1 text-right font-mono">{num(v)}</td>
                 ))}
               </tr>

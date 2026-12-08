@@ -39,7 +39,7 @@ export async function loadLedger(db: TenantDb): Promise<LedgerData> {
     all((a, b) => db.from("register_operations").select("id, operation_number, kind, status, effective_date, posted_at, security_class_id, ratio_numerator, ratio_denominator, rounding, nominal_value_after, corrects_operation_id").order("id").range(a, b)),
     all((a, b) => db.from("register_lines").select("operation_id, line_no, account_id, security_class_id, quantity, pool_id, pool_effect").order("operation_id").order("line_no").range(a, b)),
     all((a, b) => db.from("share_pools").select("id, name, security_class_id").order("id").range(a, b)),
-    all((a, b) => db.from("pool_authorizations").select("id, pool_id, quantity, authorized_on").order("id").range(a, b)),
+    all((a, b) => db.from("pool_authorizations").select("id, pool_id, quantity, authorized_on, expires_on").order("id").range(a, b)),
   ]);
   for (const r of [classes, operations, lines, pools, authorizations]) if (r.error) throw new RegisterError("could not read the register", 500);
   const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -58,7 +58,7 @@ export async function loadLedger(db: TenantDb): Promise<LedgerData> {
     })) as LedgerData["operations"],
     lines: (lines.data ?? []).map((l) => ({ ...l, quantity: Number(l.quantity) })) as LedgerData["lines"],
     pools: (pools.data ?? []) as LedgerData["pools"],
-    authorizations: (authorizations.data ?? []).map((a) => ({ pool_id: a.pool_id, quantity: Number(a.quantity), authorized_on: a.authorized_on })),
+    authorizations: (authorizations.data ?? []).map((a) => ({ pool_id: a.pool_id, quantity: Number(a.quantity), authorized_on: a.authorized_on, expires_on: a.expires_on })),
   };
 }
 
