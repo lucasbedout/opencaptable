@@ -67,7 +67,9 @@ export interface CapTableRow {
   strike_price: number;
   /** BSA subscription price. Null for other types unless one was recorded. */
   subscription_price: number | null;
-  vested_today: number;
+  vested_today: number | null;
+  /** "recorded" or "not recorded": an empty Vested today means the schedule is unknown, not zero. */
+  vesting: "recorded" | "not recorded";
   exercised: number;
   forfeited_or_lapsed: number;
   remaining: number;
@@ -89,6 +91,7 @@ export const CAP_TABLE_COLUMNS: readonly [keyof CapTableRow, string][] = [
   ["strike_price", "Strike price"],
   ["subscription_price", "Subscription price (BSA)"],
   ["vested_today", "Vested today"],
+  ["vesting", "Vesting"],
   ["exercised", "Exercised"],
   ["forfeited_or_lapsed", "Forfeited or lapsed"],
   ["remaining", "Remaining"],
@@ -124,6 +127,7 @@ export function capTableRows(
         strike_price: Number(g.strike_price),
         subscription_price: g.equity_type === "BSA" || subscription > 0 ? subscription : null,
         vested_today: p.vested,
+        vesting: (p.vested === null ? "not recorded" : "recorded") as CapTableRow["vesting"],
         exercised: p.exercised,
         forfeited_or_lapsed: p.forfeited + p.lapsed,
         remaining: p.remaining,
@@ -149,7 +153,7 @@ export interface HolderRow {
   role: string;
   active_grants: number;
   granted: number;
-  vested_today: number;
+  vested_today: number | null;
   exercised: number;
   forfeited_or_lapsed: number;
   remaining: number;
@@ -178,11 +182,12 @@ export function holderRows(grants: DbAllocation[], members: ExportMember[], fact
   return members
     .map((m) => {
       const mine = grants.filter((g) => g.user_id === m.user_id && !g.cancelled_at);
-      const sum = { granted: 0, vested: 0, exercised: 0, gone: 0, remaining: 0 };
+      const sum: { granted: number; vested: number | null; exercised: number; gone: number; remaining: number } = { granted: 0, vested: 0, exercised: 0, gone: 0, remaining: 0 };
       for (const g of mine) {
         const p = grantPosition(g, facts, now);
         sum.granted += p.granted;
-        sum.vested += p.vested;
+        // One grant with unknown vesting makes the holder's vested total unknown (empty), never a guess.
+        sum.vested = sum.vested === null || p.vested === null ? null : sum.vested + p.vested;
         sum.exercised += p.exercised;
         sum.gone += p.forfeited + p.lapsed;
         sum.remaining += p.remaining;

@@ -122,3 +122,26 @@ describeConfirm("confirm page referrer policy", () => {
     expectConfirm(src).not.toContain("no-referrer");
   });
 });
+
+describe("sign-out never hangs (QA run 3)", () => {
+  it("the middleware skips the session refresh on /logout only", async () => {
+    const { skipsSessionRefresh } = await import("./auth-redirect");
+    expect(skipsSessionRefresh("/logout")).toBe(true);
+    expect(skipsSessionRefresh("/dashboard")).toBe(false);
+    expect(skipsSessionRefresh("/logouts")).toBe(false);
+  });
+
+  it("settleWithin bounds a stuck revoke call and swallows a failed one", async () => {
+    const { settleWithin } = await import("./auth-redirect");
+    expect(await settleWithin(new Promise(() => {}), 20)).toBe("timeout");
+    expect(await settleWithin(Promise.reject(new Error("network")), 20)).toBe("done");
+    expect(await settleWithin(Promise.resolve({ error: null }), 20)).toBe("done");
+  });
+
+  it("the user menu signs out with a plain link to /logout (no browser auth call)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync("components/auth/user-menu.tsx", "utf8");
+    expect(src).toContain('href="/logout"');
+    expect(src).not.toMatch(/auth\.signOut|createClient/);
+  });
+});

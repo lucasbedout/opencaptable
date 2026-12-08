@@ -13,7 +13,8 @@ export function defaultCompanyFacts(): CompanyFacts {
     valuation: 0,
     fullyDilutedShares: 0,
     esopPoolShares: 0,
-    defaultVesting: { cliffMonths: 12, totalMonths: 48, yearlyPercentages: [25, 25, 25, 25] },
+    // No default vesting until the company records one: never present a code value as recorded.
+    defaultVesting: null,
     strikeTiers: [{ beforeDate: null, strikePrice: 0, roundName: "Not recorded yet" }],
     fundingRounds: [],
     projectionScenarios: [],

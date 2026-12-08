@@ -92,8 +92,16 @@ See `supabase/migrations/20261206000000_multi_company.sql` and docs/privacy.md.
 (`lib/calculations.test.ts`):
 
 - `getStrikePrice(grantDate)`: the ONLY place the 409A cutoff lives.
-- `calculateVestedPercentage(monthsEmployed)`: 12-month cliff at 10%, then 20/30/40% across
-  years 2-4, 48 months total.
+- `effectiveVesting(grant, facts)` (`lib/vesting.ts`): the ONLY place that decides how a grant
+  vests. Its own terms, else the company's recorded `default_vesting` fact, else
+  `{ recorded: false }`. There is no code fallback: `facts.defaultVesting` is `null` until the
+  company records one, and a grant without vesting shows "Vesting not recorded" everywhere
+  (dashboard, admin, MCP, REST) with no vested figure.
+- Vesting templates (`lib/vesting-templates.ts`): Standard 4y/1y cliff (preselected unless the
+  company recorded a default), back-loaded 10/20/30/40, 3y/1y cliff, No vesting (0 months), Custom.
+  Every way to create a grant states its vesting through them.
+- `calculateVestedPercentage(months, terms)`: nothing before the cliff, then the yearly split
+  (or linear) up to `totalMonths`; 0 months = fully vested at grant.
 - `calculateEquity(...)`: aggregates grants; `exerciseCost = shares × (strike + BSA_SUBSCRIPTION_PRICE)`.
 
 No company figure lives in code. Figures come from `company_facts` and reach the browser only as

@@ -75,7 +75,7 @@ describe("fullMonthsBetween (day-precise, UTC)", () => {
 });
 
 describe("calculateVestedPercentage", () => {
-  const terms = FACTS.defaultVesting;
+  const terms = FACTS.defaultVesting!;
   it("nothing before the cliff, accrued amount at the cliff", () => {
     expect(calculateVestedPercentage(0, terms)).toBe(0);
     expect(calculateVestedPercentage(11, terms)).toBe(0);

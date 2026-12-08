@@ -139,7 +139,8 @@ describe("Admin API writes aimed at the other company", () => {
   const attempts: [string, string, () => RequestInit][] = [
     ["PATCH grant status", "/api/admin/allocations", () => ({ method: "PATCH", body: JSON.stringify({ id: GRANTS.globexHelene, status: "promised" }) })],
     ["cancel grant", `/api/admin/allocations?id=${GRANTS.globexHelene}`, () => ({ method: "DELETE" })],
-    ["add grant to their holder", "/api/admin/allocations", () => ({ method: "POST", body: JSON.stringify({ userId: PEOPLE.helene.id, grantDate: "2025-01-01", shares: 5, equityType: "SO" }) })],
+    ["add grant to their holder", "/api/admin/allocations", () => ({ method: "POST", body: JSON.stringify({ userId: PEOPLE.helene.id, grantDate: "2025-01-01", shares: 5, equityType: "SO", strikePrice: 1, vesting: { template: "standard_4y_1y_cliff" } }) })],
+    ["set vesting on their grant", "/api/admin/allocations", () => ({ method: "PATCH", body: JSON.stringify({ id: GRANTS.globexHelene, vesting: { template: "no_vesting" } }) })],
     ["promote their holder", "/api/admin/members", () => ({ method: "PATCH", body: JSON.stringify({ memberId: PEOPLE.igor.id, role: "admin" }) })],
     ["remove their holder", `/api/admin/members?id=${PEOPLE.igor.id}`, () => ({ method: "DELETE" })],
     ["apply their drafted change", "/api/admin/changes", () => ({ method: "POST", body: JSON.stringify({ id: ids.globexChange, action: "apply" }) })],
@@ -159,8 +160,9 @@ describe("Admin API writes aimed at the other company", () => {
   }
   it("Globex data is unchanged afterwards", async () => {
     const svc = serviceClient();
-    const { data: grant } = await svc.from("allocations").select("status, cancelled_at").eq("id", GRANTS.globexHelene).single();
-    expect(grant).toEqual({ status: "signed", cancelled_at: null });
+    const { data: grant } = await svc.from("allocations").select("status, cancelled_at, vesting_months").eq("id", GRANTS.globexHelene).single();
+    expect(grant).toMatchObject({ status: "signed", cancelled_at: null });
+    expect(grant?.vesting_months).not.toBe(0);
     const { data: igor } = await svc.from("company_members").select("role").eq("company_id", GLOBEX).eq("user_id", PEOPLE.igor.id).single();
     expect(igor?.role).toBe("holder");
     const { data: change } = await svc.from("pending_changes").select("status, decided_by").eq("id", ids.globexChange).single();
@@ -182,6 +184,27 @@ describe("Admin API writes aimed at the other company", () => {
     expect(r.status).toBe(200);
     const { data } = await serviceClient().from("company_members").select("company_id").eq("email", email);
     expect(data?.map((d) => d.company_id)).toEqual([ACME]);
+  });
+});
+
+describe("Company default vesting (POST /api/admin/default-vesting)", () => {
+  const body = JSON.stringify({ vesting: { template: "3y_1y_cliff" }, company_id: GLOBEX });
+  it("anon gets 401, holders 403, an admin without a verified authenticator 403", async () => {
+    expect((await appFetch("/api/admin/default-vesting", { method: "POST", body })).status).toBe(401);
+    for (const p of ["acmeHolder", "globexHolder"] as const) {
+      expect((await appFetch("/api/admin/default-vesting", { cookie: cookies[p], method: "POST", body })).status).toBe(403);
+    }
+    expect((await appFetch("/api/admin/default-vesting", { cookie: cookies.acmeAdminNoMfa, method: "POST", body })).status).toBe(403);
+  });
+  it("an Acme admin's default lands in Acme only, even with a Globex cookie and company_id", async () => {
+    const svc = serviceClient();
+    const before = await svc.from("company_facts").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX).eq("key", "default_vesting");
+    const r = await appFetch("/api/admin/default-vesting", { cookie: `${cookies.acmeAdmin}; oct_company=${GLOBEX}`, method: "POST", body });
+    expect(r.status).toBe(200);
+    const after = await svc.from("company_facts").select("id", { count: "exact", head: true }).eq("company_id", GLOBEX).eq("key", "default_vesting");
+    expect(after.count).toBe(before.count);
+    const { data } = await svc.from("company_facts").select("company_id, value, changed_via").eq("id", (await r.json()).fact.id).single();
+    expect(data).toMatchObject({ company_id: ACME, changed_via: "admin-ui", value: { totalMonths: 36 } });
   });
 });
 

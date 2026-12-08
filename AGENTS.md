@@ -56,6 +56,8 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | You want to change… | Edit |
 |---|---|
 | Vesting math, strike derivation, exercise cost | `lib/calculations.ts` (has tests: keep them green) |
+| How a grant vests (own terms, recorded default, or "not recorded") | `lib/vesting.ts` `effectiveVesting` (never invent a schedule) |
+| Vesting templates offered when a grant is created | `lib/vesting-templates.ts` |
 | Valuation / share price / vesting schedule / strike tiers | `company_facts` table (loader: `lib/company-facts.server.ts`) |
 | Agent MCP / REST tools | `lib/agent/tools.ts`, `app/api/mcp`, `app/api/agent/[tool]` (guide: `docs/agents-mcp.md`) |
 | Agent tokens | `bin/agent-token.mjs` (create / list / revoke) |

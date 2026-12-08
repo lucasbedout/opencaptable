@@ -142,7 +142,7 @@ describe("capTableRows: one row per active grant, admin table figures", () => {
     const csv = rowsToCsv(CAP_TABLE_COLUMNS, rows);
     const header = csv.slice(1).split("\r\n")[0];
     expect(header).toBe(
-      "Holder name,Email,Type,Grant reference,Shares,Grant date,Vesting start,Cliff months,Vesting months,Yearly %,Strike price,Subscription price (BSA),Vested today,Exercised,Forfeited or lapsed,Remaining,Status,Departure date"
+      "Holder name,Email,Type,Grant reference,Shares,Grant date,Vesting start,Cliff months,Vesting months,Yearly %,Strike price,Subscription price (BSA),Vested today,Vesting,Exercised,Forfeited or lapsed,Remaining,Status,Departure date"
     );
     expect(csv.slice(1).trimEnd().split("\r\n")).toHaveLength(1 + rows.length);
   });
@@ -164,7 +164,7 @@ describe("holderRows", () => {
     const p2 = grantPosition(grants[1], facts, NOW);
     expect(ana.active_grants).toBe(2);
     expect(ana.granted).toBe(5800);
-    expect(ana.vested_today).toBe(p1.vested + p2.vested);
+    expect(ana.vested_today).toBe(p1.vested === null || p2.vested === null ? null : p1.vested + p2.vested);
     expect(ana.remaining).toBe(p1.remaining + p2.remaining);
     expect(rows[1].active_grants).toBe(0);
     expect(rows[1].role).toBe("admin");

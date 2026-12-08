@@ -1,26 +1,31 @@
 // Pure helpers for the employee dashboard (client-safe, no company figure in here).
 import { apiToAllocation, type ApiAllocation } from "@/lib/allocations";
 import type { Allocation } from "@/lib/calculations";
+import type { CompanyFacts } from "@/lib/company-facts";
+import { effectiveVesting, hasOwnVestingTerms as ownTerms } from "@/lib/vesting";
 
 /** True when the grant row carries any vesting term of its own. */
 export function hasOwnVestingTerms(a: Pick<ApiAllocation, "cliffMonths" | "vestingMonths" | "vestingYearlyPct">): boolean {
-  return a.cliffMonths != null || a.vestingMonths != null || a.vestingYearlyPct != null;
+  return ownTerms(a);
 }
 
 /**
- * API rows to dashboard allocations. A grant with no vesting terms of its own uses the company
- * default_vesting fact. When the company has not recorded one either, the schedule is unknown:
+ * API rows to dashboard allocations. Each grant vests by effectiveVesting (lib/vesting.ts): its own
+ * terms, else the company's RECORDED default_vesting. When neither exists the schedule is unknown:
  * the grant is shown, but no vesting is computed or charted for it (no made-up 4-year schedule).
  * Tolerates a malformed payload (non-array) by returning [].
  */
-export function toDashboardAllocations(rows: unknown, opts: { defaultVestingRecorded: boolean }): Allocation[] {
+export function toDashboardAllocations(rows: unknown, facts: Pick<CompanyFacts, "defaultVesting"> | null): Allocation[] {
   if (!Array.isArray(rows)) return [];
   return (rows as ApiAllocation[])
     .filter((r) => r && typeof r === "object" && typeof r.grantDate === "string" && Number.isFinite(Number(r.shares)))
-    .map((r) => ({
-      ...apiToAllocation({ ...r, shares: Number(r.shares), strikePrice: Number(r.strikePrice) || 0 }),
-      scheduleRecorded: hasOwnVestingTerms(r) || opts.defaultVestingRecorded,
-    }));
+    .map((r) => {
+      const v = effectiveVesting(r, facts);
+      const base = apiToAllocation({ ...r, shares: Number(r.shares), strikePrice: Number(r.strikePrice) || 0 });
+      return v.recorded
+        ? { ...base, vesting: { ...v.terms }, scheduleRecorded: true }
+        : { ...base, vesting: {}, scheduleRecorded: false };
+    });
 }
 
 /** "2.5 M €" style valuation: one decimal at most, so 2.5 M never shows as 3 M. */

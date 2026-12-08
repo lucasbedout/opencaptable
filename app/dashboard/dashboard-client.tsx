@@ -35,8 +35,6 @@ interface DashboardClientProps {
   documents?: HolderDocument[];
   /** Owners/admins only: active grants in the whole company (server-side, tenant-scoped). */
   companyGrantCount?: number | null;
-  /** The company recorded a default_vesting fact (grants without own terms use it). */
-  defaultVestingRecorded?: boolean;
 }
 
 /** Give up on /api/allocations after this long and show an error with a retry, never an endless spinner. */
@@ -66,7 +64,6 @@ export function DashboardClient({
   urlType,
   documents = [],
   companyGrantCount = null,
-  defaultVestingRecorded = false,
 }: DashboardClientProps) {
   const brand = useBrand();
   const router = useRouter();
@@ -103,7 +100,7 @@ export function DashboardClient({
               strikePrice: getStrikePrice(grantDate, facts.strikeTiers).price,
               subscriptionPrice: 0,
               status: "promised",
-              scheduleRecorded: defaultVestingRecorded,
+              // No terms of its own: vests by the company's recorded default, else "not recorded".
             }],
           });
           setIsFromUrl(true);
@@ -115,7 +112,7 @@ export function DashboardClient({
       // Authenticated user - fetch from API
       if (user) {
         try {
-          const allocations = toDashboardAllocations(await fetchAllocations(), { defaultVestingRecorded });
+          const allocations = toDashboardAllocations(await fetchAllocations(), facts);
           if (cancelled) return;
           if (allocations.length > 0) {
             setData({ allocations });
@@ -141,7 +138,7 @@ export function DashboardClient({
     return () => {
       cancelled = true;
     };
-  }, [user, urlShares, urlGranted, urlType, router, facts, defaultVestingRecorded, attempt]);
+  }, [user, urlShares, urlGranted, urlType, router, facts, attempt]);
 
   // Memoize the (non-trivial) equity aggregation so it only recomputes when the
   // allocation data changes, not on every render.
@@ -153,7 +150,7 @@ export function DashboardClient({
   const handleDataUpdate = async () => {
     if (user && !isFromUrl) {
       try {
-        const allocations = toDashboardAllocations(await fetchAllocations(), { defaultVestingRecorded });
+        const allocations = toDashboardAllocations(await fetchAllocations(), facts);
         if (allocations.length > 0) setData({ allocations });
       } catch (error) {
         console.error("Failed to refresh allocations:", error);

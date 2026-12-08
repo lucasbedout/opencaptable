@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { poolUsage } from "./company-facts-pool";
-import { defaultCompanyFacts } from "./default-facts";
+import { factsWithRecordedVesting } from "./test/facts-fixture";
 import { parseDateOnly } from "./calculations";
 import { grantRow } from "./test/allocation-fixture";
 
 const NOW = parseDateOnly("2026-01-01");
-const facts = (pool: number, fd: number) => ({ ...defaultCompanyFacts(), esopPoolShares: pool, fullyDilutedShares: fd });
+const facts = (pool: number, fd: number) => factsWithRecordedVesting({ esopPoolShares: pool, fullyDilutedShares: fd });
 
 describe("poolUsage", () => {
   it("counts every active grant against the pool", () => {

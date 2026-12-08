@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { helpRedirectTarget } from "@/lib/public-help";
 import { csrfAllowed } from "@/lib/csrf";
 import { missingRequiredEnv, notConfiguredHtml, notConfiguredMessage } from "@/lib/env";
+import { skipsSessionRefresh } from "@/lib/auth-redirect";
 
 // Allowed origins for CSRF protection
 const getAllowedOrigins = () => {
@@ -54,6 +55,11 @@ export async function updateSession(request: NextRequest) {
   const missing = missingRequiredEnv();
   if (missing.length) return notConfiguredResponse(path, missing);
   if (AGENT_PATHS.some((p) => path === p || path.startsWith(p))) {
+    return NextResponse.next({ request });
+  }
+  // Sign-out: no session refresh first (it could hang or re-set the cookies /logout clears).
+  // /logout is a GET-only navigation in the UI; a POST still goes through the CSRF check below.
+  if (skipsSessionRefresh(path) && request.method === "GET") {
     return NextResponse.next({ request });
   }
 
