@@ -204,6 +204,8 @@ function VestingCard({ vesting }: { vesting: VestingView }) {
   for (let y = new Date(first).getUTCFullYear(); Date.UTC(y, 0, 1) <= last; y++) if (Date.UTC(y, 0, 1) >= first) years.push(Date.UTC(y, 0, 1));
   const compact = (n: number) => new Intl.NumberFormat(f.locale, { notation: "compact", maximumFractionDigits: 1 }).format(n);
   const showToday = todayT >= first && todayT <= last;
+  // Near the right edge the label goes left of the line, or the plot area would clip it.
+  const todayNearEnd = last > first && (todayT - first) / (last - first) > 0.85;
   const missing = vesting.grantsWithoutTerms;
 
   return (
@@ -277,7 +279,7 @@ function VestingCard({ vesting }: { vesting: VestingView }) {
               <Line type="linear" dataKey="scheduled" stroke={colors.primary} strokeWidth={2} strokeDasharray="4 4" dot={false} activeDot={false} isAnimationActive={false} connectNulls={false} />
               <Line type="stepAfter" dataKey="granted" stroke={colors.strong} strokeWidth={2} dot={false} activeDot={false} isAnimationActive={false} />
               {showToday && (
-                <ReferenceLine x={todayT} stroke={colors.muted} strokeWidth={1} label={{ value: "Today", position: "insideTopLeft", fill: colors.text, fontSize: 11 }} />
+                <ReferenceLine x={todayT} stroke={colors.muted} strokeWidth={1} label={{ value: "Today", position: todayNearEnd ? "insideTopRight" : "insideTopLeft", fill: colors.text, fontSize: 11 }} />
               )}
               {showToday && <ReferenceDot x={todayT} y={vesting.vested} r={4} fill={colors.primary} stroke={colors.background} strokeWidth={2} />}
             </ComposedChart>
