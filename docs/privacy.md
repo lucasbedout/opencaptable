@@ -42,14 +42,19 @@ role they have there. A company never sees what another company records about a 
    start with `import "server-only"`.
 5. **AI help chat.** Built at request time from the active company's facts, the same ones every
    member already sees on the dashboard. No individual holdings.
-6. **Documents.** Private bucket, objects under `<company_id>/`. Storage reads follow the document
-   rule; only the server writes. `/api/documents/<id>` looks the document up with the caller's own
-   session (RLS decides), then signs a 2-minute URL within that document's company.
+6. **Documents.** Private bucket, objects under `<company_id>/`, encrypted (layer 9). Storage reads
+   follow the document rule; only the server writes. `/api/documents/<id>` looks the document up
+   with the caller's own session (RLS decides), then streams the decrypted file.
 7. **Agents.** Bearer tokens (hashed, scoped, revocable, one company each), approval mode by
    default, every write audited with its channel and approver. Imports are always drafts.
 8. **Imports and AI.** Spreadsheets are parsed on our server without AI. For a PDF, only its text
    is sent to the model: the company's own provider (its key, encrypted at rest) or our default
    through Vercel AI Gateway. Every extracted value is a draft an admin checks and applies.
+
+9. **Encryption against the operator.** Share counts, prices, facts, drafts, audit copies, document
+   titles and files are encrypted in the app with a per-company key derived from
+   `DATA_ENCRYPTION_KEY` (required when hosted). The database and Storage only hold ciphertext;
+   identity (names, emails, roles) stays readable. See [encryption.md](encryption.md).
 
 ## How to check
 

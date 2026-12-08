@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
+import { codecFrom } from "@/lib/field-codec.server";
 import type { HolderDocument } from "@/components/your-documents";
 
 /**
@@ -21,7 +22,8 @@ export async function getHolderDocuments(companyId: string, userId: string): Pro
     .or(filters.join(","));
   const ids = [...new Set((links ?? []).map((l) => l.document_id))];
   if (ids.length === 0) return [];
-  const { data: docs } = await supabase
+  // Titles are encrypted: read through the field codec of this company.
+  const { data: docs } = await codecFrom(supabase, companyId)
     .from("documents")
     .select("id, title, folder, created_at")
     .eq("company_id", companyId)

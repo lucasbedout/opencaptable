@@ -5,6 +5,7 @@ import type { DbDocument, DocumentFolder } from "@/lib/database.types";
 import { DOCUMENT_FOLDERS } from "@/lib/documents";
 import { fileExtension, sanitizeFilename } from "@/lib/filenames";
 import { friendlyDbError, friendlyStorageError } from "@/lib/storage-errors";
+import { encryptionEnabled, signDownloadToken } from "@/lib/field-crypto.server";
 
 // Equity documents (statuts, AG minutes, BSPCE plans, grant letters, ...).
 //
@@ -204,6 +205,13 @@ export async function finalizeUpload(db: TenantDb, input: {
   const sha256 = sha256Hex(bytes);
   if (input.expectedSha256 && input.expectedSha256 !== sha256)
     throw new DocumentError("The stored file does not match the one that was proposed. Upload it again.", 409);
+  // A browser upload went straight to Storage through a signed upload URL, in plaintext: encrypt it
+  // in place (same path) before the row exists. An agent's staged file is already encrypted (skipped).
+  try {
+    await db.storage.encryptInPlace(DOCUMENT_BUCKET, input.storagePath, mime);
+  } catch (e) {
+    throw storageFailure("encrypt", e);
+  }
   return registerDocument(db, {
     id: input.id,
     storagePath: input.storagePath,
@@ -284,8 +292,50 @@ async function registerDocument(db: TenantDb, d: {
 }
 
 /**
+ * The plaintext bytes of a document row read through `db` (so it belongs to that company), decrypted
+ * server-side. Call only after checking the caller may read the document.
+ */
+export async function readDocumentBytes(db: TenantDb, doc: { company_id: string; storage_path: string }): Promise<Uint8Array> {
+  const { data, error } = await db.storage.downloadForRow(DOCUMENT_BUCKET, doc);
+  if (error || !data) {
+    if (error) console.error("[documents] storage download failed:", error.message);
+    throw new DocumentError("The file could not be read. Try again.", 500);
+  }
+  return new Uint8Array(await data.arrayBuffer());
+}
+
+/** A download response for a document's plaintext bytes (streamed, never cached). */
+export function documentResponse(bytes: Uint8Array, doc: { file_name: string; mime_type?: string | null }): Response {
+  const name = sanitizeFilename(doc.file_name);
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  const CHUNK = 1024 * 1024;
+  let offset = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.subarray(offset, Math.min(offset + CHUNK, bytes.byteLength)));
+      offset += CHUNK;
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": doc.mime_type || "application/octet-stream",
+      "Content-Length": String(bytes.byteLength),
+      "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+/**
  * Short-lived download link for a document row read through `db` (so it belongs to that company).
- * Call only after checking the caller may read the document.
+ * Call only after checking the caller may read the document. Only when encryption is off: the
+ * Storage object is served as stored. With encryption on, see agentDownloadUrl.
  */
 export async function signedDocumentUrl(
   db: TenantDb,
@@ -298,6 +348,18 @@ export async function signedDocumentUrl(
     throw new DocumentError("Could not create a download link. Try again.", 500);
   }
   return data.signedUrl;
+}
+
+/**
+ * A 2-minute app URL an agent can fetch without a session (MCP get_document): an HMAC over the
+ * company, the document and the expiry (lib/field-crypto.server.ts). The route streams the decrypted
+ * file. Without encryption, the Storage signed URL as before.
+ */
+export async function agentDownloadUrl(db: TenantDb, doc: { id: string; company_id: string; storage_path: string; file_name: string }, seconds = SIGNED_URL_SECONDS): Promise<string> {
+  if (!encryptionEnabled()) return signedDocumentUrl(db, doc, seconds);
+  const exp = Math.floor(Date.now() / 1000) + seconds;
+  const base = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\\n/g, "").trim().replace(/\/+$/, "");
+  return `${base}/api/documents/${doc.id}/download?c=${db.companyId}&t=${signDownloadToken(db.companyId, doc.id, exp)}`;
 }
 
 /** Signed upload URL for an admin's browser: the file goes straight to Storage, not through our API. */

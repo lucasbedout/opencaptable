@@ -106,6 +106,7 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 |---|---|
 | `tests/isolation/rls.test.ts` | Postgres alone: each persona reads only its company's rows, cannot write any table, cannot read, list, guess or upload another company's storage objects; composite keys refuse cross-company links |
 | `tests/isolation/api.test.ts` | Every admin route, holder route, document download and company switch; every MCP tool and the REST mirror per token; forged cookies, headers and arguments |
+| `tests/isolation/encryption.test.ts` | Field encryption: after app writes, the service-role view holds only `enc:v1` values and encrypted files; the app reads every figure back. Needs `DATA_ENCRYPTION_KEY` in the app (skip with `OCT_TEST_ENCRYPTION=off`) |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
 
 ## Regenerate types
@@ -150,6 +151,14 @@ company, moves every row into it, makes former admins admins (the earliest becom
 everyone else holders, with MFA off (`SELF_HOST_REQUIRE_MFA=true` turns it on for a fresh install;
 for an existing one set `companies.require_mfa`). Keep `HOSTED_MODE` unset. Deploy the code with the
 migration: the old code does not know `company_id`.
+
+## Field encryption (DATA_ENCRYPTION_KEY)
+
+Rollout, backfill (`POST /api/ops/encrypt-existing` with `CRON_SECRET`) and checks:
+[encryption.md](encryption.md) "Turning encryption on". Losing the key loses the data.
+
+Local stack: after `supabase db reset`, Storage can answer 502 through the API gateway until
+the gateway restarts (`docker restart supabase_kong_<project>`).
 
 ## Rotate the Supabase service-role key
 

@@ -224,8 +224,9 @@ The audit trigger copies `changed_via`, `approved_by` and `document_id` into `eq
 - Folders: `bylaws` (Statuts), `meetings` (AG & PV), `plans` (BSPCE / BSA plans),
   `grant_letters` (Lettres d'attribution), `register` (Registre), `fundraising` (Levées), `other`.
 - Private bucket `equity-documents`; no storage policies, so only the server (service role) reads
-  it. Downloads are 2-minute signed URLs handed out by `/api/documents/<id>` after an access check
-  made by the database (RLS).
+  it. Files are encrypted at rest ([encryption.md](encryption.md)): `/api/documents/<id>` streams
+  the decrypted file after an access check made by the database (RLS); `get_document` hands an
+  agent a 2-minute app link (`/api/documents/<id>/download`, HMAC-signed).
 - Objects live under `<company_id>/`. A holder sees the documents linked to their own grants or
   membership, on their dashboard. Admins of the company see all of it. Unlinked files are admin-only.
 - File names are cleaned (`lib/filenames.ts`: no folders, no control characters, max 200
@@ -310,7 +311,7 @@ Three read tools answer background questions from the public knowledge base on
                  └─ agent_tokens                  (hashes, scopes, mode, client_name)
                           ▲
  /admin ── /api/admin/{changes,documents,activity,agents} (admin only)
- /dashboard ── your documents (RLS) ── /api/documents/<id> → signed URL
+ /dashboard ── your documents (RLS) ── /api/documents/<id> → decrypted file
 ```
 
 - `lib/calculations.ts` takes facts as an argument; no figure lives in code.

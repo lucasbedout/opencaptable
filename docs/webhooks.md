@@ -60,6 +60,10 @@ that rolls back sends nothing. An emit error never blocks the change: it is logg
 }
 ```
 
+Payloads are stored encrypted where they carry a figure or a title ([encryption.md](encryption.md)):
+the outbox keeps the share count, title or draft summary as ciphertext and the app writes the
+summary right before sending. What your endpoint receives is unchanged.
+
 `data` holds ids and a one-line summary. Fetch the details you need through the REST API or MCP with
 an agent token. Other shapes:
 

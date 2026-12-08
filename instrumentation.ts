@@ -4,6 +4,14 @@ export async function register() {
   const { missingRequiredEnv, notConfiguredMessage } = await import("@/lib/env");
   const missing = missingRequiredEnv();
   if (missing.length) console.error(`[env] ${notConfiguredMessage(missing)}`);
+  // Field encryption (docs/encryption.md): say once at startup whether cap-table values are encrypted.
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    const key = (process.env.DATA_ENCRYPTION_KEY ?? "").replace(/\\n/g, "").trim();
+    if (!key && process.env.HOSTED_MODE !== "true")
+      console.warn("[encryption] DATA_ENCRYPTION_KEY is not set: cap-table values and files are stored in plaintext (self-host: the company is its own database operator). See docs/encryption.md.");
+    else if (key && Buffer.from(key, "base64").length !== 32)
+      console.error("[encryption] DATA_ENCRYPTION_KEY must be 32 bytes, base64-encoded: cap-table writes will fail until it is fixed.");
+  }
 }
 
 // Server errors (render, route handlers, server actions, middleware) go to lib/monitoring.server.ts.

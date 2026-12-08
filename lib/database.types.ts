@@ -1,6 +1,11 @@
 // Generated with `supabase gen types typescript --local` from the migrations in supabase/migrations,
 // then narrowed: text columns with a CHECK constraint get their literal union. Regenerate after a
 // schema change and re-apply the narrowing (see docs/runbook.md "Regenerate types").
+//
+// Field encryption (docs/encryption.md): the cap-table columns listed in lib/field-codec.server.ts
+// are "enc:v1:..." text in the database (allocations.shares, strike_price, ... are text columns
+// since 20261208010000_field_encryption.sql). These types describe what the APPLICATION sees through
+// tenantDb / codecFrom, which decrypt them: keep the numeric types here when regenerating.
 
 export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other" | "import_source";
 export type MemberRole = "owner" | "admin" | "holder";
@@ -1015,6 +1020,14 @@ export type Database = {
       webhook_due_companies: {
         Args: { p_limit?: number }
         Returns: string[]
+      }
+      encrypt_backfill: {
+        Args: { p_table: string; p_company: string; p_id: string; p_values: Json }
+        Returns: number
+      }
+      in_encrypt_backfill: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
       }
       reserve_import_usage: {
         Args: {

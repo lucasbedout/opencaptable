@@ -20,6 +20,13 @@ describe("missingRequiredEnv (R2-11)", () => {
     expect(notConfiguredHtml(["A<b>"])).toContain("A&lt;b&gt;");
   });
 
+  it("hosted mode requires DATA_ENCRYPTION_KEY (docs/encryption.md); self-host does not", () => {
+    expect(missingRequiredEnv({ ...SET, HOSTED_MODE: "true" })).toEqual(["DATA_ENCRYPTION_KEY"]);
+    expect(missingRequiredEnv({ ...SET, HOSTED_MODE: "true", DATA_ENCRYPTION_KEY: "\\n" })).toEqual(["DATA_ENCRYPTION_KEY"]);
+    expect(missingRequiredEnv({ ...SET, HOSTED_MODE: "true", DATA_ENCRYPTION_KEY: "k".repeat(44) })).toEqual([]);
+    expect(missingRequiredEnv({ ...SET })).toEqual([]);
+  });
+
   it("every variable the code reads is listed once", () => {
     const names = ENV_VARS.map((v) => v.name);
     expect(new Set(names).size).toBe(names.length);
