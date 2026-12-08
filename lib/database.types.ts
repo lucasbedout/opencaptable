@@ -1055,6 +1055,7 @@ export type Database = {
           document_id: string | null
           email: string | null
           first_name: string | null
+          holder_group: "founder" | "investor" | "employee" | "other" | null
           id: string
           kind: "individual" | "legal_entity"
           last_name: string | null
@@ -1087,6 +1088,7 @@ export type Database = {
           document_id?: string | null
           email?: string | null
           first_name?: string | null
+          holder_group?: "founder" | "investor" | "employee" | "other" | null
           id?: string
           kind: "individual" | "legal_entity"
           last_name?: string | null
@@ -1119,6 +1121,7 @@ export type Database = {
           document_id?: string | null
           email?: string | null
           first_name?: string | null
+          holder_group?: "founder" | "investor" | "employee" | "other" | null
           id?: string
           kind?: "individual" | "legal_entity"
           last_name?: string | null
@@ -1866,6 +1869,57 @@ export type Database = {
         }
         Relationships: []
       }
+      register_grant_vesting: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          cliff_months: number
+          company_id: string
+          created_at: string
+          created_by: string
+          document_id: string | null
+          id: string
+          line_id: string
+          replaces_id: string | null
+          source_document: string | null
+          total_months: number
+          vesting_start_date: string
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          cliff_months: number
+          company_id?: string
+          created_at?: string
+          created_by: string
+          document_id?: string | null
+          id?: string
+          line_id: string
+          replaces_id?: string | null
+          source_document?: string | null
+          total_months: number
+          vesting_start_date: string
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          cliff_months?: number
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          document_id?: string | null
+          id?: string
+          line_id?: string
+          replaces_id?: string | null
+          source_document?: string | null
+          total_months?: number
+          vesting_start_date?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       onboarding_funnel: {
@@ -2127,3 +2181,4 @@ export type DbRegisterEvidence = Database["public"]["Tables"]["register_evidence
 export type DbRegisterValuation = Database["public"]["Tables"]["register_valuations"]["Row"];
 export type DbSecurityClassTerms = Database["public"]["Tables"]["security_class_terms"]["Row"];
 export type DbRegisterGrantLink = Database["public"]["Tables"]["register_grant_links"]["Row"];
+export type DbRegisterGrantVesting = Database["public"]["Tables"]["register_grant_vesting"]["Row"];

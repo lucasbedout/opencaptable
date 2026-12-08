@@ -47,6 +47,7 @@ export const TENANT_TABLES = [
   "register_import_rows",
   "register_evidence",
   "register_valuations",
+  "register_grant_vesting",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
 
