@@ -8,8 +8,8 @@ review the changes AI agents draft, and keep the document store. Every change is
 > database and private document store, never in code. Don't paste real cap-table data into
 > issues, PRs, commits or logs.
 
-Built and used in production by [The Mobile First Company](https://withallo.com) for its own
-team. Website: [opencaptable.dev](https://opencaptable.dev). Licence: [MIT](LICENSE).
+Built by [Jeremy Goillot](https://goillot.com) and used in production for a real team's
+BSPCE and BSA grants. Website: [opencaptable.dev](https://opencaptable.dev). Licence: [MIT](LICENSE).
 
 > **Contributing or using an AI agent? Start with [`AGENTS.md`](AGENTS.md).** See also
 > [`docs/agents-mcp.md`](docs/agents-mcp.md) (agents, approval inbox, documents),
