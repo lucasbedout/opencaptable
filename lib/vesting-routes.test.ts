@@ -13,6 +13,8 @@ const { box } = vi.hoisted(() => ({
 function fakeDb() {
   return {
     companyId: COMPANY,
+    // invite_declined_recently: nobody declined.
+    rpc: async () => ({ data: false, error: null }),
     from(table: string) {
       const b: Record<string, unknown> = {};
       for (const op of ["select", "insert", "update", "eq", "is", "in", "order", "limit"]) {

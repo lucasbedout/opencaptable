@@ -1,8 +1,8 @@
 import "server-only";
 import { redirect } from "next/navigation";
 import type { Viewer } from "@/components/auth/user-menu";
-import { getCompanyContext, getSessionUser, isHostedMode, type CompanyContext } from "@/lib/tenant";
-import { mfaStepUpRedirect } from "@/lib/auth-redirect";
+import { getCompanyContext, getSessionUser, isHostedMode, membershipRows, type CompanyContext } from "@/lib/tenant";
+import { invitationsPath, mfaStepUpRedirect } from "@/lib/auth-redirect";
 
 export function viewerFor(ctx: CompanyContext, extra: { mfaEnrolled?: boolean } = {}): Viewer {
   return {
@@ -43,6 +43,8 @@ export async function companyGrantCount(ctx: CompanyContext): Promise<number | n
  */
 export async function pageContext(path: string): Promise<CompanyContext> {
   const ctx = await getCompanyContext();
+  // Invitations waiting for an answer come before anything else (accept or decline each).
+  if (ctx?.pendingInvitations) redirect(invitationsPath(path));
   if (ctx) {
     if (ctx.mfaRequired) {
       const to = mfaStepUpRedirect(path, { mfaRequired: true, enrolled: ctx.mfaEnrolled });
@@ -52,5 +54,6 @@ export async function pageContext(path: string): Promise<CompanyContext> {
   }
   const session = await getSessionUser();
   if (!session) redirect(`/login?next=${encodeURIComponent(path)}`);
+  if ((await membershipRows(session.user.id)).invited > 0) redirect(invitationsPath(path));
   redirect(isHostedMode() ? "/onboarding" : "/login?error=" + encodeURIComponent("You are not a member of this company."));
 }

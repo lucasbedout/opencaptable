@@ -1,10 +1,12 @@
 // Members of the active company (owner / admin only, MFA when the company requires it).
-//   GET                                   -> members with role and departure (leaver status + date)
+//   GET                                   -> members with role, status (invited | active | declined) and departure (leaver status + date)
 //   PATCH  { memberId, role }             -> admin | holder (never the owner, never yourself)
 //   POST   { fullName, email, shares, vestingStartDate, strikePrice?, grantReference?, vesting } -> add a holder + first grant
 //          vesting (required): { template, cliffMonths?, totalMonths?, yearlyPercentages? } (lib/vesting-templates.ts)
 //   POST   { action: "invite", email, fullName?, role }                   -> invite by email (admin | holder)
 //   DELETE ?id=<user id>                  -> remove the membership (only without equity history)
+// Hosted: everyone added here starts as 'invited' and sees nothing of the company until they accept
+// (lib/invitations.server.ts). An address that declined less than 30 days ago cannot be added again.
 // Every query goes through ctx.db (company-scoped). A login may belong to other companies: it is
 // never deleted here, and nothing about the person's other companies is read or returned.
 import { NextResponse } from "next/server";
@@ -20,7 +22,8 @@ import { sendInviteEmail } from "@/lib/invite-email.server";
 import { isHostedMode } from "@/lib/tenant";
 import { holderDeparture } from "@/lib/allocations";
 import { kickWebhooks } from "@/lib/webhooks/kick.server";
-import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
+import { checkDate, nameLinkError, normalizeName, parseShareCount } from "@/lib/validation";
+import { DECLINED_MESSAGE, declinedRecently, newMemberStatus } from "@/lib/invitations.server";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +31,7 @@ export async function GET() {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
   const [{ data, error }, { data: grants }] = await Promise.all([
-    auth.ctx.db.from("company_members").select("user_id, email, full_name, role, created_at").order("created_at", { ascending: false }),
+    auth.ctx.db.from("company_members").select("user_id, email, full_name, role, status, created_at").order("created_at", { ascending: false }),
     auth.ctx.db.from("allocations").select("user_id, termination_date, cancelled_at").is("cancelled_at", null),
   ]);
   if (error) return dbErrorResponse("admin members", error);
@@ -40,6 +43,7 @@ export async function GET() {
       email: m.email,
       full_name: m.full_name,
       role: m.role,
+      status: m.status,
       created_at: m.created_at,
       departure: holderDeparture(byUser.get(m.user_id) ?? []),
     })),
@@ -105,9 +109,36 @@ export async function POST(request: Request) {
   const email = parsed.email;
   // NFC, no control / bidi / zero-width characters, no HTML tags, max 200 (lib/validation.ts).
   const fullName = normalizeName(body.fullName) || null;
+  // Names appear in invite emails and on the invitee's screens: no links, no addresses.
+  const linkError = nameLinkError(fullName);
+  if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
 
-  const { data: already } = await db.from("company_members").select("user_id").eq("email", email).maybeSingle();
-  if (already) return NextResponse.json({ error: `${email} is already a member` }, { status: 409 });
+  const { data: already } = await db.from("company_members").select("user_id, status").eq("email", email).maybeSingle();
+  if (already && already.status !== "declined") return NextResponse.json({ error: `${email} is already a member` }, { status: 409 });
+  // Declined less than 30 days ago: not again. Checked before a login is created.
+  let declined: boolean;
+  try {
+    declined = await declinedRecently(db, email);
+  } catch (e) {
+    console.error("[admin members] declined check:", e instanceof Error ? e.message : e);
+    return NextResponse.json({ error: "Could not check this address. Try again." }, { status: 500 });
+  }
+  if (declined) return NextResponse.json({ error: "invite_declined", message: DECLINED_MESSAGE }, { status: 409 });
+  // Declined long ago and kept for its equity history: a new invitation reuses that row.
+  if (already) {
+    if (body.action !== "invite") return NextResponse.json({ error: `${email} is already a member` }, { status: 409 });
+    const { error: reinviteError } = await db
+      .from("company_members")
+      .update({ status: newMemberStatus(), invited_by: auth.user.id, updated_by: auth.actor, changed_via: "admin-ui", change_reason: "Invited again" })
+      .eq("user_id", already.user_id)
+      .eq("status", "declined");
+    if (reinviteError) return NextResponse.json({ error: `Could not invite: ${friendlyDbError(reinviteError).message}` }, { status: 409 });
+    const mail = await sendInviteEmail(
+      { id: auth.ctx.companyId, name: auth.ctx.company.name, db },
+      { userId: already.user_id, email, inviterName: auth.ctx.membership.full_name, inviterEmail: auth.user.email ?? null }
+    );
+    return NextResponse.json({ success: true, invited: { id: already.user_id, email, role: "holder" }, ...mail });
+  }
 
   const invite = body.action === "invite";
   const role = invite && body.role === "admin" ? "admin" : "holder";
@@ -143,6 +174,8 @@ export async function POST(request: Request) {
     role,
     email,
     full_name: fullName,
+    // Hosted: invited until they accept. Self-host: a member at once.
+    status: newMemberStatus(),
     invited_by: auth.user.id,
     updated_by: auth.actor,
     changed_via: "admin-ui",

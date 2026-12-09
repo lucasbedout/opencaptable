@@ -82,3 +82,23 @@ export function inviteCapAlertText(a: {
     "Further invites from this company are saved without an email until the count drops.",
   ].join("\n");
 }
+
+// ---------------------------------------------------------------------------
+// Per-recipient cap, across ALL companies: one address gets at most 1 invite email per rolling 24
+// hours and 3 per rolling 7 days, whoever sends them. Counted in public.reserve_invite_recipient on
+// an HMAC of the address (never the address). Checked after the same-domain rule and before the
+// company caps: an invite held back here is not counted against the company.
+// ---------------------------------------------------------------------------
+
+export const RECIPIENT_DAILY_CAP = 1;
+export const RECIPIENT_WEEKLY_CAP = 3;
+export const RECIPIENT_CAP_MESSAGE = "Invite saved. This person already got an invite email today; share the link yourself.";
+
+export type InviteRecipientDecision = { allowed: true } | { allowed: false; cap: "daily" | "weekly"; limit: number; count: number };
+
+/** May one more invite email go to this address? The counts already include it. */
+export function inviteRecipientDecision(c: { sentLast24h: number; sentLast7d: number }): InviteRecipientDecision {
+  if (c.sentLast24h > RECIPIENT_DAILY_CAP) return { allowed: false, cap: "daily", limit: RECIPIENT_DAILY_CAP, count: c.sentLast24h };
+  if (c.sentLast7d > RECIPIENT_WEEKLY_CAP) return { allowed: false, cap: "weekly", limit: RECIPIENT_WEEKLY_CAP, count: c.sentLast7d };
+  return { allowed: true };
+}

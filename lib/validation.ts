@@ -285,3 +285,33 @@ export function normalizeDocumentTitle(raw: unknown, maxLength = MAX_TITLE_LENGT
   t = t.replace(/^\.+/, "").trim();
   return Array.from(t).slice(0, maxLength).join("").trim();
 }
+
+// ---------------------------------------------------------------------------
+// No links in names
+// ---------------------------------------------------------------------------
+// Company names (legal and short) and people's display names appear in our emails and screens.
+// Mail clients turn anything that looks like a URL, a domain or an address into a link, so a name
+// must not look like one: our domain would carry someone else's link.
+
+export const NAME_LINK_MESSAGE = "Names can't contain links or email addresses.";
+
+// Dots that browsers and mail clients also read as a dot in a host name (ideographic, fullwidth,
+// halfwidth, one dot leader). NFKC maps the fullwidth forms of "@", ":" and "/" already.
+const DOT_LIKE = /[。．｡․]/g;
+const LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?`;
+// label(.label)*.tld where tld is 2 to 24 letters, not glued to more letters or digits.
+const DOMAIN_LIKE = new RegExp(String.raw`(?:^|[^\p{L}\p{N}_-])${LABEL}(?:\.${LABEL})*\.\p{L}{2,24}(?![\p{L}\p{N}])`, "u");
+
+/** True when the text holds a URL, an email address or a domain-like token (acme.com, www.x). */
+export function containsLinkOrEmail(raw: string): boolean {
+  const s = raw.normalize("NFKC").replace(INVISIBLE, "").replace(DOT_LIKE, ".");
+  if (s.includes("://") || s.includes("@")) return true;
+  if (/(^|[^\p{L}\p{N}])www\./iu.test(s)) return true;
+  if (/\b(?:https?|mailto|ftp|javascript|data|tel|sms|file):/i.test(s)) return true;
+  return DOMAIN_LIKE.test(s);
+}
+
+/** NAME_LINK_MESSAGE when a name holds a link or an email address, else null. Empty is fine here. */
+export function nameLinkError(name: string | null | undefined): string | null {
+  return name && containsLinkOrEmail(name) ? NAME_LINK_MESSAGE : null;
+}

@@ -61,6 +61,9 @@ export const TENANT_RPCS = [
   "register_add_authorization",
   "register_set_class_retired",
   "register_import_publish",
+  // Invitations (lib/invitations.server.ts): declined less than 30 days ago? / decline one.
+  "invite_declined_recently",
+  "decline_invitation",
 ] as const;
 export type TenantRpc = (typeof TENANT_RPCS)[number];
 
@@ -168,6 +171,21 @@ export function tenantDb(companyId: string) {
     settleInviteEmail: async (id: string, status: "sent" | "failed" | "paused") => {
       const { error } = await client.rpc("settle_invite_email", { p_company: companyId, p_id: id, p_status: status });
       if (error) throw new Error(`settle_invite_email: ${error.message}`);
+    },
+    /**
+     * Per-recipient invite email cap (lib/invite-email.server.ts only), across all companies: count
+     * one email to the address behind this HMAC and return the counts (this one included). The
+     * address itself never reaches the database.
+     */
+    reserveInviteRecipient: async (recipientHmac: string) => {
+      const { data, error } = await client.rpc("reserve_invite_recipient", { p_hmac: recipientHmac });
+      if (error) throw new Error(`reserve_invite_recipient: ${error.message}`);
+      return data as { id: string; sent_last_24h: number; sent_last_7d: number };
+    },
+    /** Record what happened to a reserved recipient email ("paused" and "failed" stop it counting). */
+    settleInviteRecipient: async (id: string, status: "sent" | "failed" | "paused") => {
+      const { error } = await client.rpc("settle_invite_recipient", { p_id: id, p_status: status });
+      if (error) throw new Error(`settle_invite_recipient: ${error.message}`);
     },
     /**
      * Rows for a register writer (a SECURITY DEFINER function that inserts what it is given): ids

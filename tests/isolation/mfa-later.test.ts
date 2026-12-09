@@ -158,7 +158,7 @@ describe("Second factor later: a not-enrolled owner imports drafts at aal1", () 
     const { jar } = await signInByEmail(admin, "/dashboard");
     const svc = serviceClient();
     const { data: u } = await svc.from("profiles").select("id").eq("email", admin).single();
-    const { error } = await svc.from("company_members").insert({ company_id: state.companyId, user_id: u!.id, role: "admin", email: admin, updated_by: "test", changed_via: "test" });
+    const { error } = await svc.from("company_members").insert({ company_id: state.companyId, user_id: u!.id, role: "admin", email: admin, status: "active", updated_by: "test", changed_via: "test" });
     expect(error).toBeNull();
     jar.cookies.set("oct_company", state.companyId!);
     const up = await upload(jar, CSV(`${RUN}-c`));

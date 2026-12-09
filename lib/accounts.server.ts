@@ -86,13 +86,23 @@ export async function membershipCount(userId: string): Promise<number> {
 
 /**
  * Move a login to a new email. Only allowed for a person who belongs to exactly one company: a
- * company must not change how someone signs in to another company.
+ * company must not change how someone signs in to another company. While the person has not
+ * accepted the invitation, only a login that never signed in (a typo fixed right after adding them):
+ * a company has no say over a login someone already uses.
  */
 export async function changeLoginEmail(userId: string, oldEmail: string, newEmail: string): Promise<void> {
   if ((await membershipCount(userId)) !== 1)
     throw new AccountError("This person also belongs to another company. They change their login email themselves.", 409);
-  if (await findLoginByEmail(newEmail)) throw new AccountError(`${newEmail} is already used by another login.`, 409);
   const db = createAdminClient();
+  const { data: member, error: memberError } = await db.from("company_members").select("status").eq("user_id", userId).maybeSingle();
+  if (memberError) throw new AccountError(memberError.message, 500);
+  if (member?.status !== "active") {
+    const { data: login, error: loginError } = await db.auth.admin.getUserById(userId);
+    if (loginError) throw new AccountError(loginError.message, 500);
+    if (login.user?.last_sign_in_at)
+      throw new AccountError("This person has not accepted the invitation yet. They change their login email themselves.", 409);
+  }
+  if (await findLoginByEmail(newEmail)) throw new AccountError(`${newEmail} is already used by another login.`, 409);
   const { error: authError } = await db.auth.admin.updateUserById(userId, { email: newEmail, email_confirm: true });
   if (authError) throw new AccountError(`Could not change the login email: ${authError.message}`, 500);
   // The profiles trigger copies the new email into every membership (here: one).
@@ -108,9 +118,10 @@ export async function changeLoginEmail(userId: string, oldEmail: string, newEmai
 // ---------------------------------------------------------------------------
 // Supabase sends every magic link with one template. The template reads {{ .Data.invite_company }}
 // and {{ .Data.invite_from }} (the login's user metadata) to say who invited the person to which
-// company. They are set right before an invite email and removed at the next sign-in, so normal
-// sign-in emails stay plain. Identity data only: the company name and the inviter's name, nothing
-// about grants.
+// company. They are set right before an invite email and removed right after it is sent (Supabase
+// renders the email during the request), and again at sign-in as a backstop, so a later ordinary
+// sign-in email never names an inviter or a company. Identity data only: the company name and the
+// inviter's name, nothing about grants.
 
 const INVITE_KEYS = ["invite_company", "invite_from"] as const;
 
@@ -120,6 +131,22 @@ export async function setInviteContext(userId: string, invite: { company: string
     user_metadata: { invite_company: invite.company.slice(0, 120), invite_from: invite.from.slice(0, 120) },
   });
   if (error) throw new AccountError(`Could not prepare the invite email: ${error.message}`, 500);
+}
+
+/** Remove the invite wording right after the invite email went out. Never throws; reports success. */
+export async function clearInviteContextById(userId: string): Promise<boolean> {
+  if (!UUID_RE.test(userId)) return false;
+  try {
+    const { error } = await createAdminClient().auth.admin.updateUserById(userId, {
+      // null removes the key from the metadata.
+      user_metadata: Object.fromEntries(INVITE_KEYS.map((k) => [k, null])),
+    });
+    if (error) throw error;
+    return true;
+  } catch (e) {
+    console.error("[accounts] clear invite context", e instanceof Error ? e.message : e);
+    return false;
+  }
 }
 
 /** Remove the invite wording after a sign-in. No-op (no call) when there is none. Never throws. */

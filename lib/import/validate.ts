@@ -4,7 +4,7 @@ import type { CompanyFacts } from "@/lib/company-facts";
 import { getStrikePrice, parseDateOnly } from "@/lib/calculations";
 import { strikeTiersConfigured, yearlyPercentagesFor } from "@/lib/vesting-defaults";
 import { ALREADY_DRAFTED, type ImportRow } from "./columns";
-import { bsaSubscriptionRule, checkDate, checkShareCount, normalizeName } from "@/lib/validation";
+import { bsaSubscriptionRule, checkDate, checkShareCount, nameLinkError, normalizeName } from "@/lib/validation";
 import { COMPANY_DEFAULT_TEMPLATE, resolveNewGrantVesting } from "@/lib/agent/vesting-arg";
 import { recordedDefaultVesting } from "@/lib/vesting";
 import { VESTING_TEMPLATES } from "@/lib/vesting-templates";
@@ -51,9 +51,13 @@ export function grantArgsForRow(
       if (e) problems.push(e);
     }
   }
+  const fullName = row.full_name === null ? null : normalizeName(row.full_name);
+  // import_grant refuses a name with a link or an address (it appears in invite emails).
+  const linkError = nameLinkError(fullName);
+  if (linkError) problems.push(`full_name: ${linkError}`);
   const args: Record<string, unknown> = {
     email: row.email,
-    full_name: row.full_name === null ? null : normalizeName(row.full_name),
+    full_name: fullName,
     shares: row.shares,
     equity_type: row.equity_type,
     grant_date: row.grant_date,

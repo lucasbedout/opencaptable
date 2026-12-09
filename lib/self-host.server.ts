@@ -65,6 +65,9 @@ export async function selfHostJoin(user: { id: string; email?: string; user_meta
     email,
     full_name: (user.user_metadata?.full_name as string) || null,
     role,
+    // Self-host: the person signed in themselves (domain allow-list or ADMIN_EMAILS).
+    status: "active",
+    accepted_at: new Date().toISOString(),
     updated_by: `self:${email}`,
     changed_via: "sign-in",
     change_reason: "First sign-in",

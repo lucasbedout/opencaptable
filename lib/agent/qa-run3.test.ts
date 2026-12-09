@@ -61,7 +61,7 @@ vi.mock("@/lib/company-facts.server", () => ({ getCompanyFacts: async () => db.f
 vi.mock("@/lib/tenant", () => ({
   isHostedMode: () => true,
   requireCompany: async () => ({
-    ctx: { companyId: COMPANY, role: "owner", user: { id: "u-owner" }, actor: "admin:owner@acme.test", db: { companyId: COMPANY, ...fakeClient() } },
+    ctx: { companyId: COMPANY, role: "owner", user: { id: "u-owner" }, actor: "admin:owner@acme.test", db: { companyId: COMPANY, ...fakeClient(), rpc: async () => ({ data: false, error: null }) } },
   }),
 }));
 vi.mock("@/lib/rate-limit.server", () => ({ rateLimit: async () => true, rateLimitCheck: async () => "allowed", clientIp: () => "1.2.3.4" }));

@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getCompanyContext, getSessionUser, isHostedMode } from "@/lib/tenant";
+import { getCompanyContext, getSessionUser, isHostedMode, membershipRows } from "@/lib/tenant";
 import { CreateCompanyForm } from "./create-company-form";
-import { onboardingStepLabel, ONBOARDING_STEPS } from "@/lib/auth-redirect";
+import { invitationsPath, onboardingStepLabel, ONBOARDING_STEPS } from "@/lib/auth-redirect";
 import { onboardingAccessFor } from "@/lib/onboarding.server";
 import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
 
@@ -19,6 +19,9 @@ export default async function OnboardingPage() {
   const session = await getSessionUser();
   if (!session) redirect(isHostedMode() ? "/signup" : "/login");
   const ctx = await getCompanyContext();
+  // Invitations waiting for an answer first. Someone who only has invitations sees just the cards
+  // (no "create your company" form).
+  if (ctx ? ctx.pendingInvitations > 0 : (await membershipRows(session.user.id)).invited > 0) redirect(invitationsPath("/onboarding"));
 
   if (!ctx) {
     if (!isHostedMode()) redirect("/login?error=" + encodeURIComponent("Ask an admin to add you."));

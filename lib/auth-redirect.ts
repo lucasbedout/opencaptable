@@ -34,6 +34,7 @@ export interface SignInMembership {
 
 /**
  * Where a person goes right after their link (or Google) is verified.
+ * - Invitations waiting for an answer: /invitations first (accept or decline each), then `next`.
  * - Hosted, no company yet: /onboarding.
  * - Owner or admin of the active company when it requires MFA, with a verified second factor
  *   (`enrolled`) and an aal1 session: /mfa?next=<destination>, so the factor is asked at sign-in.
@@ -51,8 +52,11 @@ export function postSignInPath(input: {
   aal?: "aal1" | "aal2";
   /** The login has a verified second factor (authenticator app or passkey). */
   enrolled?: boolean;
+  /** Invitations (status 'invited') waiting for this person's answer. */
+  pendingInvitations?: number;
 }): string {
   const next = safeNext(input.next);
+  if ((input.pendingInvitations ?? 0) > 0) return invitationsPath(next);
   if (input.memberships.length === 0) return input.hosted ? "/onboarding" : next;
   const m = input.memberships.find((x) => x.company_id === input.activeCompanyId) ?? input.memberships[0];
   const admin = m.role === "owner" || m.role === "admin";
@@ -61,6 +65,12 @@ export function postSignInPath(input: {
     return `/mfa?next=${encodeURIComponent(next)}`;
   }
   return next;
+}
+
+/** The invitation cards, then `next`. */
+export function invitationsPath(next: string): string {
+  const n = safeNext(next);
+  return n === "/dashboard" || n.startsWith("/invitations") ? "/invitations" : `/invitations?next=${encodeURIComponent(n)}`;
 }
 
 /**
