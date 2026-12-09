@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { limitOr429 } from "@/lib/admin-guard";
 import { createCompanyWithOwner } from "@/lib/companies.server";
+import { DISPOSABLE_EMAIL_MESSAGE, isDisposableEmail } from "@/lib/disposable-email.server";
 import { ACTIVE_COMPANY_COOKIE, getSessionUser, isHostedMode, membershipsOf } from "@/lib/tenant";
 import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
 import { clientIp } from "@/lib/rate-limit.server";
@@ -15,6 +16,9 @@ export async function POST(request: Request) {
   if (!isHostedMode()) return NextResponse.json({ error: "This install hosts one company." }, { status: 403 });
   const session = await getSessionUser();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // Account creation: no company for an owner on a temporary inbox service (Google sign-in included).
+  if (isDisposableEmail(session.user.email ?? ""))
+    return NextResponse.json({ error: "disposable_email", message: DISPOSABLE_EMAIL_MESSAGE }, { status: 400 });
   const limited =
     (await limitOr429(`company-create:${session.user.id}`, 5, 86400)) ?? (await limitOr429(`company-create-ip:${clientIp(request)}`, 10, 86400));
   if (limited) return limited;

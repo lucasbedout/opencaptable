@@ -26,7 +26,14 @@ export function InviteCard({ onInvited }: { onInvited: () => void }) {
     const d = await r.json().catch(() => ({}));
     setBusy(false);
     if (!r.ok) return setMessage({ ok: false, text: d.message ?? d.error ?? "Invite failed" });
-    setMessage({ ok: true, text: d.emailSent ? `Invitation sent to ${email}.` : `${email} added. The email could not be sent: they can sign in at the login page.` });
+    const link = typeof d.signInUrl === "string" ? ` Sign-in link to share: ${d.signInUrl}` : "";
+    setMessage(
+      d.emailSent
+        ? { ok: true, text: `Invitation sent to ${email}.` }
+        : d.emailPaused
+          ? { ok: false, text: `${d.emailPaused}${link}` }
+          : { ok: true, text: `${email} added. The email could not be sent: they can sign in at the login page.${link}` }
+    );
     setEmail("");
     setFullName("");
     onInvited();

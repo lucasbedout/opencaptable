@@ -114,6 +114,7 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 | `tests/isolation/register-import.test.ts` | Register import with synthetic payloads: acceptance scenario through the importer, original kept with a matching hash, same payload refused, a second export adds nothing, a failure midway writes nothing, stale review refused, concurrent publishes post once, open problems block, staging encrypted per company and purged at expiry, staged data admin-only (RLS, bucket, scoped client); agent tools over MCP and REST: dry run writes nothing, malformed payload and open problems refused, approval mode drafts then applies once, a later export adds only what is new, another company's token sees nothing |
 | `tests/isolation/encryption.test.ts` (register part) | After admin API writes (accounts, classes, pool, issuance, split, exercise) and an agent import, every register table and its audit copies hold no plaintext quantity, price, name or address; holders read only number, kind, dates, quantity and class name; two concurrent postings keep gapless numbers |
 | `tests/isolation/encryption.test.ts` | Field encryption: after app writes, the service-role view holds only `enc:v1` values and encrypted files; the app reads every figure back. Needs `DATA_ENCRYPTION_KEY` in the app (skip with `OCT_TEST_ENCRYPTION=off`) |
+| `tests/isolation/invite-limits.test.ts` | Temporary inbox addresses get no sign-in link for a new account and cannot create a company; an invite to another domain than the inviter's adds the member with no email; a new company's 11th same-domain invite of the day adds the member without an email; a parallel burst never passes the cap. Optional `OCT_TEST_ALERT_FILE` checks the operator alert |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
 | `tests/isolation/mfa-later.test.ts` | Second factor later: a not-enrolled owner uploads and drafts for their own company at aal1, gets 403 on every `/api/admin/*` route and on apply; an owner with a factor at aal1 gets 403 on the import routes; holders 403 everywhere; another company's staging handle 404; the funnel events |
 
@@ -128,6 +129,23 @@ See [`docs/recovery.md`](recovery.md). In short:
   together, encrypted, in the project's region.
 - After any restore, run **Verify document hashes** (Admin → Register → Evidence).
 - `bin/restore-drill.sh` rehearses the whole procedure on the local stack. It wipes it.
+
+## Invite emails (hosted)
+
+Hosted mode only (self-host emails from its own domain). All in `lib/invite-email.server.ts`; the person
+is always added, only the email is held back, and the admin gets the sign-in link to share.
+
+1. Same domain: an invite email only goes to the inviter's own email domain or a subdomain of it.
+   An inviter on a free or personal provider (`lib/invite-domain.ts` `FREE_MAIL_DOMAINS`) or a
+   temporary inbox never sends invite emails. Reason `other_domain` / `personal_inviter`; not counted,
+   no alert.
+2. Caps: a company younger than 7 days sends 10 per rolling 24 hours and 25 in its first week, then
+   100 per 24 hours (`lib/invite-limits.ts`, counter `public.reserve_invite_email`). Reason `cap`.
+   The first cap hit of the day emails `ALERT_EMAIL` (company id, age, counts, recipient domains).
+3. Counter unreachable: no email (reason `unavailable`).
+
+Temporary inbox domains (`lib/disposable-email/`, refresh `node bin/refresh-disposable-domains.mjs`)
+cannot create a company or get a sign-in link for an address without a login.
 
 ## Regenerate types
 
