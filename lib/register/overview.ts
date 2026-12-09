@@ -111,8 +111,6 @@ export interface CompanyOverview {
   };
   ownership: { fullyDiluted: OwnershipView; issued: OwnershipView };
   rounds: RoundRow[];
-  /** Share plans (pools) in the register: the overview links to their page when there is one. */
-  planCount: number;
   vesting: VestingView | null;
 }
 
@@ -293,7 +291,6 @@ export function companyOverview(input: OverviewInput): CompanyOverview {
       issued: ownershipView(issued, 0, accounts),
     },
     rounds,
-    planCount: ledger.pools.length,
     vesting: vestingView(ledger, input.vesting, today, new Map(input.accounts.map((a) => [a.id, a.display_name]))),
   };
 }
