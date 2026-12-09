@@ -1,4 +1,6 @@
-// Cap-table import, after the upload (owner / admin with MFA, active company only):
+// Cap-table import, after the upload (active company only). Owner / admin with MFA, or an owner /
+// admin who has not enrolled a second factor yet while the company holds no applied data
+// (requireOnboardingOwner, lib/admin-guard.ts): that caller works from a staging handle only.
 //   POST { action: "preview", staging, fileName, sheet?, mapping, defaultType?, vestingTemplate?, expectedTotal? } -> rows + totals
 //   POST { action: "draft",   staging, fileName, sheet?, mapping, defaultType?, expectedTotal?, confirmMismatch? } -> drafts (spreadsheet)
 //   POST { action: "draft",   staging, fileName, rows, expectedTotal?, confirmMismatch? }                       -> drafts (reviewed PDF rows)
@@ -11,7 +13,7 @@
 import { importVestingChoice } from "@/lib/import/validate";
 import { NextResponse } from "next/server";
 import { DocumentError, sha256Hex } from "@/lib/documents.server";
-import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
+import { limitOr429, requireOnboardingOwner, UUID_RE } from "@/lib/admin-guard";
 import { kickWebhooks } from "@/lib/webhooks/kick.server";
 import { IMPORT_FIELDS, type ImportField, type ImportTotals } from "@/lib/import/columns";
 import {
@@ -28,6 +30,8 @@ import {
   type ImportSource,
 } from "@/lib/import/import.server";
 import { TotalsMismatch, ocfDraft, ocfPreview, parseOcfStagingHandle } from "@/lib/import/ocf.server";
+import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
+import { SECOND_FACTOR_PROMPT } from "@/lib/auth-redirect";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -43,7 +47,7 @@ function mappingArg(v: unknown): Partial<Record<ImportField, number>> | null {
 }
 
 export async function POST(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireOnboardingOwner();
   if ("response" in auth) return auth.response;
   kickWebhooks(auth.ctx.companyId);
   let body: Record<string, unknown>;
@@ -59,6 +63,9 @@ export async function POST(request: Request) {
   // Older clients still send the id of an import file that is already a document.
   const documentId = !staging && typeof body.documentId === "string" && UUID_RE.test(body.documentId) ? body.documentId : null;
   if (!staging && !documentId) return NextResponse.json({ error: "staging is required" }, { status: 400 });
+  // Reading a stored document needs the second factor: without one, only the file just uploaded.
+  if (!staging && auth.deferred)
+    return NextResponse.json({ error: "mfa_required", message: SECOND_FACTOR_PROMPT, redirect: "/mfa?next=%2Fadmin" }, { status: 403 });
   const db = auth.ctx.db;
   const ext = staging ? staging.split(".")[1] : null;
   const givenName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 200) : "";
@@ -101,10 +108,10 @@ export async function POST(request: Request) {
           : null;
       if (Array.isArray(body.rows)) {
         const r = await checkRows(db, rowsFromInput(body.rows), null, expectedTotal, sha256Hex(src.bytes), { vestingTemplate });
-        return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
+        return blocked(r.totals) ?? drafted(auth, await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
       }
       const r = await sheetRows(db, src, { sheet: typeof body.sheet === "string" ? body.sheet : null, mapping: mappingArg(body.mapping), defaultType, expectedTotal, vestingTemplate });
-      return blocked(r.totals) ?? NextResponse.json(await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
+      return blocked(r.totals) ?? drafted(auth, await draftRows(imp, await registerDoc(r.rows), r.rows, r.totals, { vestingTemplate }));
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (e) {
@@ -115,7 +122,15 @@ export async function POST(request: Request) {
   }
 }
 
-async function ocfAction(body: Record<string, unknown>, handle: string, auth: { ctx: { db: Parameters<typeof ocfPreview>[0]; companyId: string }; actor: string }) {
+type Caller = { ctx: { db: Parameters<typeof ocfPreview>[0]; companyId: string }; user: { id: string }; actor: string; deferred: boolean };
+
+/** Drafts created: record the funnel step; tell a caller without a second factor what comes next. */
+async function drafted<T extends { drafted: unknown[] }>(auth: Caller, result: T) {
+  await recordOnboardingEvent({ userId: auth.user.id, companyId: auth.ctx.companyId, step: "drafts_created", detail: `${result.drafted.length} drafts` });
+  return NextResponse.json({ ...result, secondFactorRequired: auth.deferred });
+}
+
+async function ocfAction(body: Record<string, unknown>, handle: string, auth: Caller) {
   const fileName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 200) : "";
   const opts = {
     optionType: body.optionType === "BSPCE" ? ("BSPCE" as const) : ("SO" as const),
@@ -127,7 +142,7 @@ async function ocfAction(body: Record<string, unknown>, handle: string, auth: { 
       const limited = await limitOr429(`import-draft:${auth.ctx.companyId}`, 30, 3600);
       if (limited) return limited;
       const imp = { db: auth.ctx.db, actor: auth.actor, via: "onboarding" };
-      return NextResponse.json(await ocfDraft(imp, handle, fileName, { ...opts, confirmMismatch: body.confirmMismatch === true }));
+      return drafted(auth, await ocfDraft(imp, handle, fileName, { ...opts, confirmMismatch: body.confirmMismatch === true }));
     }
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (e) {

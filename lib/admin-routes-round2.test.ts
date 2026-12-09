@@ -52,10 +52,11 @@ function fakeDb() {
 
 vi.mock("@/lib/tenant", () => ({
   requireCompany: async () => ({
-    ctx: { companyId: COMPANY, role: "owner", user: { id: "u-owner" }, actor: "admin:owner@acme.test", db: fakeDb() },
+    ctx: { companyId: COMPANY, role: "owner", adminRole: true, mfaRequired: false, mfaEnrolled: true, user: { id: "u-owner" }, actor: "admin:owner@acme.test", db: fakeDb() },
   }),
 }));
 vi.mock("@/lib/rate-limit.server", () => ({ rateLimit: async () => true }));
+vi.mock("@/lib/onboarding-events.server", () => ({ recordOnboardingEvent: async () => {}, companyStepSeen: async () => true }));
 vi.mock("@/lib/company-facts.server", async () => {
   const { defaultCompanyFacts } = await import("@/lib/default-facts");
   return {

@@ -42,6 +42,7 @@ const eslintConfig = defineConfig([
       "lib/companies.server.ts", // hosted signup: the new company row
       "app/api/health/route.ts", // uptime probe: a head count on companies, returns no data
       "lib/monitoring.server.ts", // app_errors (global error log, no company data)
+      "lib/onboarding-events.server.ts", // onboarding_events (funnel: step names only, no company data)
       "lib/staging-cleanup.server.ts", // daily cleanup: lists company ids, then works through tenantDb per company
       "lib/encrypt-existing.server.ts", // encryption backfill: lists company ids, then works through tenantDb per company
       "lib/webhooks/due.server.ts", // webhook cron: ids of companies with due deliveries (then tenantDb per company)

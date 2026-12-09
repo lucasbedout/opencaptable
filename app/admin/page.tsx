@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminPage() {
   const ctx = await pageContext("/admin");
   if (!ctx.adminRole) redirect("/dashboard");
-  // Admins of a company that requires MFA verify their authenticator before any admin screen.
+  // Admins of a company that requires MFA verify their second factor before any admin screen.
   if (ctx.mfaRequired) redirect("/mfa?next=/admin");
 
   // Company figures are loaded here, server-side, and passed down: the client bundle holds none.

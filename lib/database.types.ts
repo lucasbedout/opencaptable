@@ -881,6 +881,39 @@ export type Database = {
         }
         Relationships: []
       }
+      onboarding_events: {
+        Row: {
+          id: string
+          at: string
+          company_id: string | null
+          user_id: string
+          step: string
+          ok: boolean
+          detail: string | null
+          user_agent: string | null
+        }
+        Insert: {
+          id?: string
+          at?: string
+          company_id?: string | null
+          user_id: string
+          step: string
+          ok?: boolean
+          detail?: string | null
+          user_agent?: string | null
+        }
+        Update: {
+          id?: string
+          at?: string
+          company_id?: string | null
+          user_id?: string
+          step?: string
+          ok?: boolean
+          detail?: string | null
+          user_agent?: string | null
+        }
+        Relationships: []
+      }
       webhook_endpoints: {
         Row: {
           active: boolean
@@ -998,7 +1031,16 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      onboarding_funnel: {
+        Row: {
+          day: string | null
+          step: string | null
+          people_ok: number | null
+          people_failed: number | null
+          events: number | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
       can_read_document: { Args: { doc: string }; Returns: boolean }

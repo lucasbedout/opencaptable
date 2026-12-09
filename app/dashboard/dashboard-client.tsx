@@ -33,8 +33,10 @@ interface DashboardClientProps {
   urlGranted?: string;
   urlType?: string;
   documents?: HolderDocument[];
-  /** Owners/admins only: active grants in the whole company (server-side, tenant-scoped). */
+  /** Owners/admins with MFA satisfied only: active grants in the whole company (server-side, tenant-scoped). */
   companyGrantCount?: number | null;
+  /** Owner/admin with no second factor yet, company still empty: the import (drafts only) is open. */
+  importOpen?: boolean;
 }
 
 /** Give up on /api/allocations after this long and show an error with a retry, never an endless spinner. */
@@ -64,6 +66,7 @@ export function DashboardClient({
   urlType,
   documents = [],
   companyGrantCount = null,
+  importOpen = false,
 }: DashboardClientProps) {
   const brand = useBrand();
   const router = useRouter();
@@ -259,18 +262,24 @@ export function DashboardClient({
                 ) : emptyState.kind === "setup-mfa" || emptyState.kind === "verify-mfa" ? (
                   <>
                     <CardHeader className="text-center pb-2">
-                      <CardTitle>{emptyState.kind === "verify-mfa" ? "Verify it's you" : "Secure your admin access"}</CardTitle>
+                      <CardTitle>{emptyState.kind === "verify-mfa" ? "Verify it's you" : importOpen ? "Import your cap table" : "Secure your admin access"}</CardTitle>
                       <CardDescription>
                         {emptyState.kind === "verify-mfa"
-                          ? "Enter the code from your authenticator app to manage the cap table."
-                          : "You run this company. Set up an authenticator app first, then import your cap table or add people by hand."}
-                        {companyGrantCount ? ` The company has ${companyGrantCount} grant${companyGrantCount === 1 ? "" : "s"}.` : ""}
+                          ? "Use your passkey or the code from your authenticator app to manage the cap table."
+                          : importOpen
+                            ? "Upload a spreadsheet or grant letters: every row becomes a draft. Add a second factor to apply them."
+                            : "Add a second factor to apply your drafts and open the admin. It protects your cap table."}
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-2 sm:flex-row sm:justify-center">
-                      <Link href={`/mfa?next=${encodeURIComponent(companyGrantCount ? "/admin" : "/onboarding")}`}>
-                        <Button className="w-full">
-                          {emptyState.kind === "verify-mfa" ? "Verify with your authenticator" : "Set up authenticator"}
+                      {importOpen && (
+                        <Link href="/onboarding/import">
+                          <Button className="w-full">Import your cap table</Button>
+                        </Link>
+                      )}
+                      <Link href="/mfa?next=%2Fadmin">
+                        <Button className="w-full" variant={importOpen ? "outline" : "default"}>
+                          {emptyState.kind === "verify-mfa" ? "Verify it's you" : "Add a second factor"}
                         </Button>
                       </Link>
                     </CardContent>

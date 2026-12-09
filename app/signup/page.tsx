@@ -32,7 +32,7 @@ export default function SignupPage() {
         </Card>
         <ul className="text-xs text-muted-foreground mt-6 space-y-1">
           <li>Each company is isolated: nobody outside it sees its data.</li>
-          <li>Owners and admins use an authenticator app (TOTP) to make changes.</li>
+          <li>Owners and admins add a second factor (Face ID, Touch ID or an authenticator app) before they apply changes.</li>
           <li>Employees only see their own grants.</li>
         </ul>
         <p className="text-center text-sm text-muted-foreground mt-6">

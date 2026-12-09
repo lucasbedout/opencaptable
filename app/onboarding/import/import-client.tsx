@@ -17,6 +17,7 @@ import {
   type ImportTotals,
 } from "@/lib/import/columns";
 import { OcfStep, type OcfUpload } from "./ocf-step";
+import { reportError } from "@/lib/report-error";
 
 type EquityType = "BSPCE" | "BSA" | "SO";
 interface SheetPreview {
@@ -47,10 +48,27 @@ async function post<T>(url: string, body: unknown): Promise<T> {
   return d as T;
 }
 
-export function ImportClient({ currency }: { currency: string }) {
+/**
+ * `secondFactorPending`: the owner has not enrolled a second factor yet (company still empty). They
+ * upload, preview and create drafts; applying waits until they add one on /mfa.
+ */
+export function ImportClient({ currency, secondFactorPending = false }: { currency: string; secondFactorPending?: boolean }) {
   const [upload, setUpload] = useState<Upload | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  // Every error shown on this page also goes to monitoring (scrubbed server-side), with context,
+  // once per message per page load (the live preview can repeat the same one).
+  const [reported] = useState(() => new Set<string>());
+  const setError = useCallback(
+    (message: string | null) => {
+      setErrorState(message);
+      if (message && !reported.has(message)) {
+        reported.add(message);
+        reportError(new Error(message), "onboarding import");
+      }
+    },
+    [reported]
+  );
   const [drafts, setDrafts] = useState<DraftResult | null>(null);
   const [applied, setApplied] = useState<{ applied: number; total: number; failed: { id: string; note: string | null }[] } | null>(null);
 
@@ -123,7 +141,31 @@ export function ImportClient({ currency }: { currency: string }) {
       {upload?.kind === "pdf" && !drafts && <PdfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
       {upload?.kind === "ocf" && !drafts && <OcfStep upload={upload} onDrafts={setDrafts} onError={setError} />}
 
-      {drafts && (
+      {drafts && secondFactorPending && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              {drafts.drafted.length} draft{drafts.drafted.length === 1 ? "" : "s"} ready. Add a second factor to review and apply them.
+            </CardTitle>
+            <CardDescription>
+              Nothing is applied yet and nothing is visible to employees. The second factor (Face ID, Touch ID or an authenticator app) protects your cap table.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <Totals totals={drafts.totals} />
+            {drafts.skipped.length > 0 && (
+              <p className="text-muted-foreground">
+                {drafts.skipped.length} row(s) not drafted: you will see why in the admin.
+              </p>
+            )}
+            <Link href="/mfa?next=%2Fadmin&from=onboarding" className="inline-flex">
+              <Button type="button">Add a second factor</Button>
+            </Link>
+          </CardContent>
+        </Card>
+      )}
+
+      {drafts && !secondFactorPending && (
         <Card>
           <CardHeader>
             <CardTitle>3. Review and apply</CardTitle>

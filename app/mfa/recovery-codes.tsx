@@ -39,7 +39,7 @@ export function RecoveryCodesReveal({ codes, onDone, doneLabel = "Continue" }: {
       <div className="space-y-1">
         <p className="text-sm font-medium">Save your recovery codes</p>
         <p className="text-xs text-muted-foreground">
-          If you lose your phone, one of these codes lets you set up a new authenticator. Each code works once. You will not see them
+          If you lose your device, one of these codes lets you set up a new second factor. Each code works once. You will not see them
           again.
         </p>
       </div>
@@ -68,7 +68,7 @@ export function RecoveryCodesReveal({ codes, onDone, doneLabel = "Continue" }: {
   );
 }
 
-/** Spend a recovery code: removes the lost authenticator, then /mfa sets up a new one. */
+/** Spend a recovery code: removes the lost second factors (passkeys and authenticator), then /mfa sets up a new one. */
 export function RecoveryCodeForm({ next, onCancel }: { next: string; onCancel: () => void }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +90,7 @@ export function RecoveryCodeForm({ next, onCancel }: { next: string; onCancel: (
         setBusy(false);
         return;
       }
-      // Full reload: the server page now sees no authenticator and starts a new enrollment.
+      // Full reload: the server page now sees no second factor and starts a new enrollment.
       window.location.assign(typeof data.redirect === "string" ? data.redirect : "/mfa");
     } catch {
       setError("Could not reach the server. Try again.");
@@ -101,8 +101,8 @@ export function RecoveryCodeForm({ next, onCancel }: { next: string; onCancel: (
   return (
     <form onSubmit={submit} className="space-y-4">
       <p className="text-sm">
-        Enter one of the recovery codes you saved when you set up your authenticator. Your old authenticator stops working and you set
-        up a new one.
+        Enter one of the recovery codes you saved when you set up your second factor. Your passkeys and authenticator app stop
+        working and you set up a new one.
       </p>
       <div className="space-y-1.5">
         <Label htmlFor="recovery-code">Recovery code</Label>
@@ -162,7 +162,7 @@ export function RecoveryCodesManager({ initialRemaining }: { initialRemaining: n
       <p className="text-sm font-medium">Recovery codes</p>
       <p className="text-xs text-muted-foreground">
         {remaining === null
-          ? "Use a recovery code if you lose your authenticator."
+          ? "Use a recovery code if you lose your passkey or authenticator."
           : remaining === 0
             ? "You have no recovery codes left. Create a new set now."
             : `${remaining} recovery code${remaining === 1 ? "" : "s"} left.`}
