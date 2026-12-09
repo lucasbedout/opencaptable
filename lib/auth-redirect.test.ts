@@ -4,6 +4,7 @@ import {
   isSessionCookie,
   onboardingStepLabel,
   parseOtpType,
+  onboardingAccess,
   postSignInPath,
   safeNext,
 } from "./auth-redirect";
@@ -103,10 +104,10 @@ describe("misc", () => {
     expect(isSessionCookie("sb-abc-auth-token.0")).toBe(true);
     expect(isSessionCookie("oct_company")).toBe(false);
   });
-  it("onboarding labels are 1 to 3 (QA 28)", () => {
+  it("onboarding labels are 1 to 3, second factor last (second factor later)", () => {
     expect(onboardingStepLabel("company")).toBe("Step 1 of 3: your company");
-    expect(onboardingStepLabel("authenticator")).toBe("Step 2 of 3: authenticator");
-    expect(onboardingStepLabel("import")).toBe("Step 3 of 3: import");
+    expect(onboardingStepLabel("import")).toBe("Step 2 of 3: import");
+    expect(onboardingStepLabel("secure")).toBe("Step 3 of 3: secure your account");
   });
 });
 
@@ -143,5 +144,33 @@ describe("sign-out never hangs (QA run 3)", () => {
     const src = readFileSync("components/auth/user-menu.tsx", "utf8");
     expect(src).toContain('href="/logout"');
     expect(src).not.toMatch(/auth\.signOut|createClient/);
+  });
+});
+
+describe("second factor later: who may use onboarding (onboardingAccess)", () => {
+  const owner = { adminRole: true, mfaRequired: true, enrolled: false, companyHasData: false };
+  it("an owner / admin who never enrolled may import drafts while the company is empty", () => {
+    expect(onboardingAccess(owner)).toBe("deferred");
+  });
+  it("an owner / admin WITH a second factor at aal1 steps up, no onboarding exception", () => {
+    expect(onboardingAccess({ ...owner, enrolled: true })).toBe("step_up");
+  });
+  it("once the company holds applied data (a grant or a company fact), every admin needs aal2", () => {
+    expect(onboardingAccess({ ...owner, companyHasData: true })).toBe("step_up");
+  });
+  it("MFA satisfied (aal2, or not required): full access; holders: forbidden whatever their session", () => {
+    expect(onboardingAccess({ ...owner, mfaRequired: false })).toBe("full");
+    expect(onboardingAccess({ ...owner, mfaRequired: false, companyHasData: true, enrolled: true })).toBe("full");
+    for (const s of [owner, { ...owner, mfaRequired: false }, { ...owner, enrolled: true }])
+      expect(onboardingAccess({ ...s, adminRole: false })).toBe("forbidden");
+  });
+});
+
+describe("second factor later: sign-in sends only enrolled owners to /mfa", () => {
+  const m = [{ company_id: "c1", role: "owner", company: { require_mfa: true } }];
+  it("owner without a second factor goes where they asked; with one, to /mfa first", () => {
+    expect(postSignInPath({ hosted: true, memberships: m, next: "/dashboard", enrolled: false })).toBe("/dashboard");
+    expect(postSignInPath({ hosted: true, memberships: m, next: "/dashboard", enrolled: true })).toBe("/mfa?next=%2Fdashboard");
+    expect(postSignInPath({ hosted: true, memberships: m, next: "/dashboard", enrolled: true, aal: "aal2" })).toBe("/dashboard");
   });
 });

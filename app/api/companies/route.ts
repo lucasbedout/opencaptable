@@ -1,10 +1,13 @@
 // POST { name, shortName?, country?, currency? } -> create a company; the caller becomes its owner.
 // Hosted mode only (self-host is one company, created on first sign-in). Rate-limited per user.
+// Idempotent per name: when the caller already owns a company with this name (a double submit, or
+// "Back" then "Create company" again), that company becomes the active one and no second one is made.
 import { NextResponse } from "next/server";
 import { limitOr429 } from "@/lib/admin-guard";
 import { createCompanyWithOwner } from "@/lib/companies.server";
 import { DISPOSABLE_EMAIL_MESSAGE, isDisposableEmail } from "@/lib/disposable-email.server";
-import { ACTIVE_COMPANY_COOKIE, getSessionUser, isHostedMode } from "@/lib/tenant";
+import { ACTIVE_COMPANY_COOKIE, getSessionUser, isHostedMode, membershipsOf } from "@/lib/tenant";
+import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
 import { clientIp } from "@/lib/rate-limit.server";
 
 export const dynamic = "force-dynamic";
@@ -33,8 +36,14 @@ export async function POST(request: Request) {
   const currency = typeof body.currency === "string" && /^[A-Za-z]{3}$/.test(body.currency) ? body.currency.toUpperCase() : "EUR";
 
   try {
-    const company = await createCompanyWithOwner(session.user, { name, shortName, country, currency });
-    const res = NextResponse.json({ company });
+    const owned = (await membershipsOf(session.user.id)).find(
+      (m) => m.role === "owner" && m.company.name.trim().toLowerCase() === name.toLowerCase()
+    );
+    const company = owned
+      ? { id: owned.company_id, name: owned.company.name }
+      : await createCompanyWithOwner(session.user, { name, shortName, country, currency });
+    await recordOnboardingEvent({ userId: session.user.id, companyId: company.id, step: "company_created", detail: owned ? "existing company reused" : null });
+    const res = NextResponse.json({ company, existing: !!owned });
     res.cookies.set(ACTIVE_COMPANY_COOKIE, company.id, {
       httpOnly: true,
       sameSite: "lax",

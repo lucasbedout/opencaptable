@@ -39,7 +39,7 @@ export function friendlyStorageError(err: unknown): FriendlyError {
   if (status === 413 || /payload too large|exceeded the maximum allowed size|too large/i.test(msg))
     return { kind: "invalid_input", message: "The file is too large for the document store (max 25 MB)." };
   if (/mime type|content type|invalid_mime/i.test(msg))
-    return { kind: "invalid_input", message: "This file type is not accepted. Use PDF, PNG, JPEG, DOCX, XLSX or CSV." };
+    return { kind: "invalid_input", message: "This file type is not accepted. Use PDF, PNG, JPEG, DOCX, XLSX, CSV or JSON." };
   if (status === 409 || /already exists|duplicate/i.test(msg))
     return { kind: "conflict", message: "A file is already stored at this place. Upload it again." };
   if (status === 404 || /not found|object not found|bucket not found/i.test(msg))

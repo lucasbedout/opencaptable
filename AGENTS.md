@@ -73,6 +73,11 @@ review what agents propose. The **database** holds real cap-table data; this rep
 | Which columns are encrypted, and how (operator sees ciphertext only) | `lib/field-codec.server.ts`, `lib/field-crypto.server.ts`, [docs/encryption.md](docs/encryption.md) |
 | Tenancy (company context, scoped client) | `lib/tenant.ts`, `lib/tenant-db.ts`, ADR-0006 |
 | OCF (Open Cap Format) import / export | `lib/ocf/*`, `lib/import/ocf.server.ts`, `/api/admin/export/ocf` ([docs/ocf.md](docs/ocf.md)) |
+| Instrument labels (BSPCE, BSA, ABSA, BSA AIR, shares...) -> kinds | `lib/instruments.ts` (explicit alias table, tested; never substring-match a type) |
+| Shareholder register (accounts, classes, pools, movements, dated cap table) | `lib/register/*` (`ledger.ts` derives every figure; `validate.ts` checks every posting, the SQL register writers only lock, version, number and insert; every register value is encrypted), `/api/admin/register/*`, `/api/register/me`, ADR-0007 |
+| Register reports and evidence | `lib/register/reports.ts` (pure, French labels), `export.server.ts` (xlsx/pdf), `reports.server.ts` (evidence, hash check, valuations), `/api/admin/register/reports`, `/api/admin/register/evidence`, `/api/register/me/statement` |
+| Register privacy and recovery | docs/privacy.md "Personal data in the register", docs/recovery.md, `bin/storage-backup.mjs`, `bin/restore-drill.sh` (wipes the LOCAL stack), `lib/register/privacy.test.ts` (no AI, no values in logs), `/api/cron/register-import-purge` |
+| Register import (any source, by an agent) | `lib/agent/register-tools.ts` (`check_register_import`, `import_register`, `get_register`, `list_register_operations`), `lib/register/import/*` (`fields.ts` the record fields, `payload.ts` the JSON, `plan.ts` decides what is written), `register_import_publish()`, docs/register-import.md. No product-specific format and no import screen: the agent maps the source. Tests use `synthetic-payload.ts` only. |
 | Signup, onboarding, cap-table import | `app/signup`, `app/onboarding`, `lib/import/*`, `import_cap_table` in `lib/agent/tools.ts` |
 | DB schema | add a migration in `supabase/migrations/`, then `pnpm db:push` |
 | RLS policies | a migration (see `20261205000000_baseline.sql` for the pattern) |

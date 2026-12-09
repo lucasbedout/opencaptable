@@ -1,10 +1,10 @@
 // POST { userId } -> reset another member's authenticator (owner only, aal2 session).
-// For a member who lost their phone and has no recovery code left. Removes every TOTP factor of
+// For a member who lost their phone and has no recovery code left. Removes every second factor (authenticator apps and passkeys) of
 // the member's login, voids their recovery codes, signs them out everywhere, and writes an audit
 // entry. They set up a new authenticator at their next admin sign-in.
 //
 // Rules (lib/mfa-recovery.ts resetAuthorization): caller is an owner of the active company with a
-// TOTP-verified session; target is another member of the SAME company (tenant-scoped lookup);
+// second-factor-verified (aal2) session; target is another member of the SAME company (tenant-scoped lookup);
 // a target who also belongs to a company the caller does not own is refused (409), since the
 // factor is per login and would drop for that company too.
 // No email is sent: the app has no transactional mail path (Supabase sends only sign-in links).
@@ -14,7 +14,7 @@ import { limitOr429, requireAdmin, UUID_RE } from "@/lib/admin-guard";
 import { resetAuthorization } from "@/lib/mfa-recovery";
 import {
   auditMfaReset,
-  deleteTotpFactors,
+  deleteSecondFactors,
   invalidateRecoveryCodes,
   loginCompanyRoles,
   RecoveryError,
@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     });
     if (!decision.ok) return NextResponse.json({ error: decision.error, message: decision.message }, { status: decision.status });
 
-    const removed = await deleteTotpFactors(targetId);
+    const removed = await deleteSecondFactors(targetId);
     await invalidateRecoveryCodes(targetId);
     const signedOut = await revokeSessions(targetId, null);
     await auditMfaReset(

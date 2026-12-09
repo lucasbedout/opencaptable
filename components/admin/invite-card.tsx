@@ -46,7 +46,7 @@ export function InviteCard({ onInvited }: { onInvited: () => void }) {
           <UserPlus className="h-5 w-5" />
           Invite
         </CardTitle>
-        <CardDescription>Holders see only their own grants. Admins manage the whole cap table (with an authenticator app).</CardDescription>
+        <CardDescription>Holders see only their own grants. Admins manage the whole cap table (with a second factor: passkey or authenticator app).</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={submit} className="flex flex-wrap items-center gap-2">

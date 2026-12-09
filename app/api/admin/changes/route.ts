@@ -7,6 +7,7 @@
 //   POST /api/admin/changes { batchId, action: "apply_batch" }   (all drafts of one import)
 import { NextResponse } from "next/server";
 import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
+import { companyStepSeen, recordOnboardingEvent } from "@/lib/onboarding-events.server";
 import { applyBatch, applyChange, expireOldChanges, listChanges, rejectChange } from "@/lib/agent/approvals";
 import { ToolError } from "@/lib/agent/tools";
 import { getCompanyFacts } from "@/lib/company-facts.server";
@@ -116,6 +117,11 @@ export async function GET(request: Request) {
   }
 }
 
+/** Onboarding funnel: the company's first applied draft (recorded once per company, never blocks). */
+async function trackFirstApply(companyId: string, userId: string) {
+  if (!(await companyStepSeen(companyId, "first_apply"))) await recordOnboardingEvent({ userId, companyId, step: "first_apply" });
+}
+
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
@@ -130,13 +136,19 @@ export async function POST(request: Request) {
     // All drafts of one import, scoped to this company: another company's batch id matches nothing.
     const batchId = typeof body.batchId === "string" ? body.batchId : "";
     if (!UUID_RE.test(batchId)) return NextResponse.json({ error: "batchId must be a UUID" }, { status: 400 });
-    return NextResponse.json(await applyBatch(auth.ctx.companyId, batchId, auth.actor));
+    const result = await applyBatch(auth.ctx.companyId, batchId, auth.actor);
+    await trackFirstApply(auth.ctx.companyId, auth.ctx.user.id);
+    return NextResponse.json(result);
   }
   const id = typeof body.id === "string" ? body.id : "";
   if (!UUID_RE.test(id)) return NextResponse.json({ error: "id must be a UUID" }, { status: 400 });
   const note = typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 1000) : null;
   try {
-    if (body.action === "apply") return NextResponse.json({ change: await applyChange(auth.ctx.companyId, id, auth.actor) });
+    if (body.action === "apply") {
+      const change = await applyChange(auth.ctx.companyId, id, auth.actor);
+      await trackFirstApply(auth.ctx.companyId, auth.ctx.user.id);
+      return NextResponse.json({ change });
+    }
     if (body.action === "reject") {
       // The reason is stored on the change (decision_note) and shown in History and Activity.
       if (!note) return NextResponse.json({ error: "Give a reason to reject this change." }, { status: 400 });

@@ -1,5 +1,5 @@
 import "server-only";
-import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 
 // Application-level encryption of cap-table values (docs/encryption.md).
 //
@@ -95,6 +95,22 @@ function companyKey(companyId: string, master: Buffer): Buffer {
 /** HKDF output for tests (known-answer vectors). */
 export function deriveCompanyKeyForTest(masterBase64: string, companyId: string): string {
   return Buffer.from(hkdfSync("sha256", Buffer.from(masterBase64, "base64"), Buffer.from(companyId, "utf8"), Buffer.from(INFO, "utf8"), 32)).toString("hex");
+}
+
+/**
+ * Blind index: HMAC-SHA256 of a value with a key derived from the company key, hex. Lets the
+ * database enforce uniqueness (a class code, a source id) and the app look a record up, without the
+ * value itself being readable. Same value, same company, same scope: same index. Without
+ * DATA_ENCRYPTION_KEY (self-host, plaintext) a plain SHA-256 of company, scope and value.
+ */
+export function blindIndex(companyId: string, scope: string, value: string): string {
+  const master = masterKey();
+  if (!master) {
+    if (hostedMode()) throw new EncryptionError("DATA_ENCRYPTION_KEY is not set: hosted mode refuses to store cap-table data unencrypted.");
+    return createHash("sha256").update(`${companyId}\0${scope}\0${value}`).digest("hex");
+  }
+  const k = Buffer.from(hkdfSync("sha256", companyKey(companyId, master), Buffer.alloc(0), Buffer.from("opencaptable-blind-index-v1", "utf8"), 32));
+  return createHmac("sha256", k).update(`${scope}\0${value}`).digest("hex");
 }
 
 export function isEncryptedText(v: unknown): v is string {

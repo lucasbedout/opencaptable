@@ -24,7 +24,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | Revoke | "Revoke", or `... agent-token.mjs revoke <name>` |
 | See tokens, modes, last client | `/admin` → Company → Connected agents, or `... agent-token.mjs list` |
 
-### Tools (28)
+### Tools (32)
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -52,6 +52,10 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `attach_document` | write | Upload a file (base64, max 3 MB inline). In approval mode the upload is a draft too, see below |
 | `import_grant` | write | One holder + grant in one change (adds the holder if new). **Always a draft**, whatever the mode |
 | `import_cap_table` | write | A whole .xlsx / .csv / PDF: stores the file, one `import_grant` draft per row, totals. **Always drafts** |
+| `get_register` | read | The shareholder register on a date: each holder per class, issued, fully diluted, share capital, pools |
+| `list_register_operations` | read | Posted register movements in order, with their lines |
+| `check_register_import` | read | Dry run of a register import: what would be created, problems with keys and options, differences, the register after. Writes nothing |
+| `import_register` | write | Publish a checked register import in one transaction, or nothing. Same arguments as the check, plus `reason` |
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |
@@ -211,6 +215,33 @@ inbox (same holder, type, quantity and grant date) drafts nothing for that row: 
 "already drafted: ..." and counted in `totals.alreadyDrafted`. When applied, `import_grant` refuses
 a grant already recorded from the same import file, even with `allow_duplicate`.
 
+### Migrating a shareholder register
+
+The register (holders, classes, pools, every movement) is imported by an agent, from whatever the
+company has: another cap table product's exports, a spreadsheet, signed minutes. The app has no
+import screen and knows no product's format: the agent maps the source to records.
+
+1. Read the source. Write down one record per holder (`accounts`), class (`classes`), pool
+   (`pools`) and movement (`movements`), with the fields listed in each tool's schema
+   (`lib/register/import/fields.ts`). Give every record the source's own id in `source_id` and
+   pick a `source` namespace (`equify`, `carta`, `minutes`...): the same id from the same source
+   is the same record, so importing again adds nothing.
+2. Put both sides of a movement on one record: `from` / `to` for a transfer, `class` / `to_class`
+   and `quantity` / `to_quantity` for a conversion or an exercise. Movements refer to holders by
+   `source_id` (or name) and to classes by `code`.
+3. If the source has its own cap table, send it as `cap_table` (holder, class, quantity) with
+   `as_of`: the check compares it with the register the import produces.
+4. `check_register_import` with all of it. Each problem has a `key`, a message, the records it
+   comes from (`movements[3]`) and its options. Fix the records, or answer in `decisions`
+   (`{"<key>": {"action": "use", "id": "<candidate>"}}`, `create`, `kind`, `exclude`, or
+   `accept` with a reason for differences). Check again until `ready` is true.
+5. `import_register` with the same arguments and a `reason`. In approval mode it becomes one
+   pending change, applied by an admin; in live mode it publishes at once. Everything is written in
+   one transaction, or nothing. The payload is kept as an admin-only document.
+
+Size: up to 20 000 records per call. Split a larger history by date: later imports see the
+earlier ones (same source ids) and add only what is new.
+
 ### Attribution ("via MCP (Claude)")
 
 At `initialize`, the server records the MCP client's name (`clientInfo.title` or `.name`, e.g.
@@ -298,7 +329,7 @@ Three read tools answer background questions from the public knowledge base on
    ▼
  /api/mcp (JSON-RPC)                      /api/agent/[tool] (REST)
    └──────────────► lib/agent/auth.ts   token → identity {actor, scopes, mode, via}
-                    lib/agent/tools.ts  validation + the 28 tools
+                    lib/agent/tools.ts  validation + the 32 tools
                           │
               mode = approval ──► lib/agent/approvals.ts  dry run → pending_changes
               mode = live     ──► write with updated_by / changed_via / approved_by / document_id

@@ -12,15 +12,24 @@ import { missingFactsNotice } from "@/lib/missing-facts";
 import { describeVestingTerms } from "@/lib/vesting-templates";
 import { DefaultVestingCard } from "@/components/admin/default-vesting-card";
 
+/** Grants and register issuances that are not linked (lib/register/grants.server.ts). */
+export interface GrantRegisterWarnings {
+  grantsWithoutIssuance: { allocation_id: string; equity_type: string; grant_date: string | null }[];
+  issuancesWithoutGrant: { line_id: string; operation_id: string; operation_number: number | null; class_code: string; quantity: number }[];
+}
+
 export function CompanyPanel({
   facts,
   isOwner = false,
   pool = null,
+  registerLinks = null,
 }: {
   facts: CompanyFacts;
   isOwner?: boolean;
-  /** Pool usage computed from the grants (GET /api/admin/allocations). Null while loading. */
+  /** Pool usage (GET /api/admin/allocations): from the share register when there is one, else from the grants. Null while loading. */
   pool?: PoolUsage | null;
+  /** Once a register exists: grants with no register issuance, and right issuances with no grant. */
+  registerLinks?: GrantRegisterWarnings | null;
 }) {
   const brand = useBrand();
   const { locale, currency, appUrl } = brand;
@@ -94,10 +103,11 @@ export function CompanyPanel({
 
       <Card>
         <CardHeader>
-          <CardTitle>Pool usage, computed from the grants</CardTitle>
+          <CardTitle>{pool?.source === "register" ? "Pool usage, from the share register" : "Pool usage, computed from the grants"}</CardTitle>
           <CardDescription>
-            Every active grant draws on the pool. Lapsed shares and the unvested shares of people who left go back to it.
-            Exercised shares stay used. Updated as soon as a grant changes.
+            {pool?.source === "register"
+              ? "The company keeps its share register here: pool size, rights granted from the pools and fully diluted shares come from the register. The grants and the entered figures are checked against it."
+              : "Every active grant draws on the pool. Lapsed shares and the unvested shares of people who left go back to it. Exercised shares stay used. Updated as soon as a grant changes."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -124,7 +134,18 @@ export function CompanyPanel({
               )}
               <table className="w-full text-sm">
                 <tbody>
-                  {[
+                  {(pool.source === "register" && pool.register
+                    ? [
+                        ["Pool size (from the share register)", num(pool.register.poolSize)],
+                        ["Granted from the pools (from the share register)", num(pool.register.used)],
+                        ["Available (from the share register)", num(pool.register.available)],
+                        ["Fully diluted shares (from the share register)", num(pool.register.fullyDiluted)],
+                        ["Shares issued (from the share register)", num(pool.register.issuedShares)],
+                        ["Granted on active grants", `${num(pool.granted)} (${pool.activeGrants} grant${pool.activeGrants === 1 ? "" : "s"})`],
+                        ["Pool size (entered, not used)", pool.poolSize && pool.register.poolSize !== pool.poolSize ? num(pool.poolSize) : "-"],
+                        ["Fully diluted shares (entered, not used)", pool.fullyDilutedEntered ? num(pool.fullyDilutedEntered) : "not recorded"],
+                      ]
+                    : [
                     ["Pool size (entered)", pool.poolSize ? num(pool.poolSize) : "not recorded"],
                     ["Granted on active grants", `${num(pool.granted)} (${pool.activeGrants} grant${pool.activeGrants === 1 ? "" : "s"})`],
                     ["Lapsed, back in the pool", num(pool.lapsed)],
@@ -134,7 +155,7 @@ export function CompanyPanel({
                     ["Exercised (included in used)", num(pool.exercised)],
                     ["Fully diluted shares (entered)", pool.fullyDilutedEntered ? num(pool.fullyDilutedEntered) : "not recorded"],
                     ["Fully diluted shares (computed from grants)", pool.fullyDilutedEntered ? num(pool.fullyDilutedComputed) : "-"],
-                  ].map(([label, value]) => (
+                  ]).map(([label, value]) => (
                     <tr key={label} className="border-t border-border/50 first:border-0">
                       <td className="py-2 pr-4 text-muted-foreground whitespace-nowrap">{label}</td>
                       <td className="py-2 font-medium">{value}</td>
@@ -142,10 +163,12 @@ export function CompanyPanel({
                   ))}
                 </tbody>
               </table>
-              <p className="text-xs text-muted-foreground">
-                The entered fully diluted count comes from the share register and already includes the whole pool, granted or
-                not. Grants inside the pool do not change it; grants beyond the pool do.
-              </p>
+              {pool.source !== "register" && (
+                <p className="text-xs text-muted-foreground">
+                  The entered fully diluted count comes from the share register and already includes the whole pool, granted or
+                  not. Grants inside the pool do not change it; grants beyond the pool do.
+                </p>
+              )}
               {pool.warnings.length > 0 && (
                 <ul className="text-sm text-warning space-y-0.5">
                   {pool.warnings.map((w) => (
@@ -153,7 +176,24 @@ export function CompanyPanel({
                   ))}
                 </ul>
               )}
-              {pool.fullyDilutedEntered > 0 && pool.fullyDilutedComputed !== pool.fullyDilutedEntered && (
+              {registerLinks && (registerLinks.grantsWithoutIssuance.length > 0 || registerLinks.issuancesWithoutGrant.length > 0) && (
+                <div className="text-sm text-warning space-y-1">
+                  {registerLinks.grantsWithoutIssuance.length > 0 && (
+                    <p>
+                      {registerLinks.grantsWithoutIssuance.length} grant{registerLinks.grantsWithoutIssuance.length === 1 ? " has" : "s have"} no issuance linked in the share register
+                      {` (${registerLinks.grantsWithoutIssuance.slice(0, 5).map((g) => `${g.equity_type}${g.grant_date ? ` of ${g.grant_date}` : ""}`).join(", ")}${registerLinks.grantsWithoutIssuance.length > 5 ? "..." : ""})`}.
+                    </p>
+                  )}
+                  {registerLinks.issuancesWithoutGrant.length > 0 && (
+                    <p>
+                      {registerLinks.issuancesWithoutGrant.length} BSPCE / BSA issuance{registerLinks.issuancesWithoutGrant.length === 1 ? " has" : "s have"} no grant linked
+                      {` (${registerLinks.issuancesWithoutGrant.slice(0, 5).map((i) => `no. ${i.operation_number ?? "?"}: ${num(i.quantity)} ${i.class_code}`).join(", ")}${registerLinks.issuancesWithoutGrant.length > 5 ? "..." : ""})`}.
+                      Link them in Register, or record the missing one. Nothing is created automatically.
+                    </p>
+                  )}
+                </div>
+              )}
+              {pool.source !== "register" && pool.fullyDilutedEntered > 0 && pool.fullyDilutedComputed !== pool.fullyDilutedEntered && (
                 <p className="text-sm text-destructive">
                   Mismatch: the grants imply {num(pool.fullyDilutedComputed)} fully diluted shares, the register says{" "}
                   {num(pool.fullyDilutedEntered)}.

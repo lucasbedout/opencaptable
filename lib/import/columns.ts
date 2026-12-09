@@ -1,5 +1,6 @@
 // Cap-table import: target fields, header auto-guess, value normalization, totals.
 // Pure functions (no I/O): used by the server parser, the MCP tool and the mapping UI, and unit-tested.
+import { classifyInstrument, grantTypeProblem, type GrantType, type InstrumentMatch } from "@/lib/instruments";
 
 export const IMPORT_FIELDS = [
   "email",
@@ -23,7 +24,7 @@ export const FIELD_LABELS: Record<ImportField, string> = {
   email: "Email",
   full_name: "Full name",
   shares: "Shares / options",
-  equity_type: "Type (BSPCE, BSA, SO)",
+  equity_type: "Type (BSPCE, BSA, SO; other instruments are flagged for review)",
   grant_date: "Grant date",
   strike_price: "Strike price",
   vesting_start_date: "Vesting start",
@@ -120,13 +121,15 @@ function valid(y: number, mo: number, d: number): string | null {
   return `${y}-${pad(mo)}-${pad(d)}`;
 }
 
-export function parseEquityType(v: unknown, fallback: "BSPCE" | "BSA" | "SO" | null): "BSPCE" | "BSA" | "SO" | null {
-  const s = normHeader(v);
-  if (!s) return fallback;
-  if (s.includes("bspce")) return "BSPCE";
-  if (s.includes("bsa")) return "BSA";
-  if (/\b(so|iso|nso|stock option|stock options|options?)\b/.test(s)) return "SO";
-  return null;
+/**
+ * The grant type of a type cell, through the explicit alias table in lib/instruments.ts. An empty
+ * cell takes the fallback; anything that is not exactly a BSPCE, BSA or stock option (ABSA, BSA AIR,
+ * shares, unknown or ambiguous labels) is null: never a guess.
+ */
+export function parseEquityType(v: unknown, fallback: GrantType | null): GrantType | null {
+  const m = classifyInstrument(v);
+  if (m.status === "empty") return fallback;
+  return m.status === "matched" ? m.grantType : null;
 }
 
 export interface ImportRow {
@@ -135,7 +138,9 @@ export interface ImportRow {
   email: string | null;
   full_name: string | null;
   shares: number | null;
-  equity_type: "BSPCE" | "BSA" | "SO" | null;
+  equity_type: GrantType | null;
+  /** The type cell as written, when it could not post as a grant: shown for review. */
+  type_review: { label: string; reason: string } | null;
   grant_date: string | null;
   strike_price: number | null;
   vesting_start_date: string | null;
@@ -185,7 +190,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function normalizeRow(
   line: number,
   get: (f: ImportField) => unknown,
-  defaults: { equityType: "BSPCE" | "BSA" | "SO" | null }
+  defaults: { equityType: GrantType | null }
 ): ImportRow {
   const problems: string[] = [];
   const email = String(get("email") ?? "").trim().toLowerCase() || null;
@@ -195,9 +200,11 @@ export function normalizeRow(
   if (!full_name) problems.push("name missing");
   const shares = parseNumber(get("shares"), { integer: true });
   if (shares === null || !Number.isInteger(shares) || shares <= 0) problems.push("shares must be a whole number above 0");
-  const rawType = get("equity_type");
-  const equity_type = parseEquityType(rawType, defaults.equityType);
-  if (!equity_type) problems.push(rawType ? `unknown type "${String(rawType)}"` : "type missing (choose a default type)");
+  const typeMatch: InstrumentMatch = classifyInstrument(get("equity_type"));
+  const equity_type = typeMatch.status === "empty" ? defaults.equityType : typeMatch.status === "matched" ? typeMatch.grantType : null;
+  const typeProblem = grantTypeProblem(typeMatch);
+  if (typeProblem) problems.push(typeProblem);
+  else if (!equity_type) problems.push("type missing (choose a default type)");
   const grant_date = parseDate(get("grant_date"));
   if (!grant_date) problems.push("grant date missing or unreadable");
   const strikeRaw = get("strike_price");
@@ -222,6 +229,7 @@ export function normalizeRow(
     full_name,
     shares: shares !== null && Number.isInteger(shares) ? shares : null,
     equity_type,
+    type_review: typeProblem ? { label: typeMatch.label, reason: typeProblem } : null,
     grant_date,
     strike_price,
     vesting_start_date,
@@ -248,7 +256,9 @@ export interface ImportTotals {
   rows: number;
   valid: number;
   shares: number;
-  byType: Record<"BSPCE" | "BSA" | "SO", number>;
+  byType: Record<GrantType, number>;
+  /** Type labels that cannot post as grants, grouped: each blocks its rows until reviewed. */
+  review: { label: string; reason: string; rows: number; lines: number[] }[];
   holders: number;
   /** From a Total line in the file, when there is one. */
   declaredTotal: number | null;
@@ -274,11 +284,20 @@ export function computeTotals(rows: ImportRow[], declaredTotal: number | null, e
   for (const r of ok) byType[r.equity_type!] += r.shares!;
   const shares = ok.reduce((s, r) => s + r.shares!, 0);
   const target = expected ?? declaredTotal;
+  const review = new Map<string, { label: string; reason: string; rows: number; lines: number[] }>();
+  for (const r of rows) {
+    if (!r.type_review) continue;
+    const g = review.get(r.type_review.label) ?? { ...r.type_review, rows: 0, lines: [] };
+    g.rows += 1;
+    g.lines.push(r.line);
+    review.set(r.type_review.label, g);
+  }
   return {
     rows: rows.length,
     valid: ok.length,
     shares,
     byType,
+    review: [...review.values()],
     holders: new Set(ok.map((r) => r.email)).size,
     declaredTotal,
     target,

@@ -7,6 +7,8 @@
 // since 20261208010000_field_encryption.sql). These types describe what the APPLICATION sees through
 // tenantDb / codecFrom, which decrypt them: keep the numeric types here when regenerating.
 
+import type { InstrumentKind } from "@/lib/instruments";
+
 export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other" | "import_source";
 export type MemberRole = "owner" | "admin" | "holder";
 export type LlmProvider = "anthropic" | "openai" | "gateway";
@@ -881,6 +883,39 @@ export type Database = {
         }
         Relationships: []
       }
+      onboarding_events: {
+        Row: {
+          id: string
+          at: string
+          company_id: string | null
+          user_id: string
+          step: string
+          ok: boolean
+          detail: string | null
+          user_agent: string | null
+        }
+        Insert: {
+          id?: string
+          at?: string
+          company_id?: string | null
+          user_id: string
+          step: string
+          ok?: boolean
+          detail?: string | null
+          user_agent?: string | null
+        }
+        Update: {
+          id?: string
+          at?: string
+          company_id?: string | null
+          user_id?: string
+          step?: string
+          ok?: boolean
+          detail?: string | null
+          user_agent?: string | null
+        }
+        Relationships: []
+      }
       webhook_endpoints: {
         Row: {
           active: boolean
@@ -996,9 +1031,846 @@ export type Database = {
           },
         ]
       }
+      shareholder_accounts: {
+        Row: {
+          account_number: number
+          address: string | null
+          approved_by: string | null
+          archived_at: string | null
+          birth_date: string | null
+          birth_place: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          display_name: string
+          document_id: string | null
+          email: string | null
+          first_name: string | null
+          id: string
+          kind: "individual" | "legal_entity"
+          last_name: string | null
+          legal_form: string | null
+          legal_name: string | null
+          nationality: string | null
+          note: string | null
+          registration_number: string | null
+          representative: string | null
+          source_document: string | null
+          source_id: string | null
+          source_key: string | null
+          updated_at: string
+          updated_by: string | null
+          user_id: string | null
+        }
+        Insert: {
+          account_number?: number
+          address?: string | null
+          approved_by?: string | null
+          archived_at?: string | null
+          birth_date?: string | null
+          birth_place?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          display_name: string
+          document_id?: string | null
+          email?: string | null
+          first_name?: string | null
+          id?: string
+          kind: "individual" | "legal_entity"
+          last_name?: string | null
+          legal_form?: string | null
+          legal_name?: string | null
+          nationality?: string | null
+          note?: string | null
+          registration_number?: string | null
+          representative?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          account_number?: number
+          address?: string | null
+          approved_by?: string | null
+          archived_at?: string | null
+          birth_date?: string | null
+          birth_place?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          display_name?: string
+          document_id?: string | null
+          email?: string | null
+          first_name?: string | null
+          id?: string
+          kind?: "individual" | "legal_entity"
+          last_name?: string | null
+          legal_form?: string | null
+          legal_name?: string | null
+          nationality?: string | null
+          note?: string | null
+          registration_number?: string | null
+          representative?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      security_classes: {
+        Row: {
+          approved_by: string | null
+          attached_to_class_id: string | null
+          category: "share" | "right" | null
+          change_reason: string | null
+          changed_via: string | null
+          characteristics: string | null
+          code: string
+          code_key: string
+          company_id: string
+          created_at: string
+          created_by: string
+          created_on: string
+          currency: string
+          document_id: string | null
+          exercise_price: number | null
+          exercise_ratio_denominator: number | null
+          exercise_ratio_numerator: number | null
+          expires_on: string | null
+          id: string
+          kind: InstrumentKind
+          name: string
+          nominal_value: number | null
+          retired_on: string | null
+          source_document: string | null
+          source_id: string | null
+          source_key: string | null
+          underlying_class_id: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          attached_to_class_id?: string | null
+          category?: "share" | "right" | null
+          change_reason?: string | null
+          changed_via?: string | null
+          characteristics?: string | null
+          code: string
+          code_key?: string
+          company_id?: string
+          created_at?: string
+          created_by: string
+          created_on: string
+          currency?: string
+          document_id?: string | null
+          exercise_price?: number | null
+          exercise_ratio_denominator?: number | null
+          exercise_ratio_numerator?: number | null
+          expires_on?: string | null
+          id?: string
+          kind: InstrumentKind
+          name: string
+          nominal_value?: number | null
+          retired_on?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          underlying_class_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          attached_to_class_id?: string | null
+          category?: "share" | "right" | null
+          change_reason?: string | null
+          changed_via?: string | null
+          characteristics?: string | null
+          code?: string
+          code_key?: string
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          created_on?: string
+          currency?: string
+          document_id?: string | null
+          exercise_price?: number | null
+          exercise_ratio_denominator?: number | null
+          exercise_ratio_numerator?: number | null
+          expires_on?: string | null
+          id?: string
+          kind?: InstrumentKind
+          name?: string
+          nominal_value?: number | null
+          retired_on?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          underlying_class_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      security_class_terms: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          effective_date: string
+          exercise_price: number | null
+          id: string
+          ratio_denominator: number | null
+          ratio_numerator: number | null
+          security_class_id: string
+          source_operation_id: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          effective_date: string
+          exercise_price?: number | null
+          id?: string
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          security_class_id: string
+          source_operation_id?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          effective_date?: string
+          exercise_price?: number | null
+          id?: string
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          security_class_id?: string
+          source_operation_id?: string | null
+        }
+        Relationships: []
+      }
+      share_pools: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          name: string
+          name_key: string
+          returns_lapsed: boolean
+          security_class_id: string
+          source_id: string | null
+          source_key: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          name: string
+          name_key?: string
+          returns_lapsed?: boolean
+          security_class_id: string
+          source_id?: string | null
+          source_key?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          name?: string
+          name_key?: string
+          returns_lapsed?: boolean
+          security_class_id?: string
+          source_id?: string | null
+          source_key?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      pool_authorizations: {
+        Row: {
+          approved_by: string | null
+          authorized_on: string
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          document_id: string | null
+          expires_on: string | null
+          id: string
+          pool_id: string
+          quantity: number
+          resolution: string | null
+          source_document: string | null
+          source_id: string | null
+          source_key: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          authorized_on: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          document_id?: string | null
+          expires_on?: string | null
+          id?: string
+          pool_id: string
+          quantity: number
+          resolution?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          authorized_on?: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          document_id?: string | null
+          expires_on?: string | null
+          id?: string
+          pool_id?: string
+          quantity?: number
+          resolution?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+        }
+        Relationships: []
+      }
+      register_counters: {
+        Row: {
+          company_id: string
+          last_operation_number: number
+          ledger_version: number
+        }
+        Insert: {
+          company_id?: string
+          last_operation_number?: number
+          ledger_version?: number
+        }
+        Update: {
+          company_id?: string
+          last_operation_number?: number
+          ledger_version?: number
+        }
+        Relationships: []
+      }
+      register_operations: {
+        Row: {
+          adjustment: boolean
+          approved_at: string
+          approved_by: string
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          corrects_operation_id: string | null
+          created_by: string
+          description: string | null
+          effective_date: string
+          evidence_document_id: string | null
+          id: string
+          inscription_date: string | null
+          inscription_date_inferred: boolean
+          kind: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after: number | null
+          operation_number: number | null
+          posted_at: string | null
+          ratio_denominator: number | null
+          ratio_numerator: number | null
+          recorded_at: string
+          rounding: "down" | "up" | "nearest" | null
+          security_class_id: string | null
+          source_document: string | null
+          source_id: string | null
+          source_key: string | null
+          status: "pending" | "posted" | "withdrawn"
+          unit_price: number | null
+        }
+        Insert: {
+          adjustment?: boolean
+          approved_at?: string
+          approved_by: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          corrects_operation_id?: string | null
+          created_by: string
+          description?: string | null
+          effective_date: string
+          evidence_document_id?: string | null
+          id?: string
+          inscription_date?: string | null
+          inscription_date_inferred?: boolean
+          kind: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after?: number | null
+          operation_number?: number | null
+          posted_at?: string | null
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          recorded_at?: string
+          rounding?: "down" | "up" | "nearest" | null
+          security_class_id?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          status?: "pending" | "posted" | "withdrawn"
+          unit_price?: number | null
+        }
+        Update: {
+          adjustment?: boolean
+          approved_at?: string
+          approved_by?: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          corrects_operation_id?: string | null
+          created_by?: string
+          description?: string | null
+          effective_date?: string
+          evidence_document_id?: string | null
+          id?: string
+          inscription_date?: string | null
+          inscription_date_inferred?: boolean
+          kind?: "issuance" | "transfer" | "conversion" | "split" | "exercise" | "cancellation" | "correction"
+          nominal_value_after?: number | null
+          operation_number?: number | null
+          posted_at?: string | null
+          ratio_denominator?: number | null
+          ratio_numerator?: number | null
+          recorded_at?: string
+          rounding?: "down" | "up" | "nearest" | null
+          security_class_id?: string | null
+          source_document?: string | null
+          source_id?: string | null
+          source_key?: string | null
+          status?: "pending" | "posted" | "withdrawn"
+          unit_price?: number | null
+        }
+        Relationships: []
+      }
+      register_lines: {
+        Row: {
+          account_id: string
+          company_id: string
+          id: string
+          line_no: number
+          operation_id: string
+          pool_effect: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id: string | null
+          quantity: number
+          reverses_line_id: string | null
+          security_class_id: string
+        }
+        Insert: {
+          account_id: string
+          company_id?: string
+          id?: string
+          line_no: number
+          operation_id: string
+          pool_effect?: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id?: string | null
+          quantity: number
+          reverses_line_id?: string | null
+          security_class_id: string
+        }
+        Update: {
+          account_id?: string
+          company_id?: string
+          id?: string
+          line_no?: number
+          operation_id?: string
+          pool_effect?: "grant" | "return" | "forfeit" | "exercise" | null
+          pool_id?: string | null
+          quantity?: number
+          reverses_line_id?: string | null
+          security_class_id?: string
+        }
+        Relationships: []
+      }
+      register_grant_links: {
+        Row: {
+          allocation_id: string
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          line_id: string
+          removed_at: string | null
+          removed_by: string | null
+        }
+        Insert: {
+          allocation_id: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          line_id: string
+          removed_at?: string | null
+          removed_by?: string | null
+        }
+        Update: {
+          allocation_id?: string
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          line_id?: string
+          removed_at?: string | null
+          removed_by?: string | null
+        }
+        Relationships: []
+      }
+      register_import_batches: {
+        Row: {
+          approved_by: string | null
+          as_of: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          id: string
+          label: string | null
+          last_error: string | null
+          last_error_at: string | null
+          publish_result: Json | null
+          published_at: string | null
+          published_by: string | null
+          purged_at: string | null
+          resolutions: Json
+          sheets: Json
+          source: string
+          staging_expires_at: string
+          status: "staged" | "published" | "abandoned"
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          as_of?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          id?: string
+          label?: string | null
+          last_error?: string | null
+          last_error_at?: string | null
+          publish_result?: Json | null
+          published_at?: string | null
+          published_by?: string | null
+          purged_at?: string | null
+          resolutions: Json
+          sheets: Json
+          source?: string
+          staging_expires_at?: string
+          status?: "staged" | "published" | "abandoned"
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          as_of?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          id?: string
+          label?: string | null
+          last_error?: string | null
+          last_error_at?: string | null
+          publish_result?: Json | null
+          published_at?: string | null
+          published_by?: string | null
+          purged_at?: string | null
+          resolutions?: Json
+          sheets?: Json
+          source?: string
+          staging_expires_at?: string
+          status?: "staged" | "published" | "abandoned"
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      register_import_files: {
+        Row: {
+          batch_id: string
+          company_id: string
+          created_at: string
+          document_id: string | null
+          file_index: number
+          file_name: string
+          id: string
+          purged_at: string | null
+          released_at: string | null
+          sha256: string
+          size_bytes: number
+          staging_path: string | null
+        }
+        Insert: {
+          batch_id: string
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          file_index: number
+          file_name: string
+          id?: string
+          purged_at?: string | null
+          released_at?: string | null
+          sha256: string
+          size_bytes: number
+          staging_path?: string | null
+        }
+        Update: {
+          batch_id?: string
+          company_id?: string
+          created_at?: string
+          document_id?: string | null
+          file_index?: number
+          file_name?: string
+          id?: string
+          purged_at?: string | null
+          released_at?: string | null
+          sha256?: string
+          size_bytes?: number
+          staging_path?: string | null
+        }
+        Relationships: []
+      }
+      register_import_rows: {
+        Row: {
+          batch_id: string
+          company_id: string
+          data: Json
+          file_index: number
+          id: string
+          issues: Json
+          role: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number: number
+          sheet: string
+          source_id: string
+          source_id_derived: boolean
+        }
+        Insert: {
+          batch_id: string
+          company_id?: string
+          data: Json
+          file_index: number
+          id?: string
+          issues: Json
+          role: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number: number
+          sheet: string
+          source_id: string
+          source_id_derived?: boolean
+        }
+        Update: {
+          batch_id?: string
+          company_id?: string
+          data?: Json
+          file_index?: number
+          id?: string
+          issues?: Json
+          role?: "accounts" | "classes" | "pools" | "movements" | "cap_table"
+          row_number?: number
+          sheet?: string
+          source_id?: string
+          source_id_derived?: boolean
+        }
+        Relationships: []
+      }
+      register_evidence: {
+        Row: {
+          approved_by: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          document_id: string
+          entity: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity_id: string
+          id: string
+          note: string | null
+          removed_at: string | null
+          removed_by: string | null
+          role: "signed_original" | "signature_evidence" | "minutes" | "supporting"
+          sha256_at_link: string
+          signature_method: "handwritten" | "electronic_simple" | "electronic_advanced" | "electronic_qualified" | null
+          signature_reference: string | null
+          signed_on: string | null
+          signers: string | null
+        }
+        Insert: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          document_id: string
+          entity: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity_id: string
+          id?: string
+          note?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          role: "signed_original" | "signature_evidence" | "minutes" | "supporting"
+          sha256_at_link: string
+          signature_method?: "handwritten" | "electronic_simple" | "electronic_advanced" | "electronic_qualified" | null
+          signature_reference?: string | null
+          signed_on?: string | null
+          signers?: string | null
+        }
+        Update: {
+          approved_by?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          document_id?: string
+          entity?: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity_id?: string
+          id?: string
+          note?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          role?: "signed_original" | "signature_evidence" | "minutes" | "supporting"
+          sha256_at_link?: string
+          signature_method?: "handwritten" | "electronic_simple" | "electronic_advanced" | "electronic_qualified" | null
+          signature_reference?: string | null
+          signed_on?: string | null
+          signers?: string | null
+        }
+        Relationships: []
+      }
+      register_valuations: {
+        Row: {
+          approved_by: string | null
+          basis: string | null
+          change_reason: string | null
+          changed_via: string | null
+          company_id: string
+          created_at: string
+          created_by: string
+          currency: string
+          id: string
+          method: "financing_round" | "independent_appraisal" | "board_decision" | "formula" | "transaction" | "other"
+          price_per_unit: number
+          replaces_id: string | null
+          security_class_id: string
+          source_id: string | null
+          source_key: string | null
+          valued_on: string
+        }
+        Insert: {
+          approved_by?: string | null
+          basis?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by: string
+          currency?: string
+          id?: string
+          method: "financing_round" | "independent_appraisal" | "board_decision" | "formula" | "transaction" | "other"
+          price_per_unit: number
+          replaces_id?: string | null
+          security_class_id: string
+          source_id?: string | null
+          source_key?: string | null
+          valued_on: string
+        }
+        Update: {
+          approved_by?: string | null
+          basis?: string | null
+          change_reason?: string | null
+          changed_via?: string | null
+          company_id?: string
+          created_at?: string
+          created_by?: string
+          currency?: string
+          id?: string
+          method?: "financing_round" | "independent_appraisal" | "board_decision" | "formula" | "transaction" | "other"
+          price_per_unit?: number
+          replaces_id?: string | null
+          security_class_id?: string
+          source_id?: string | null
+          source_key?: string | null
+          valued_on?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
-      [_ in never]: never
+      onboarding_funnel: {
+        Row: {
+          day: string | null
+          step: string | null
+          people_ok: number | null
+          people_failed: number | null
+          events: number | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
       can_read_document: { Args: { doc: string }; Returns: boolean }
@@ -1206,3 +2078,17 @@ export type DbDocumentLink = Database["public"]["Tables"]["document_links"]["Row
 export type DbPendingChange = Database["public"]["Tables"]["pending_changes"]["Row"];
 export type DbWebhookEndpoint = Database["public"]["Tables"]["webhook_endpoints"]["Row"];
 export type DbWebhookDelivery = Database["public"]["Tables"]["webhook_deliveries"]["Row"];
+
+export type DbShareholderAccount = Database["public"]["Tables"]["shareholder_accounts"]["Row"];
+export type DbSecurityClass = Database["public"]["Tables"]["security_classes"]["Row"];
+export type DbSharePool = Database["public"]["Tables"]["share_pools"]["Row"];
+export type DbPoolAuthorization = Database["public"]["Tables"]["pool_authorizations"]["Row"];
+export type DbRegisterOperation = Database["public"]["Tables"]["register_operations"]["Row"];
+export type DbRegisterLine = Database["public"]["Tables"]["register_lines"]["Row"];
+export type DbRegisterImportBatch = Database["public"]["Tables"]["register_import_batches"]["Row"];
+export type DbRegisterImportFile = Database["public"]["Tables"]["register_import_files"]["Row"];
+export type DbRegisterImportRow = Database["public"]["Tables"]["register_import_rows"]["Row"];
+export type DbRegisterEvidence = Database["public"]["Tables"]["register_evidence"]["Row"];
+export type DbRegisterValuation = Database["public"]["Tables"]["register_valuations"]["Row"];
+export type DbSecurityClassTerms = Database["public"]["Tables"]["security_class_terms"]["Row"];
+export type DbRegisterGrantLink = Database["public"]["Tables"]["register_grant_links"]["Row"];

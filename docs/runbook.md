@@ -106,9 +106,29 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 |---|---|
 | `tests/isolation/rls.test.ts` | Postgres alone: each persona reads only its company's rows, cannot write any table, cannot read, list, guess or upload another company's storage objects; composite keys refuse cross-company links |
 | `tests/isolation/api.test.ts` | Every admin route, holder route, document download and company switch; every MCP tool and the REST mirror per token; forged cookies, headers and arguments |
+| `tests/isolation/register-setup.test.ts` | Register accounts, classes and pools: holders read only their linked account, members only their company's classes and pools, no session writes, nothing deleted, cross-company links refused; creating an account creates no login and sends no email |
+| `tests/isolation/register-movements.test.ts` | Register movements: a party reads only its own side of an operation, other companies and anon read nothing, no session can post or rewrite, the service role cannot rewrite or delete posted operations, admin routes stay in the company |
+| `tests/isolation/register-ledger.test.ts` | The register on the database: the acceptance scenario (issue, BSA AIR, split, conversion; 230 issued, 250 fully diluted; each holder before and after each event), transfer, backdated entries, corrections, pending and completed exercise (exactly once), pools, retries, gapless numbers under concurrency, no partial posting |
+| `tests/isolation/register-reports.test.ts` | Register reports and evidence: admin downloads in both formats with no names in file names, other companies' accounts refused, holders and admins without MFA refused, a holder's statement holds only their own account, evidence only inside its company and at an unaltered file, links never edited or deleted, a tampered or missing file found by the hash check, valuations append-only and admin-only |
+| `tests/isolation/register-privacy.test.ts` | Register access is invite-only (a signed-in person in no company gets `no_company` on every register route and reads no register table or bucket, even with a forged company cookie); every admin register route needs MFA; importing holders with emails creates no login or membership; the staging cron needs its secret and purges every company while keeping published originals intact |
+| `tests/isolation/register-import.test.ts` | Register import with synthetic payloads: acceptance scenario through the importer, original kept with a matching hash, same payload refused, a second export adds nothing, a failure midway writes nothing, stale review refused, concurrent publishes post once, open problems block, staging encrypted per company and purged at expiry, staged data admin-only (RLS, bucket, scoped client); agent tools over MCP and REST: dry run writes nothing, malformed payload and open problems refused, approval mode drafts then applies once, a later export adds only what is new, another company's token sees nothing |
+| `tests/isolation/encryption.test.ts` (register part) | After admin API writes (accounts, classes, pool, issuance, split, exercise) and an agent import, every register table and its audit copies hold no plaintext quantity, price, name or address; holders read only number, kind, dates, quantity and class name; two concurrent postings keep gapless numbers |
 | `tests/isolation/encryption.test.ts` | Field encryption: after app writes, the service-role view holds only `enc:v1` values and encrypted files; the app reads every figure back. Needs `DATA_ENCRYPTION_KEY` in the app (skip with `OCT_TEST_ENCRYPTION=off`) |
 | `tests/isolation/invite-limits.test.ts` | Temporary inbox addresses get no sign-in link for a new account and cannot create a company; an invite to another domain than the inviter's adds the member with no email; a new company's 11th same-domain invite of the day adds the member without an email; a parallel burst never passes the cap. Optional `OCT_TEST_ALERT_FILE` checks the operator alert |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
+| `tests/isolation/mfa-later.test.ts` | Second factor later: a not-enrolled owner uploads and drafts for their own company at aal1, gets 403 on every `/api/admin/*` route and on apply; an owner with a factor at aal1 gets 403 on the import routes; holders 403 everywhere; another company's staging handle 404; the funnel events |
+
+The register suites write through the app's codec in the test process: export the app's
+`DATA_ENCRYPTION_KEY` (and `HOSTED_MODE`, `CRON_SECRET`) in the shell that runs
+`pnpm test:isolation`, or the app cannot read what the tests wrote.
+
+## Backup and restore
+
+See [`docs/recovery.md`](recovery.md). In short:
+- The database dump and the bucket backup (`node bin/storage-backup.mjs backup <dir>`) go
+  together, encrypted, in the project's region.
+- After any restore, run **Verify document hashes** (Admin → Register → Evidence).
+- `bin/restore-drill.sh` rehearses the whole procedure on the local stack. It wipes it.
 
 ## Invite emails (hosted)
 
@@ -142,7 +162,13 @@ Use a NEW Supabase project for hosted mode, never the self-host one of a company
    `supabase/seed.sql` there.
 2. Auth → Providers: Email on (magic link), "Confirm email" off. Google optional
    (then set `NEXT_PUBLIC_GOOGLE_AUTH=true`).
-3. Auth → Multi-Factor: TOTP enabled (enroll and verify).
+3. Auth → Multi-Factor: TOTP enabled (enroll and verify), and WebAuthn (passkeys) enabled
+   (enroll and verify). Management API `PATCH /v1/projects/<ref>/config/auth`:
+   `{"mfa_totp_enroll_enabled": true, "mfa_totp_verify_enabled": true,
+   "mfa_web_authn_enroll_enabled": true, "mfa_web_authn_verify_enabled": true}`. The relying party
+   is the app's own origin: the browser sends rpId `app.opencaptable.dev` and origin
+   `https://app.opencaptable.dev` with each passkey challenge (supabase-js defaults), so a passkey
+   works only on that host. Local stack: `[auth.mfa.web_authn]` in `supabase/config.toml`.
 4. Auth → URL Configuration: Site URL `https://app.opencaptable.dev`; Redirect URLs
    `https://app.opencaptable.dev/api/auth/callback**` (plus preview URLs if used).
 5. Auth → Email Templates: Magic Link and Confirm signup body = `supabase/templates/magic-link.html`
@@ -155,7 +181,9 @@ Use a NEW Supabase project for hosted mode, never the self-host one of a company
 7. Vercel env (Production): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_APP_URL=https://app.opencaptable.dev`,
    `HOSTED_MODE=true`, `AI_GATEWAY_API_KEY`, `SECRETS_ENCRYPTION_KEY` (`openssl rand -base64 32`),
-   `NEXT_PUBLIC_COMPANY_NAME="Open Cap Table"`. Leave `ADMIN_EMAILS` and
+   `NEXT_PUBLIC_COMPANY_NAME="Open Cap Table"`, `CRON_SECRET` (`openssl rand -hex 32`, for the
+   daily register staging expiry in `vercel.json`). Scope every secret to **Production** only:
+   preview deployments must never reach production data (docs/privacy.md). Leave `ADMIN_EMAILS` and
    `NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS` empty. Optional: `PUBLIC_HELP_URL` (where `/help` redirects,
    default `https://opencaptable.dev/help`) and `KB_URL` (knowledge base for the MCP tools, default
    `https://opencaptable.dev`).
@@ -188,25 +216,53 @@ Do this whenever the key may have leaked (a script, a log, a screenshot).
 4. Ensure no script or committed file contains the old (or new) key: they must read it from
    env only.
 
-## Lost authenticator
+## MFA: the second factor, asked later
 
-Owners and admins of a company that requires MFA confirm a 6-digit authenticator (TOTP) code
-before any admin action. A lost phone has three ways back, in this order.
+The rule (code: `onboardingAccess` in `lib/auth-redirect.ts`, `requireOnboardingOwner` in
+`lib/admin-guard.ts`; tests: `lib/auth-redirect.test.ts`, `lib/onboarding-guard.test.ts`,
+`tests/isolation/mfa-later.test.ts`):
+
+- A second factor is a passkey (WebAuthn: Face ID, Touch ID, Windows Hello, a security key) or an
+  authenticator app (TOTP). Phone factors do not count.
+- An owner or admin of a company that requires MFA who has NEVER enrolled a verified second factor
+  may, with an aal1 session (sign-in link only): create the company, open `/onboarding` and
+  `/onboarding/import`, upload a spreadsheet, PDF or OCF package, see the preview and create drafts
+  (pending `import_grant` changes), only from a file they just uploaded (a staging handle), and only
+  while the company holds no applied cap-table data (no active grant, no `company_facts` row).
+  Nothing is applied, no applied data is readable, nothing is visible to employees.
+- Everything else needs aal2: applying or rejecting drafts, `/admin`, `/settings`, every
+  `/api/admin/*` route, documents, invites, agent tokens, exports, webhooks, company facts, default
+  vesting, recovery codes, and the company figures on the dashboard. A not-enrolled owner who opens
+  one is sent to `/mfa?next=<where they were>`, which says "Add a second factor to apply your
+  drafts and open the admin. It protects your cap table."
+- An owner or admin who HAS a verified second factor but an aal1 session verifies it before every
+  page, onboarding included (no exception), and the import routes answer 403 `mfa_required`.
+- Flow: sign in → Step 1 of 3 your company → Step 2 of 3 import (drafts) → "N drafts ready. Add a
+  second factor to review and apply them." → `/mfa?next=/admin` (Step 3 of 3: secure your account)
+  → apply. The first verified factor of either kind shows the recovery codes.
+- RLS is unchanged (admin reads need aal2). Drafts are written through `tenantDb` (service role)
+  by the import routes, as before.
+
+## Lost second factor (passkey or authenticator)
+
+Owners and admins of a company that requires MFA verify a passkey or a 6-digit authenticator (TOTP)
+code before any admin action. A lost device has three ways back, in this order.
 
 **1. The person uses a recovery code (self-service).** Ten single-use codes are shown once when
-they set up their authenticator. On `/mfa`, "Lost your authenticator? Use a recovery code". The
-code removes every authenticator of their login, signs out their other sessions, writes an entry
-in Activity for each company where they are owner or admin, and sends them to set up a new
-authenticator, which shows a new set of codes (the old set stops working). From a verified
-session, `/mfa` shows how many codes are left and "Regenerate recovery codes". Attempts are
-limited to 5 per 15 minutes per login and 10 per IP.
+they set up their first second factor. On `/mfa`, "Lost your passkey or authenticator? Use a
+recovery code". The code removes every second factor of their login (passkeys and authenticator
+apps), signs out their other sessions, writes an entry in Activity for each company where they are
+owner or admin, and sends them to set up a new one, which shows a new set of codes (the old set
+stops working). From a verified session, `/mfa` shows how many codes are left, "Regenerate recovery
+codes", and "Add a passkey" when they have none. Attempts are limited to 5 per 15 minutes per login
+and 10 per IP.
 
 **2. Another owner resets it.** `/admin` → People → key icon next to the person → "Reset
-authenticator". Needs an owner with a verified authenticator session. It removes the person's
-authenticators and recovery codes and signs them out everywhere; they set up a new authenticator at
-their next admin sign-in. Refused for yourself (use a recovery code) and for a person who also
-belongs to a company you do not own (the authenticator belongs to the login, so a reset would
-weaken their access there too). No email is sent: tell the person yourself.
+authenticator". Needs an owner with a verified session (aal2). It removes the person's passkeys,
+authenticators and recovery codes and signs them out everywhere; they set up a new second factor
+when they next apply drafts or open the admin. Refused for yourself (use a recovery code) and for a
+person who also belongs to a company you do not own (the second factor belongs to the login, so a
+reset would weaken their access there too). No email is sent: tell the person yourself.
 
 **3. Last resort: an operator.** For a sole owner with no recovery code left, or a person in
 several companies. Verify identity first, every item:
@@ -239,10 +295,48 @@ await db.rpc("mfa_revoke_sessions", { p_user: "<user id>" });
 4. Add an audit entry in each company where they are owner or admin
    (`equity_audit_log`: actor `system:support:<your email>`, action `UPDATE`, entity
    `mfa_factors`, entity_id the user id, reason `Authenticator reset by support: <ticket>`).
-5. Tell the person to sign in and set up a new authenticator at `/mfa`, and save the new codes.
+5. Tell the person to sign in and set up a new second factor at `/mfa`, and save the new codes.
 
 `RECOVERY_CODE_PEPPER` (or, when unset, `SECRETS_ENCRYPTION_KEY`) keys the code hashes. Changing
 it voids every saved recovery code: announce it, people regenerate theirs from `/mfa`.
+
+## Onboarding funnel
+
+`public.onboarding_events` records where people stop between signup and a working second factor:
+one row per step (`signed_in`, `company_created`, `onboarding_viewed`, `upload_ok` / `upload_error`,
+`drafts_created`, `mfa_page_viewed`, `mfa_enroll_started`, `mfa_enroll_error` with the error,
+`mfa_verified` with the factor type, `first_apply`), the company, the login id, a scrubbed detail
+(300 characters at most) and the browser family ("Safari iOS 18"). No email, no figure. Service role
+only (RLS on, no policy). The server records every step it sees; the browser reports the three
+`/mfa` steps through `POST /api/onboarding/event` (session required, 60 per hour, step allowlist;
+`mfa_verified` only counts at aal2). Errors on `/mfa` and `/onboarding` also go to `app_errors`.
+
+Read it in the SQL editor (read only):
+
+```sql
+-- People per step per day (the view onboarding_funnel)
+select * from onboarding_funnel where day > now() - interval '14 days' order by day desc, step;
+
+-- Where each person of the last 7 days stopped: their furthest step and their last error
+select user_id, company_id,
+       array_agg(step order by at) as steps,
+       max(at) as last_seen,
+       (array_agg(detail order by at desc) filter (where not ok))[1] as last_error,
+       (array_agg(user_agent order by at desc))[1] as browser
+from onboarding_events
+where at > now() - interval '7 days'
+group by 1, 2 order by last_seen desc;
+```
+
+Unverified factors disappear on their own: Supabase Auth deletes every unverified factor (all logins)
+a few minutes old whenever anyone enrolls a new one. "No factor at all" does not mean the person
+never saw the QR code; `auth.audit_log_entries` keeps one `factor_in_progress` entry per enrollment:
+
+```sql
+select actor_id, count(*) filter (where payload->>'action' = 'factor_in_progress') as enrollments_started,
+       min(created_at), max(created_at)
+from auth.audit_log_entries where created_at > now() - interval '7 days' group by 1;
+```
 
 ## Environment
 

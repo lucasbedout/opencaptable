@@ -1,7 +1,6 @@
 import "server-only";
 import { redirect } from "next/navigation";
 import type { Viewer } from "@/components/auth/user-menu";
-import { createClient } from "@/lib/supabase/server";
 import { getCompanyContext, getSessionUser, isHostedMode, type CompanyContext } from "@/lib/tenant";
 import { mfaStepUpRedirect } from "@/lib/auth-redirect";
 
@@ -19,26 +18,12 @@ export function viewerFor(ctx: CompanyContext, extra: { mfaEnrolled?: boolean } 
 }
 
 /**
- * Does the signed-in user have a verified authenticator (TOTP) factor? Read server-side from the
- * session cookies, so it never waits on the browser auth lock. False on any error.
- */
-export async function hasVerifiedTotp(): Promise<boolean> {
-  try {
-    const supabase = await createClient();
-    const { data, error } = await supabase.auth.mfa.listFactors();
-    if (error || !data) return false;
-    return data.totp.some((f) => f.status === "verified");
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Active (not cancelled) grants in the caller's active company. Only for owners and admins; null
- * for everyone else. Tenant-scoped through ctx.db.
+ * Active (not cancelled) grants in the caller's active company. Only for owners and admins with MFA
+ * satisfied (a company figure: aal2 when the company requires MFA); null for everyone else.
+ * Tenant-scoped through ctx.db.
  */
 export async function companyGrantCount(ctx: CompanyContext): Promise<number | null> {
-  if (!ctx.adminRole) return null;
+  if (!ctx.isAdmin) return null;
   try {
     const { count, error } = await ctx.db
       .from("allocations")
@@ -52,15 +37,15 @@ export async function companyGrantCount(ctx: CompanyContext): Promise<number | n
 
 /**
  * For pages: the company context, or a redirect (login, or onboarding when hosted and companyless).
- * An owner / admin of a company that requires MFA, with an enrolled authenticator but an aal1
- * session, verifies the code first (/mfa?next=<path>), whatever the page. Not enrolled yet: no
- * redirect here (the dashboard offers the setup, /admin forces it).
+ * An owner / admin of a company that requires MFA, with a verified second factor but an aal1
+ * session, verifies it first (/mfa?next=<path>), whatever the page, onboarding included. Not enrolled
+ * yet: no redirect here (onboarding is open to them; /admin, /settings and admin APIs ask for it).
  */
 export async function pageContext(path: string): Promise<CompanyContext> {
   const ctx = await getCompanyContext();
   if (ctx) {
     if (ctx.mfaRequired) {
-      const to = mfaStepUpRedirect(path, { mfaRequired: true, enrolled: await hasVerifiedTotp() });
+      const to = mfaStepUpRedirect(path, { mfaRequired: true, enrolled: ctx.mfaEnrolled });
       if (to) redirect(to);
     }
     return ctx;

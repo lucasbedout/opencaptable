@@ -129,7 +129,8 @@ export async function appFetch(path: string, init: RequestInit & { cookie?: stri
   const headers = new Headers(init.headers);
   if (init.cookie) headers.set("cookie", init.cookie);
   if (init.bearer) headers.set("authorization", `Bearer ${init.bearer}`);
-  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  // FormData sets its own multipart content type (with the boundary).
+  if (init.body && !(init.body instanceof FormData) && !headers.has("content-type")) headers.set("content-type", "application/json");
   headers.set("origin", APP_URL);
   return fetch(`${APP_URL}${path}`, { ...init, headers, redirect: "manual" });
 }
