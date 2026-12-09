@@ -55,7 +55,6 @@ export function AdminShell({ user, profile, active, onSelect, pendingCount = 0, 
                 <Settings className="h-6 w-6" />
                 Admin Backoffice
               </h1>
-              <p className="text-muted-foreground text-sm mt-1">People, grants, documents and every change, with who made it and how</p>
             </div>
             <div className="flex items-center gap-2">
               <ThemeToggle />

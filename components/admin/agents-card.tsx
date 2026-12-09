@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useState } from "react";
 import { Bot, Copy, Loader2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -74,10 +75,9 @@ export function AgentsCard({ appUrl, isOwner }: { appUrl: string; isOwner: boole
         <CardTitle className="flex items-center gap-2">
           <Bot className="h-5 w-5" />
           Connected agents
-        </CardTitle>
+         <InfoHint text="AI apps with a token for this company only. In approval mode, the default, their changes wait in Drafted changes. In live mode they apply at once." /></CardTitle>
         <CardDescription>
-          AI apps with a token for this company only. Approval mode (default): their changes wait for you in Drafted
-          changes. Live mode: they apply at once. Server URL: <code className="text-xs">{appUrl}/api/mcp</code>.
+          Server URL: <code className="text-xs">{appUrl}/api/mcp</code>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

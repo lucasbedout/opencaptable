@@ -108,9 +108,6 @@ export function HeroSummary({ calculations, totalShares }: HeroSummaryProps) {
         <h1 className="font-display text-2xl font-semibold text-foreground">
           Your Equity at {brand.companyShortName}
         </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Track your ownership in {brand.companyName}
-        </p>
       </motion.div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

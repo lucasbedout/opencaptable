@@ -499,10 +499,7 @@ export function AdminClient({ user, profile, facts, isOwner = false, initialTab 
                     <Users className="h-5 w-5" />
                     Team Members
                   </CardTitle>
-                  <CardDescription>
-                    Manage team access and admin privileges.{" "}
-                    {allowedEmailDomains().length ? `Only ${domainsLabel()} emails allowed.` : "Invite-only: people you add here can sign in."}
-                  </CardDescription>
+                  <CardDescription>{allowedEmailDomains().length ? `Only ${domainsLabel()} emails allowed.` : "Invite-only: people you add here can sign in."}</CardDescription>
                 </div>
                 {!showAddMemberForm && (
                   <Button onClick={() => { setShowAddMemberForm(true); setAddMemberError(null); }} size="sm">
@@ -701,7 +698,7 @@ export function AdminClient({ user, profile, facts, isOwner = false, initialTab 
                 </div>
               ) : members.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-8">
-                  No team members yet. Share the login link with your team.
+                  No team members yet.
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -825,9 +822,6 @@ export function AdminClient({ user, profile, facts, isOwner = false, initialTab 
                     <TrendingUp className="h-5 w-5" />
                     Member Stock Summary
                   </CardTitle>
-                  <CardDescription>
-                    Overview of all equity allocations across team members.
-                  </CardDescription>
                 </div>
                 <div className="flex items-center gap-2">
                   <ExportButtons />
@@ -1069,7 +1063,6 @@ export function AdminClient({ user, profile, facts, isOwner = false, initialTab 
                       onChange={(choice) => setVestingEdit({ ...vestingEdit, choice })}
                     />
                     {vestingError && <p className="text-sm text-destructive">{vestingError}</p>}
-                    <p className="text-xs text-muted-foreground">The change is recorded in the activity log with your name.</p>
                     <Button size="sm" onClick={saveVestingEdit} disabled={vestingSaving}>
                       {vestingSaving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                       Save vesting
@@ -1084,7 +1077,7 @@ export function AdminClient({ user, profile, facts, isOwner = false, initialTab 
                 </div>
               ) : allocations.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-8">
-                  No equity allocations yet. Add allocations for team members.
+                  No equity allocations yet.
                 </p>
               ) : (
                 <div className="overflow-x-auto">

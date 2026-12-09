@@ -1,8 +1,9 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useState } from "react";
 import { Bot, FileText, Loader2, User, XCircle } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useBrand } from "@/components/company-brand";
 import {
@@ -66,11 +67,7 @@ export function ActivityPanel() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Activity</CardTitle>
-        <CardDescription>
-          Every change to grants, holders, company facts and documents: who made it, how, and on which document. Rejected
-          drafts show who rejected them and why. This log cannot be edited or deleted.
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">Activity <InfoHint text="Who made each change, how, and on which document. This log cannot be edited or deleted." /></CardTitle>
       </CardHeader>
       <CardContent>
         {error && <p className="mb-3 text-sm text-destructive">{error}</p>}

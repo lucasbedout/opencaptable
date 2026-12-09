@@ -93,9 +93,6 @@ export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorPr
             </div>
             Future Projector ✨
           </CardTitle>
-          <CardDescription>
-            See your equity value at different company stages
-          </CardDescription>
         </CardHeader>
         <CardContent className="relative space-y-4">
           {/* Simulation Disclaimer */}
@@ -247,9 +244,6 @@ export function FutureProjector({ totalShares, exerciseCost }: FutureProjectorPr
               <div className="text-xs">
                 <p className="font-medium text-foreground">
                   ~{dilutionPercent.toFixed(0)}% dilution to reach this stage
-                </p>
-                <p className="mt-0.5 text-muted-foreground">
-                  Your {formatNumber(totalShares)} shares stay the same, but each round issues new shares to investors.
                 </p>
               </div>
             </div>

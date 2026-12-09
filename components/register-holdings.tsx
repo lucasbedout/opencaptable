@@ -36,7 +36,7 @@ export function RegisterHoldings() {
       <CardHeader>
         <CardTitle>Your securities in the share register</CardTitle>
         <CardDescription>
-          Account {me.accounts.map((a) => `no. ${a.account_number}`).join(", ")}, as of {me.date}. Movements are recorded by your company.
+          Account {me.accounts.map((a) => `no. ${a.account_number}`).join(", ")}, as of {me.date}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">

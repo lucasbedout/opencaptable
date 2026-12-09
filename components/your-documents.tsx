@@ -1,7 +1,8 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { FileText } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FOLDER_LABELS } from "@/lib/documents";
 import type { DocumentFolder } from "@/lib/database.types";
 import { useBrand } from "@/components/company-brand";
@@ -21,8 +22,7 @@ export function YourDocuments({ documents }: { documents: HolderDocument[] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Your documents</CardTitle>
-        <CardDescription>The signed documents behind your equity. Only you and the admins can open them.</CardDescription>
+        <CardTitle className="flex items-center gap-2">Your documents <InfoHint text="Only you and the admins can open them." /></CardTitle>
       </CardHeader>
       <CardContent>
         <ul className="divide-y divide-border">

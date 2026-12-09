@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
@@ -47,14 +48,8 @@ export function DefaultVestingCard({ current }: { current: VestingTerms | null }
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Default vesting</CardTitle>
-        <CardDescription>
-          {current
-            ? `Recorded: ${describeVestingTerms(current)}. `
-            : "Not recorded yet. Grants without their own vesting show \"Vesting not recorded\" until you set it. "}
-          The default is preselected when a grant is added, and applies to grants that carry no vesting of their own.
-          Each change is dated and kept in the activity log.
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">Default vesting <InfoHint text="Preselected when a grant is added, and applied to grants that carry no vesting of their own. Each change is dated and kept in the activity log." /></CardTitle>
+        <CardDescription>{current ? `Recorded: ${describeVestingTerms(current)}` : "Not recorded yet"}</CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={save} className="space-y-3 max-w-xl">

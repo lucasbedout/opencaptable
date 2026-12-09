@@ -4,9 +4,10 @@
 // the numbered journal of operations, a form for each kind of operation, and the set-up
 // (accounts, classes, pools). Figures are fetched at run time for the signed-in admin; none live in
 // this bundle. Every posting goes through /api/admin/register/operations (one DB transaction).
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { INSTRUMENT_KINDS, INSTRUMENT_LABELS, type InstrumentKind } from "@/lib/instruments";
@@ -94,9 +95,6 @@ export function RegisterPanel() {
       <Card>
         <CardHeader>
           <CardTitle>Cap table from the register</CardTitle>
-          <CardDescription>
-            Holdings derived from posted operations. Pick a date, or the moment just before or after an operation.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="flex flex-wrap items-end gap-3">
@@ -122,12 +120,11 @@ export function RegisterPanel() {
         </CardContent>
       </Card>
 
-      <OperationForm accounts={accounts.filter((a) => !a.archived_at)} classes={classes} pools={pools} ops={ops} onSubmit={(operation, reason) => act({ action: "post", operation, reason })} />
+      <OperationForm accounts={accounts.filter((a) => !a.archived_at)} classes={classes} pools={pools} onSubmit={(operation, reason) => act({ action: "post", operation, reason })} />
 
       <Card>
         <CardHeader>
-          <CardTitle>Registre des mouvements</CardTitle>
-          <CardDescription>Every operation in legal order. Nothing is edited or deleted: a mistake is fixed with a correction linked to the original.</CardDescription>
+          <CardTitle className="flex items-center gap-2">Registre des mouvements <InfoHint text="Operations are never edited or deleted. A mistake is fixed with a correction linked to the original." /></CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto text-sm">
           <table className="w-full">
@@ -292,7 +289,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 const KINDS = ["issuance", "transfer", "conversion", "exercise", "split", "cancellation"] as const;
 
-function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: Account[]; classes: SecClass[]; pools: Pool[]; ops: Operation[]; onSubmit: (op: Record<string, unknown>, reason?: string) => Promise<boolean> }) {
+function OperationForm({ accounts, classes, pools, onSubmit }: { accounts: Account[]; classes: SecClass[]; pools: Pool[]; onSubmit: (op: Record<string, unknown>, reason?: string) => Promise<boolean> }) {
   const [kind, setKind] = useState<(typeof KINDS)[number]>("issuance");
   const [f, setF] = useState<Record<string, string>>({ effective_date: today(), rounding: "down" });
   const [busy, setBusy] = useState(false);
@@ -347,10 +344,7 @@ function OperationForm({ accounts, classes, pools, ops, onSubmit }: { accounts: 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Record an operation</CardTitle>
-        <CardDescription>
-          You are the approver. All sides post together; the register refuses anything that would leave a holder negative on any date. It is inscribed in the accounts today; an earlier effective date needs a reason. {ops.length} operation{ops.length === 1 ? "" : "s"} shown.
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">Record an operation <InfoHint text="You are the approver. All sides post together, and the register refuses anything that would leave a holder negative on any date. An effective date earlier than today needs a reason." /></CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <div className="flex flex-wrap gap-3 items-end">
@@ -439,8 +433,7 @@ function SetupCards({ accounts, classes, pools, act }: { accounts: Account[]; cl
     <div className="grid gap-6 lg:grid-cols-3">
       <Card>
         <CardHeader>
-          <CardTitle>Accounts ({accounts.length})</CardTitle>
-          <CardDescription>Individuals or legal entities. No email or login needed; adding one never invites anyone.</CardDescription>
+          <CardTitle className="flex items-center gap-2">Accounts ({accounts.length}) <InfoHint text="Individuals or legal entities. Adding an account never invites anyone." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           <select aria-label="Account kind" value={acc.kind} onChange={(e) => setAcc({ kind: e.target.value })} className="h-9 rounded-md border bg-background px-2">
@@ -477,8 +470,7 @@ function SetupCards({ accounts, classes, pools, act }: { accounts: Account[]; cl
 
       <Card>
         <CardHeader>
-          <CardTitle>Security classes ({classes.length})</CardTitle>
-          <CardDescription>Dated share classes and rights. A retired class stays in historical reports.</CardDescription>
+          <CardTitle className="flex items-center gap-2">Security classes ({classes.length}) <InfoHint text="A retired class stays in historical reports." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           <div className="flex flex-wrap gap-2">
@@ -551,8 +543,7 @@ function SetupCards({ accounts, classes, pools, act }: { accounts: Account[]; cl
 
       <Card>
         <CardHeader>
-          <CardTitle>Pools ({pools.length})</CardTitle>
-          <CardDescription>Rights a general meeting authorized, with dated authorizations.</CardDescription>
+          <CardTitle className="flex items-center gap-2">Pools ({pools.length}) <InfoHint text="Rights authorized by a general meeting." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           <div className="flex flex-wrap gap-2">

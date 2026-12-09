@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { motion } from "framer-motion";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
@@ -14,7 +15,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import { Clock, Info } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   calculateCombinedVestingScheduleData,
   formatDateUTC,
@@ -110,9 +111,6 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
             </div>
             Vesting Schedule
           </CardTitle>
-          <CardDescription>
-            Your schedule: how your shares unlock over time
-          </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="h-56 flex items-center justify-center">
@@ -137,9 +135,6 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
             </div>
             Vesting Schedule
           </CardTitle>
-          <CardDescription>
-            Your schedule: how your shares unlock over time
-          </CardDescription>
         </CardHeader>
         <CardContent>
           {/* Chart */}
@@ -266,13 +261,9 @@ export function VestingProgress({ allocations, monthsEmployed }: VestingProgress
           <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-primary/5 p-3 border border-primary/10">
             <Info className="h-4 w-4 text-primary flex-shrink-0 mt-0.5" />
             <div className="text-xs">
-              <p className="font-medium text-foreground">{firstTerms ? describeVestingTerms(firstTerms) : "Vesting not recorded"}</p>
-              <p className="mt-1 text-muted-foreground">
-                {allocations.length > 1
-                  ? `The chart adds up your grants whose vesting is recorded, each from its own start date. ${
-                      schedules.size > 1 ? "Your grants have different schedules; the table shows the first one." : "The table shows their schedule."
-                    }`
-                  : "The schedule written in your grant."}
+              <p className="flex items-center gap-1.5 font-medium text-foreground">
+                {firstTerms ? describeVestingTerms(firstTerms) : "Vesting not recorded"}
+                {schedules.size > 1 && <InfoHint text="Your grants have different schedules. The chart adds them up, and this table shows the first one." />}
               </p>
             </div>
           </div>

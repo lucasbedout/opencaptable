@@ -3,7 +3,7 @@
 import { describeVestingTerms } from "@/lib/vesting-templates";
 import { motion } from "framer-motion";
 import { Layers } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AllocationCalculations, formatCurrency, formatNumber, formatPercentage, formatDateUTC } from "@/lib/calculations";
 import { formatAmount } from "@/lib/pending-exercise";
 import { useBrand } from "@/components/company-brand";
@@ -37,9 +37,6 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
                 </div>
                 Your Grants
               </CardTitle>
-              <CardDescription>
-                {allocations.length} grant{allocations.length !== 1 ? "s" : ""} - each with its own vesting schedule
-              </CardDescription>
             </div>
           </div>
         </CardHeader>
@@ -173,7 +170,6 @@ export function AllocationsList({ allocations }: AllocationsListProps) {
           {/* Info about vesting */}
           <div className="pt-2 border-t border-border/50">
             <p className="text-xs text-muted-foreground">
-              Each grant vests independently from its own start date.{" "}
               {[...new Set(sortedAllocations.filter((a) => a.scheduleRecorded).map((a) => describeVestingTerms(a.terms)))].join("; ") || "No vesting schedule recorded yet"}.
             </p>
           </div>

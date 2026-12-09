@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,10 +59,9 @@ export function LlmKeyCard() {
         <CardTitle className="flex items-center gap-2">
           <Sparkles className="h-5 w-5" />
           Reading grant letters
-        </CardTitle>
+         <InfoHint text="PDF grant letters are read by an AI model during an import." /></CardTitle>
         <CardDescription>
-          PDF grant letters are read by an AI model during an import. Free default: {state.usage.documents} of {state.limits.documents} documents and{" "}
-          {state.usage.pages} of {state.limits.pages} pages used this month.
+          Free default: {state.usage.documents} of {state.limits.documents} documents and {state.usage.pages} of {state.limits.pages} pages used this month.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">

@@ -236,9 +236,6 @@ export function DashboardClient({
               <h1 className="font-display text-3xl font-semibold text-foreground mb-2">
                 Welcome to {brand.companyShortName} Equity
               </h1>
-              <p className="text-sm text-muted-foreground">
-                Let&apos;s set up your equity dashboard
-              </p>
             </motion.div>
 
             <motion.div

@@ -3,8 +3,9 @@
 // Admin: register reports (Excel / PDF downloads), evidence linked to register records, dated
 // valuations, and a check that every stored document still matches its recorded SHA-256.
 // Files are generated on the server for the signed-in admin; no figure lives in this bundle.
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useState } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -96,11 +97,7 @@ export function RegisterReports({ accounts, classes, ops }: { accounts: Account[
 
       <Card>
         <CardHeader>
-          <CardTitle>Reports</CardTitle>
-          <CardDescription>
-            Excel or PDF, generated from posted operations. Each keeps operation numbers, dates, holders&apos; identities, quantities, nominal values,
-            class characteristics and the documents behind each entry, for review under articles R228-8 and R228-9 of the Code de commerce.
-          </CardDescription>
+          <CardTitle className="flex items-center gap-2">Reports <InfoHint text="Generated from posted operations, for review under articles R228-8 and R228-9 of the Code de commerce." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="flex flex-wrap items-end gap-3">
@@ -142,11 +139,7 @@ export function RegisterReports({ accounts, classes, ops }: { accounts: Account[
 
       <Card>
         <CardHeader>
-          <CardTitle>Evidence ({evidence.length})</CardTitle>
-          <CardDescription>
-            Link a stored document (upload it in Documents first) to an operation: signed original, signature evidence, minutes. The file is
-            hashed again when linked and must match its recorded SHA-256. Links are never edited; a removed link stays in the audit log.
-          </CardDescription>
+          <CardTitle className="flex items-center gap-2">Evidence ({evidence.length}) <InfoHint text="Upload the document in Documents first. The file is hashed again when linked and must match its recorded SHA-256." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="flex flex-wrap items-end gap-2">
@@ -232,8 +225,7 @@ export function RegisterReports({ accounts, classes, ops }: { accounts: Account[
 
       <Card>
         <CardHeader>
-          <CardTitle>Valuations ({valuations.filter((v) => !v.replaced).length})</CardTitle>
-          <CardDescription>A dated price per unit for a class. Never edited: a correction is a new valuation that replaces the earlier one.</CardDescription>
+          <CardTitle className="flex items-center gap-2">Valuations ({valuations.filter((v) => !v.replaced).length}) <InfoHint text="A correction is a new valuation that replaces the earlier one." /></CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="flex flex-wrap items-end gap-2">

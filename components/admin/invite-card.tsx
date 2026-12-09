@@ -1,8 +1,9 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useState } from "react";
 import { UserPlus } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -45,11 +46,7 @@ export function InviteCard({ onInvited }: { onInvited: () => void }) {
         <CardTitle className="flex items-center gap-2">
           <UserPlus className="h-5 w-5" />
           Invite
-        </CardTitle>
-        <CardDescription>
-          Holders see only their own grants. Admins manage the whole cap table (with a second factor: passkey or authenticator app). Each person
-          accepts the invitation after signing in; until then they see nothing.
-        </CardDescription>
+         <InfoHint text="Holders see only their own grants. Admins manage the whole cap table and need a second factor. People see nothing until they accept." /></CardTitle>
       </CardHeader>
       <CardContent>
         <form onSubmit={submit} className="flex flex-wrap items-center gap-2">

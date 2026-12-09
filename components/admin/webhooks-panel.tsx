@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useState } from "react";
 import { Copy, Loader2, Webhook } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -109,11 +110,8 @@ export function WebhooksPanel() {
           <CardTitle className="flex items-center gap-2">
             <Webhook className="h-5 w-5" />
             Webhooks
-          </CardTitle>
+           <InfoHint text="We send a signed POST when drafts, grants, documents or members change. Check the OpenCaptable-Signature header with your secret. Failed deliveries are retried for about 15 hours." /></CardTitle>
           <CardDescription>
-            We send a signed POST to your URL when something changes: drafts, grants, documents, members. Each request
-            carries an <code className="text-xs">OpenCaptable-Signature</code> header. Check it with your secret before you
-            trust the body. Failed deliveries are retried for about 15 hours.{" "}
             <a className="underline" href="https://github.com/themobilefirstco/opencaptable/blob/main/docs/webhooks.md" target="_blank" rel="noreferrer">
               Guide
             </a>
@@ -225,7 +223,6 @@ export function WebhooksPanel() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Recent deliveries</CardTitle>
-          <CardDescription>The last 50 requests. Retry sends a failed one again now.</CardDescription>
         </CardHeader>
         <CardContent>
           {deliveries.length === 0 ? (

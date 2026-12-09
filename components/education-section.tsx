@@ -65,9 +65,6 @@ export function EducationSection({ equityType }: { equityType: "BSPCE" | "BSA" |
                   <h3 className="font-display text-lg font-semibold text-foreground">
                     Learn About Your Equity
                   </h3>
-                  <p className="text-sm text-muted-foreground mt-0.5">
-                    Everything you need to know about {equityType}, vesting, and more
-                  </p>
                 </div>
               </div>
               <Link href={helpUrl}>

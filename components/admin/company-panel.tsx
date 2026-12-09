@@ -1,6 +1,7 @@
 "use client";
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { InfoHint } from "@/components/ui/info-hint";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useBrand } from "@/components/company-brand";
 import { esopPercentage, formatRoundDate, type CompanyFactKey, type CompanyFacts } from "@/lib/company-facts";
 import { actorLabel } from "@/lib/activity";
@@ -63,11 +64,7 @@ export function CompanyPanel({
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Company facts in effect today</CardTitle>
-          <CardDescription>
-            Read from the database. Agents change them with set_company_fact and a source document; in approval mode the change
-            waits in Drafted changes until you apply it.
-          </CardDescription>
+          <CardTitle className="flex items-center gap-2">Company facts in effect today <InfoHint text="Agents change facts with set_company_fact and a source document. In approval mode the change waits in Drafted changes." /></CardTitle>
           {missingFactsNotice(facts) && (
             <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-sm text-amber-700 dark:text-amber-300">
               {missingFactsNotice(facts)}
@@ -103,12 +100,9 @@ export function CompanyPanel({
 
       <Card>
         <CardHeader>
-          <CardTitle>{pool?.source === "register" ? "Pool usage, from the share register" : "Pool usage, computed from the grants"}</CardTitle>
-          <CardDescription>
-            {pool?.source === "register"
-              ? "The company keeps its share register here: pool size, rights granted from the pools and fully diluted shares come from the register. The grants and the entered figures are checked against it."
-              : "Every active grant draws on the pool. Lapsed shares and the unvested shares of people who left go back to it. Exercised shares stay used. Updated as soon as a grant changes."}
-          </CardDescription>
+          <CardTitle className="flex items-center gap-2">{pool?.source === "register" ? "Pool usage, from the share register" : "Pool usage, computed from the grants"} <InfoHint text={pool?.source === "register"
+              ? "Pool size, rights granted and fully diluted shares come from the share register. The grants and the entered figures are checked against it."
+              : "Every active grant draws on the pool. Lapsed shares and the unvested shares of people who left go back to it, while exercised shares stay used."} /></CardTitle>
         </CardHeader>
         <CardContent>
           {!pool ? (

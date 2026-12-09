@@ -1,8 +1,9 @@
 "use client";
 
+import { InfoHint } from "@/components/ui/info-hint";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, FileText, Loader2, X } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useBrand } from "@/components/company-brand";
 import { ConfirmDialog } from "@/components/admin/confirm-dialog";
@@ -240,11 +241,7 @@ export function ChangesPanel({ onCountChange, onApplied }: { onCountChange: (n: 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Drafted changes</CardTitle>
-        <CardDescription>
-          Changes drafted by AI apps you&apos;ve connected. Nothing on the cap table changes until an admin reviews a change
-          here and applies it. Pending changes expire after 7 days.
-        </CardDescription>
+        <CardTitle className="flex items-center gap-2">Drafted changes <InfoHint text="Changes drafted by connected AI apps. Nothing changes on the cap table until an admin applies a draft. Pending drafts expire after 7 days." /></CardTitle>
         <div className="flex flex-wrap items-center gap-2 pt-2">
           {(["pending", "history"] as const).map((v) => (
             <Button
