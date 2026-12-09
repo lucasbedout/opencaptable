@@ -68,11 +68,11 @@ function fakeCompany(createdAt: Date) {
   return { rows, company: { id: "aaaa0000-0000-4000-8000-00000000000a", name: "Oct Pentest Co", db: db as unknown as TenantDb } };
 }
 
-const invite = (i: number, domain = "themobilefirst.co") => ({
+const invite = (i: number, domain = "acme-corp.test") => ({
   userId: `u${i}`,
   email: `person${i}@${domain}`,
   inviterName: "Mallory",
-  inviterEmail: "mallory@euploading.com",
+  inviterEmail: "mallory@acme-corp.test",
 });
 
 beforeEach(() => {
@@ -87,12 +87,13 @@ describe("sendInviteEmail (the one invite email guard)", () => {
   it("new company: 10 emails go out, the 11th is held back with the admin message and one alert", async () => {
     const { rows, company } = fakeCompany(new Date(Date.now() - 20 * 60 * 1000));
     const results = [];
-    for (let i = 1; i <= 12; i++) results.push(await sendInviteEmail(company, invite(i, i % 2 ? "themobilefirst.co" : "gmail.com")));
+    for (let i = 1; i <= 12; i++) results.push(await sendInviteEmail(company, invite(i, i % 2 ? "acme-corp.test" : "paris.acme-corp.test")));
     expect(results.slice(0, 10).every((r) => r.emailSent)).toBe(true);
     expect(box.mails).toHaveLength(10);
     expect(results[10]).toEqual({
       emailSent: false,
       emailPaused: "Invite saved. We paused emails for new companies after 10 today; share the link yourself or try tomorrow.",
+      emailPausedReason: "cap",
       emailError: null,
       signInUrl: "https://app.example.test/login",
     });
@@ -102,8 +103,8 @@ describe("sendInviteEmail (the one invite email guard)", () => {
     // One alert per company per day, with domains only.
     expect(box.alerts).toHaveLength(1);
     expect(box.alerts[0]).toContain("Company: aaaa0000-0000-4000-8000-00000000000a");
-    expect(box.alerts[0]).toContain("Invite emails, last 24 hours: 10");
-    expect(box.alerts[0]).toMatch(/Recipient domains \(last 24 hours\): (gmail\.com, themobilefirst\.co|themobilefirst\.co, gmail\.com)/);
+    expect(box.alerts[0]).toContain("Invite emails counted (sent or in flight), last 24 hours: 10");
+    expect(box.alerts[0]).toMatch(/Recipient domains \(last 24 hours\): (acme-corp\.test, paris\.acme-corp\.test|paris\.acme-corp\.test, acme-corp\.test)/);
     expect(box.alerts[0]).not.toContain("@");
     expect(box.alerts[0]).not.toContain("Oct Pentest Co");
   });
@@ -140,7 +141,41 @@ describe("sendInviteEmail (the one invite email guard)", () => {
     const r = await sendInviteEmail(company, invite(1));
     expect(r.emailSent).toBe(false);
     expect(r.emailPaused).toMatch(/^Invite saved\./);
+    expect(r.emailPausedReason).toBe("unavailable");
     expect(box.mails).toHaveLength(0);
+  });
+
+  it("other-domain invites: member kept, no email, not counted, no alert", async () => {
+    const { rows, company } = fakeCompany(new Date());
+    for (let i = 1; i <= 15; i++) {
+      const r = await sendInviteEmail(company, invite(i, "themobilefirst.co"));
+      expect(r).toMatchObject({
+        emailSent: false,
+        emailPausedReason: "other_domain",
+        emailPaused: "Invite saved. We only email people at @acme-corp.test. Share the sign-in link with them yourself.",
+      });
+    }
+    expect(box.mails).toHaveLength(0);
+    expect(rows).toHaveLength(0);
+    expect(box.alerts).toHaveLength(0);
+    // The same-domain budget is untouched: 10 still go out.
+    for (let i = 1; i <= 10; i++) expect((await sendInviteEmail(company, invite(i))).emailSent).toBe(true);
+  });
+
+  it("personal or temporary inbox inviter: no email at all, even to the same domain", async () => {
+    for (const inviterEmail of ["someone@gmail.com", "Someone@Hotmail.FR", "x@euploading.com"]) {
+      const { rows, company } = fakeCompany(new Date());
+      const domain = inviterEmail.split("@")[1].toLowerCase();
+      const r = await sendInviteEmail(company, { ...invite(1, domain), inviterEmail });
+      expect(r).toMatchObject({
+        emailSent: false,
+        emailPausedReason: "personal_inviter",
+        emailPaused: "Invite saved. Invites sent from a personal address are not emailed. Share the sign-in link yourself.",
+      });
+      expect(rows).toHaveLength(0);
+    }
+    expect(box.mails).toHaveLength(0);
+    expect(box.alerts).toHaveLength(0);
   });
 
   it("self-host sends without the hosted caps", async () => {
@@ -154,7 +189,7 @@ describe("sendInviteEmail (the one invite email guard)", () => {
   it("the email names the inviter with their email address", async () => {
     const { company } = fakeCompany(new Date());
     await sendInviteEmail(company, invite(1));
-    expect(box.mails[0].invite?.inviterName).toBe("Mallory (mallory@euploading.com)");
+    expect(box.mails[0].invite?.inviterName).toBe("Mallory (mallory@acme-corp.test)");
     expect(inviterLabel(null, "a@b.test")).toBe("a@b.test");
     expect(inviterLabel("a@b.test", "A@B.test")).toBe("A@B.test");
     expect(inviterLabel("", "")).toBe("An admin");

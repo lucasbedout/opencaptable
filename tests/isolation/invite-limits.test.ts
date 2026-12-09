@@ -1,5 +1,6 @@
 // Invite abuse limits, against the running app (HOSTED_MODE=true) and the local mail catcher:
 //   - a temporary inbox address cannot get a sign-in link for a new account, nor create a company;
+//   - an invite to another domain than the inviter's adds the member but sends no email;
 //   - a new company's 11th invite of the day adds the member but sends no email (the admin is told);
 //   - a burst of parallel invites never sends more than the cap (public.reserve_invite_email).
 // Optional: OCT_TEST_ALERT_FILE, a file where the app's ALERT_WEBHOOK_URL posts land, to check the
@@ -123,11 +124,34 @@ describe("Temporary inbox addresses cannot create accounts", () => {
   });
 });
 
+describe("Invite emails only go to the inviter's own domain", () => {
+  it("an invite to another domain adds the member, sends no email, and is not counted", async () => {
+    const { jar, companyId } = await newCompanyOwner(`owner3-${RUN}@samedomain.test`, `Domain Co ${RUN}`);
+    const stranger = `stranger-${RUN}@elsewhere.test`;
+    const r = await call(jar, "/api/admin/members", { method: "POST", body: inviteBody(stranger) });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({
+      success: true,
+      emailSent: false,
+      emailPausedReason: "other_domain",
+      emailPaused: "Invite saved. We only email people at @samedomain.test. Share the sign-in link with them yourself.",
+      signInUrl: `${APP_URL}/login`,
+    });
+    const members = (await (await call(jar, "/api/admin/members")).json()).members as { email: string }[];
+    expect(members.map((m) => m.email)).toContain(stranger);
+    await new Promise((res) => setTimeout(res, 1500));
+    expect(await messagesTo(stranger)).toHaveLength(0);
+    const { count } = await serviceClient().from("invite_emails").select("id", { count: "exact", head: true }).eq("company_id", companyId);
+    expect(count).toBe(0);
+  }, 120_000);
+});
+
 describe("Invite email caps for a new company", () => {
   it("the 11th invite of the day adds the member but sends no email", async () => {
     const owner = `owner-${RUN}@capstest.test`;
     const { jar, companyId } = await newCompanyOwner(owner, `Oct Pentest Co ${RUN}`);
-    const invitee = (i: number) => `p${i}-${RUN}@invitee${i % 3}.test`;
+    // Same domain as the owner (and a subdomain of it): the only invites that are emailed.
+    const invitee = (i: number) => `p${i}-${RUN}@${i % 2 ? "" : "paris."}capstest.test`;
     const results = [];
     for (let i = 1; i <= 11; i++) {
       const r = await call(jar, "/api/admin/members", { method: "POST", body: inviteBody(invitee(i)) });
@@ -154,14 +178,14 @@ describe("Invite email caps for a new company", () => {
     const { data: rows } = await serviceClient().from("invite_emails").select("status, recipient_domain").eq("company_id", companyId);
     expect((rows ?? []).filter((r) => r.status === "sent")).toHaveLength(10);
     expect((rows ?? []).filter((r) => r.status === "paused")).toHaveLength(1);
-    for (const r of rows ?? []) expect(r.recipient_domain).toMatch(/^invitee\d\.test$/);
+    for (const r of rows ?? []) expect(r.recipient_domain).toMatch(/^(paris\.)?capstest\.test$/);
     // The operator alert (when the app posts to a capture file): ids, counts and domains, no address.
     const alertFile = process.env.OCT_TEST_ALERT_FILE?.trim();
     if (alertFile && existsSync(alertFile)) {
       const alert = readFileSync(alertFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string).find((t) => t.includes(companyId));
       expect(alert).toBeTruthy();
-      expect(alert).toContain("Invite emails, last 24 hours: 10");
-      expect(alert).toMatch(/Recipient domains \(last 24 hours\): invitee\d\.test/);
+      expect(alert).toContain("Invite emails counted (sent or in flight), last 24 hours: 10");
+      expect(alert).toMatch(/Recipient domains \(last 24 hours\): (paris\.)?capstest\.test/);
       expect(alert).not.toContain("@");
       expect(alert).not.toContain("Oct Pentest Co");
     }
@@ -170,7 +194,7 @@ describe("Invite email caps for a new company", () => {
   it("a burst of 15 parallel invites sends 10 emails at most", async () => {
     const { jar, companyId } = await newCompanyOwner(`owner2-${RUN}@capstest.test`, `Burst Co ${RUN}`);
     const responses = await Promise.all(
-      Array.from({ length: 15 }, (_, i) => call(jar, "/api/admin/members", { method: "POST", body: inviteBody(`b${i}-${RUN}@burst.test`) }).then((r) => r.json()))
+      Array.from({ length: 15 }, (_, i) => call(jar, "/api/admin/members", { method: "POST", body: inviteBody(`b${i}-${RUN}@capstest.test`) }).then((r) => r.json()))
     );
     expect(responses.every((r) => r.success)).toBe(true);
     expect(responses.filter((r) => r.emailSent)).toHaveLength(10);

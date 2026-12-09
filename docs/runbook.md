@@ -107,8 +107,25 @@ OCT_TEST_LLM=1 pnpm test:isolation             # + one real PDF extraction (need
 | `tests/isolation/rls.test.ts` | Postgres alone: each persona reads only its company's rows, cannot write any table, cannot read, list, guess or upload another company's storage objects; composite keys refuse cross-company links |
 | `tests/isolation/api.test.ts` | Every admin route, holder route, document download and company switch; every MCP tool and the REST mirror per token; forged cookies, headers and arguments |
 | `tests/isolation/encryption.test.ts` | Field encryption: after app writes, the service-role view holds only `enc:v1` values and encrypted files; the app reads every figure back. Needs `DATA_ENCRYPTION_KEY` in the app (skip with `OCT_TEST_ENCRYPTION=off`) |
-| `tests/isolation/invite-limits.test.ts` | Temporary inbox addresses get no sign-in link for a new account and cannot create a company; a new company's 11th invite of the day adds the member without an email; a parallel burst never passes the cap. Optional `OCT_TEST_ALERT_FILE` checks the operator alert |
+| `tests/isolation/invite-limits.test.ts` | Temporary inbox addresses get no sign-in link for a new account and cannot create a company; an invite to another domain than the inviter's adds the member with no email; a new company's 11th same-domain invite of the day adds the member without an email; a parallel burst never passes the cap. Optional `OCT_TEST_ALERT_FILE` checks the operator alert |
 | `tests/isolation/signup-flow.test.ts` | Two new companies sign up, enroll TOTP, import an .xlsx, apply the drafts; holders see only their grant; zero cross-visibility; free AI cap |
+
+## Invite emails (hosted)
+
+Hosted mode only (self-host emails from its own domain). All in `lib/invite-email.server.ts`; the person
+is always added, only the email is held back, and the admin gets the sign-in link to share.
+
+1. Same domain: an invite email only goes to the inviter's own email domain or a subdomain of it.
+   An inviter on a free or personal provider (`lib/invite-domain.ts` `FREE_MAIL_DOMAINS`) or a
+   temporary inbox never sends invite emails. Reason `other_domain` / `personal_inviter`; not counted,
+   no alert.
+2. Caps: a company younger than 7 days sends 10 per rolling 24 hours and 25 in its first week, then
+   100 per 24 hours (`lib/invite-limits.ts`, counter `public.reserve_invite_email`). Reason `cap`.
+   The first cap hit of the day emails `ALERT_EMAIL` (company id, age, counts, recipient domains).
+3. Counter unreachable: no email (reason `unavailable`).
+
+Temporary inbox domains (`lib/disposable-email/`, refresh `node bin/refresh-disposable-domains.mjs`)
+cannot create a company or get a sign-in link for an address without a login.
 
 ## Regenerate types
 

@@ -76,8 +76,8 @@ export function inviteCapAlertText(a: {
     `Message: company ${a.companyId} hit the ${a.decision.cap === "first_week" ? "first week" : "24 hour"} cap (${a.decision.limit})`,
     `Company: ${a.companyId}`,
     `Company age: ${companyAgeLabel(a.companyCreatedAt, a.now)}${a.decision.newCompany ? " (new company)" : ""}`,
-    `Invite emails, last 24 hours: ${a.sentLast24h}`,
-    ...(a.decision.newCompany ? [`Invite emails, first ${NEW_COMPANY_DAYS} days: ${a.sentFirstWeek}`] : []),
+    `Invite emails counted (sent or in flight), last 24 hours: ${a.sentLast24h}`,
+    ...(a.decision.newCompany ? [`Invite emails counted, first ${NEW_COMPANY_DAYS} days: ${a.sentFirstWeek}`] : []),
     `Recipient domains (last 24 hours): ${a.domains.length ? a.domains.join(", ") : "none"}`,
     "Further invites from this company are saved without an email until the count drops.",
   ].join("\n");

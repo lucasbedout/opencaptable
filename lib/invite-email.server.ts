@@ -1,13 +1,15 @@
 import "server-only";
 // THE one way the app emails someone on a company's behalf (an invitation). Every invite email goes
-// through sendInviteEmail: it counts the email against the company's caps (lib/invite-limits.ts),
+// through sendInviteEmail: hosted, it only emails people on the inviter's own domain
+// (lib/invite-domain.ts), then counts the email against the company's caps (lib/invite-limits.ts),
 // sends it or holds it back, and alerts the operator the first time a company hits a cap in a day.
 // lib/invite-paths.test.ts fails when another file passes `invite:` to sendMagicLink.
 //
 // Holders added by CSV import, the onboarding import or agent tools get a login and no email: the
 // admin invites them from /admin, which comes back here.
 import { appConfig } from "@/lib/app-config";
-import { emailDomainOf } from "@/lib/disposable-email.server";
+import { emailDomainOf, isDisposableDomain } from "@/lib/disposable-email.server";
+import { inviteDomainDecision } from "@/lib/invite-domain";
 import { inviteCapAlertText, inviteCapDecision, invitePausedMessage } from "@/lib/invite-limits";
 import { sendMagicLink } from "@/lib/magic-link.server";
 import { sendAlert } from "@/lib/monitoring.server";
@@ -17,8 +19,10 @@ import type { TenantDb } from "@/lib/tenant-db";
 
 export interface InviteEmailResult {
   emailSent: boolean;
-  /** Set when the email was held back by a cap: what the admin reads. */
+  /** Set when the email was held back: what the admin reads. */
   emailPaused: string | null;
+  /** Why it was held back: the same-domain rule, a cap, or the counter being unreachable. */
+  emailPausedReason: "other_domain" | "personal_inviter" | "cap" | "unavailable" | null;
   /** Set when sending was tried and failed. */
   emailError: string | null;
   /** Where the invitee signs in, for the admin to share when no email went out. */
@@ -40,8 +44,13 @@ export async function sendInviteEmail(
   const signInUrl = `${appConfig().appUrl.replace(/\/$/, "")}/login`;
   let reservation: Awaited<ReturnType<TenantDb["reserveInviteEmail"]>> | null = null;
 
-  // Caps protect the hosted service's sending domain. A self-hosted install sends from its own.
+  // Same-domain rule and caps protect the hosted service's sending domain. A self-hosted install
+  // sends from its own.
   if (isHostedMode()) {
+    // Only people on the inviter's own domain get an email, never from a personal address. Checked
+    // before the caps: these invites are not counted and raise no alert.
+    const domain = inviteDomainDecision(emailDomainOf(invite.inviterEmail ?? ""), emailDomainOf(invite.email), (d) => isDisposableDomain(d));
+    if (!domain.allowed) return { emailSent: false, emailPaused: domain.message, emailPausedReason: domain.reason, emailError: null, signInUrl };
     try {
       reservation = await company.db.reserveInviteEmail(emailDomainOf(invite.email));
     } catch (e) {
@@ -50,6 +59,7 @@ export async function sendInviteEmail(
       return {
         emailSent: false,
         emailPaused: "Invite saved. We could not send the email right now; share the link yourself or try again later.",
+        emailPausedReason: "unavailable",
         emailError: null,
         signInUrl,
       };
@@ -78,7 +88,7 @@ export async function sendInviteEmail(
           })
         ).catch((e) => console.error("[invite-email] alert", e));
       }
-      return { emailSent: false, emailPaused: invitePausedMessage(decision), emailError: null, signInUrl };
+      return { emailSent: false, emailPaused: invitePausedMessage(decision), emailPausedReason: "cap", emailError: null, signInUrl };
     }
   }
 
@@ -89,5 +99,5 @@ export async function sendInviteEmail(
   });
   if (reservation)
     await company.db.settleInviteEmail(reservation.id, mailError ? "failed" : "sent").catch((e) => console.error("[invite-email] settle", e));
-  return { emailSent: !mailError, emailPaused: null, emailError: mailError, signInUrl };
+  return { emailSent: !mailError, emailPaused: null, emailPausedReason: null, emailError: mailError, signInUrl };
 }
