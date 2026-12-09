@@ -1,8 +1,8 @@
 "use client";
 
 import { InfoHint } from "@/components/ui/info-hint";
-import { useCallback, useEffect, useState } from "react";
-import { Bot, FileText, Loader2, User, XCircle } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Bot, ChevronRight, FileText, Loader2, User, XCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useBrand } from "@/components/company-brand";
@@ -17,7 +17,7 @@ import {
   type AuditEntry,
   type ChangeDecision,
 } from "@/lib/activity";
-import { formatDateTime } from "@/lib/date-only";
+import { formatTimestamp } from "@/lib/date-only";
 import { humanizeIds } from "@/lib/id-labels";
 
 export function ActivityPanel() {
@@ -64,6 +64,96 @@ export function ActivityPanel() {
   const text = (t: string | null | undefined) => (t ? humanizeIds(t, people, docs, names) : "");
   const systemCount = systemChangeCount(entries);
 
+  // One row per change. Consecutive changes that read the same (same actor, sentence, reason,
+  // channel and day) fold into one row with a count; their sources are listed when it is opened.
+  type Source = { documentId: string | null; label: string };
+  type Row = {
+    key: string;
+    at: string;
+    day: string;
+    icon: "agent" | "person" | "rejected";
+    actor: string;
+    sentence: string;
+    reason: string;
+    reasonLabel: string;
+    via: string | null;
+    approvedBy: string | null;
+    sources: Source[];
+    count: number;
+  };
+  const rows: Row[] = [];
+  for (const item of mergeActivity(entries, decisions, { showSystem })) {
+    let row: Row;
+    if (item.kind === "decision") {
+      const d = item.decision;
+      row = {
+        key: item.key,
+        at: item.at,
+        day: formatTimestamp(item.at, locale),
+        icon: "rejected",
+        actor: d.decided_by ? actorLabel(d.decided_by) : "An admin",
+        sentence: text(describeDecision(d)),
+        reason: text(d.decision_note),
+        reasonLabel: d.status === "rejected" ? "Reason" : "Note",
+        via: null,
+        approvedBy: null,
+        sources: [],
+        count: 1,
+      };
+    } else {
+      const e = item.entry;
+      const source: Source | null = e.document_id
+        ? { documentId: e.document_id, label: docs[e.document_id] ?? "Document" }
+        : e.source_document
+          ? { documentId: null, label: text(e.source_document) }
+          : null;
+      row = {
+        key: item.key,
+        at: e.created_at,
+        day: formatTimestamp(e.created_at, locale),
+        icon: actorKind(e.actor) === "agent" ? "agent" : "person",
+        actor: actorLabel(e.actor),
+        sentence: text(describeChange(e, people, locale)),
+        reason: text(e.reason),
+        reasonLabel: "Reason",
+        via: viaLabel(e.via),
+        approvedBy: e.approved_by ? actorLabel(e.approved_by) : null,
+        sources: source ? [source] : [],
+        count: 1,
+      };
+    }
+    const last = rows[rows.length - 1];
+    const same =
+      last &&
+      last.icon !== "rejected" &&
+      row.icon !== "rejected" &&
+      last.day === row.day &&
+      last.actor === row.actor &&
+      last.sentence === row.sentence &&
+      last.reason === row.reason &&
+      last.via === row.via &&
+      last.approvedBy === row.approvedBy;
+    if (same) {
+      last.count += 1;
+      for (const src of row.sources) if (!last.sources.some((x) => x.label === src.label && x.documentId === src.documentId)) last.sources.push(src);
+    } else {
+      rows.push(row);
+    }
+  }
+  const time = (at: string) => new Intl.DateTimeFormat(locale ?? undefined, { timeStyle: "short" }).format(new Date(at));
+  const days: { day: string; rows: Row[] }[] = [];
+  for (const row of rows) {
+    const group = days[days.length - 1];
+    if (group && group.day === row.day) group.rows.push(row);
+    else days.push({ day: row.day, rows: [row] });
+  }
+  const detail = (label: string, value: ReactNode) => (
+    <div className="flex gap-3">
+      <dt className="w-24 shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 flex-1">{value}</dd>
+    </div>
+  );
+
   return (
     <Card>
       <CardHeader>
@@ -72,85 +162,74 @@ export function ActivityPanel() {
       <CardContent>
         {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
         {(systemCount > 0 || showSystem) && (
-          <label className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
             <input type="checkbox" checked={showSystem} onChange={(e) => setShowSystem(e.target.checked)} />
-            Show system changes{systemCount > 0 ? ` (${systemCount} hidden in this list)` : ""}: database maintenance done outside the app
+            Show system changes{systemCount > 0 ? ` (${systemCount})` : ""}
+            <InfoHint text="Database maintenance done outside the app" />
           </label>
         )}
-        <ul className="divide-y divide-border">
-          {mergeActivity(entries, decisions, { showSystem }).map((item) => {
-            if (item.kind === "decision") {
-              const d = item.decision;
-              return (
-                <li key={item.key} className="py-3 flex gap-3">
-                  <div className="mt-0.5 shrink-0 text-muted-foreground">
-                    <XCircle className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-foreground">
-                      <span className="font-medium">{d.decided_by ? actorLabel(d.decided_by) : "An admin"}</span> {text(describeDecision(d))}
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      {formatDateTime(item.at, locale)}
-                      {d.decision_note && <span> · {d.status === "rejected" ? "Reason" : "Note"}: {text(d.decision_note)}</span>}
-                    </p>
-                  </div>
-                </li>
-              );
-            }
-            const e = item.entry;
-            const kind = actorKind(e.actor);
-            const via = viaLabel(e.via);
-            return (
-              <li key={item.key} className="py-3 flex gap-3">
-                <div className="mt-0.5 shrink-0 text-muted-foreground">
-                  {kind === "agent" ? <Bot className="h-4 w-4" /> : <User className="h-4 w-4" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm text-foreground">
-                    <span className="font-medium">{actorLabel(e.actor)}</span> {text(describeChange(e, people, locale))}
-                    {via && (
-                      <span
-                        className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${
-                          e.via?.startsWith("mcp:") ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        {via}
-                      </span>
-                    )}
-                    {e.approved_by && (
-                      <span className="ml-2 inline-flex items-center rounded-full bg-success/10 text-success px-2 py-0.5 text-[11px]">
-                        approved by {actorLabel(e.approved_by)}
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2">
-                    <span>{formatDateTime(e.created_at, locale)}</span>
-                    {e.reason && <span>· {text(e.reason)}</span>}
-                    {e.document_id ? (
-                      <a
-                        className="inline-flex items-center gap-1 underline"
-                        href={`/api/documents/${e.document_id}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <FileText className="h-3 w-3" />
-                        {docs[e.document_id] ?? "Document"}
-                      </a>
-                    ) : (
-                      e.source_document && (
-                        <span className="inline-flex items-center gap-1">
-                          <FileText className="h-3 w-3" />
-                          {text(e.source_document)}
-                        </span>
-                      )
-                    )}
-                  </p>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        {days.map((group) => (
+          <section key={group.day} className="mb-4 last:mb-0">
+            <h3 className="mb-1 text-xs font-medium text-muted-foreground">{group.day}</h3>
+            <ul className="divide-y divide-border">
+              {group.rows.map((row) => {
+                const hasDetail = Boolean(row.reason || row.via || row.approvedBy || row.sources.length);
+                const line = (
+                  <>
+                    <span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{time(row.at)}</span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {row.icon === "agent" ? <Bot className="h-4 w-4" /> : row.icon === "rejected" ? <XCircle className="h-4 w-4" /> : <User className="h-4 w-4" />}
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm">
+                      <span className="font-medium">{row.actor}</span> {row.sentence}
+                    </span>
+                    {row.count > 1 && <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">×{row.count}</span>}
+                  </>
+                );
+                if (!hasDetail) {
+                  return (
+                    <li key={row.key} className="flex items-center gap-3 py-2 pl-7">
+                      {line}
+                    </li>
+                  );
+                }
+                return (
+                  <li key={row.key}>
+                    <details className="group">
+                      <summary className="flex cursor-pointer list-none items-center gap-3 py-2 hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
+                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+                        {line}
+                      </summary>
+                      <dl className="space-y-1 pb-3 pl-[6.25rem] text-xs">
+                        {row.reason && detail(row.reasonLabel, row.reason)}
+                        {row.sources.length > 0 &&
+                          detail(
+                            row.sources.length > 1 ? "Sources" : "Source",
+                            <ul className="space-y-0.5">
+                              {row.sources.map((src, i) => (
+                                <li key={i} className="flex items-start gap-1">
+                                  <FileText className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+                                  {src.documentId ? (
+                                    <a className="underline" href={`/api/documents/${src.documentId}`} target="_blank" rel="noreferrer">
+                                      {src.label}
+                                    </a>
+                                  ) : (
+                                    <span>{src.label}</span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>,
+                          )}
+                        {row.via && detail("Channel", row.via.replace(/^(via|from) (the )?/, "").replace(/^./, (c) => c.toUpperCase()))}
+                        {row.approvedBy && detail("Approved by", row.approvedBy)}
+                      </dl>
+                    </details>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
         {loading && (
           <div className="flex justify-center py-6">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />

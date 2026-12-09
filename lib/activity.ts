@@ -166,8 +166,50 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
         : `reset the authenticator of ${person(e.entity_id)}`;
     case "ocf_export":
       return `exported the cap table as OCF (${fmt(after.issuances ?? 0)} grants, ${fmt(after.stakeholders ?? 0)} holders)`;
+    // The share register. Names, codes and descriptions are stored encrypted, so these sentences
+    // use what the log holds in clear: numbers, kinds, dates and statuses.
+    case "register_operations": {
+      const op = `operation no. ${String(row.operation_number ?? "?")}`;
+      const kind = typeof row.kind === "string" ? ` (${row.kind})` : "";
+      if (e.action === "INSERT") return row.status === "posted" ? `posted ${op}${kind}` : `drafted ${op}${kind}`;
+      if (before.status !== after.status) return after.status === "posted" ? `posted ${op}${kind}` : `marked ${op} as ${String(after.status)}`;
+      return `updated ${op}`;
+    }
+    case "register_grant_vesting": {
+      const terms = n(row.total_months) === 0 ? "vested at the start" : `${fmt(row.total_months)} months, ${fmt(row.cliff_months)}-month cliff`;
+      const end = row.vesting_end_date ? `, ending ${day(row.vesting_end_date)}` : "";
+      return `${row.replaces_id ? "changed" : "recorded"} a grant's vesting: ${terms}, from ${day(row.vesting_start_date)}${end}`;
+    }
+    case "shareholder_accounts": {
+      const account = `account no. ${String(row.account_number ?? "?")}`;
+      if (e.action === "INSERT") return `opened ${account}`;
+      if (!before.archived_at && after.archived_at) return `archived ${account}`;
+      return `updated ${account}`;
+    }
+    case "security_classes":
+      if (e.action === "INSERT") return `created a security class${typeof row.kind === "string" ? ` (${row.kind})` : ""}`;
+      if (!before.retired_on && after.retired_on) return `retired a security class on ${day(after.retired_on)}`;
+      return "updated a security class";
+    case "security_class_terms":
+      return `set the terms of a security class, effective ${day(row.effective_date)}`;
+    case "share_pools":
+      return e.action === "INSERT" ? "created a share plan" : "updated a share plan";
+    case "pool_authorizations":
+      return `authorized ${fmt(row.quantity)} rights on a share plan, on ${day(row.authorized_on)}`;
+    case "register_evidence": {
+      const target = row.entity === "account" ? "an account" : "an operation";
+      if (e.action === "INSERT") return `linked a document to ${target}`;
+      if (!before.removed_at && after.removed_at) return `unlinked a document from ${target}`;
+      return `updated a document link on ${target}`;
+    }
+    case "register_valuations":
+      return `${row.replaces_id ? "corrected" : "recorded"} a valuation of ${fmt(row.price_per_unit)} ${String(row.currency ?? "")} per unit, on ${day(row.valued_on)}`.replace("  ", " ");
+    case "register_import_batches":
+      if (e.action === "INSERT") return "started a register import";
+      if (before.status !== after.status) return `marked a register import as ${String(after.status)}`;
+      return "updated a register import";
     default:
-      return `${e.action.toLowerCase()} on ${e.entity}`;
+      return `${e.action === "INSERT" ? "added" : e.action === "DELETE" ? "deleted" : "updated"} ${e.entity.replace(/_/g, " ")}`;
   }
 }
 

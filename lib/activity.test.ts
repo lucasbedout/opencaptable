@@ -127,4 +127,21 @@ describe("archive and decisions", () => {
     );
     expect(items.map((i) => i.key)).toEqual(["a:2", "d:c-1", "a:1"]);
   });
+
+  it("describes register entries from what the log holds in clear", () => {
+    expect(describeChange(entry({ entity: "register_operations", after: { operation_number: 12, kind: "issuance", status: "posted" } }), people)).toBe(
+      "posted operation no. 12 (issuance)",
+    );
+    expect(
+      describeChange(entry({ entity: "register_operations", action: "UPDATE", before: { operation_number: 12, status: "pending" }, after: { operation_number: 12, status: "withdrawn" } }), people),
+    ).toBe("marked operation no. 12 as withdrawn");
+    expect(
+      describeChange(entry({ entity: "register_grant_vesting", after: { total_months: 48, cliff_months: 12, vesting_start_date: "2025-01-15", vesting_end_date: "2026-06-30", replaces_id: "v-1" } }), people, "en-US"),
+    ).toBe("changed a grant's vesting: 48 months, 12-month cliff, from Jan 15, 2025, ending Jun 30, 2026");
+    expect(describeChange(entry({ entity: "shareholder_accounts", after: { account_number: 7, display_name: "enc:v1:xxxx" } }), people)).toBe("opened account no. 7");
+    expect(describeChange(entry({ entity: "pool_authorizations", after: { quantity: 5000, authorized_on: "2025-03-01" } }), people, "en-US")).toBe(
+      "authorized 5,000 rights on a share plan, on Mar 1, 2025",
+    );
+    expect(describeChange(entry({ entity: "some_new_table", action: "UPDATE", after: { id: "x" } }), people)).toBe("updated some new table");
+  });
 });
