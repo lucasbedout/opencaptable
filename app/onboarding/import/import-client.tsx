@@ -1,5 +1,6 @@
 "use client";
 
+import type { GrantType } from "@/lib/instruments";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, FileUp, Loader2, TriangleAlert } from "lucide-react";
@@ -19,7 +20,7 @@ import {
 import { OcfStep, type OcfUpload } from "./ocf-step";
 import { reportError } from "@/lib/report-error";
 
-type EquityType = "BSPCE" | "BSA" | "SO";
+type EquityType = GrantType;
 interface SheetPreview {
   name: string;
   headers: string[];
@@ -233,6 +234,7 @@ export function ImportClient({ currency, secondFactorPending = false }: { curren
 
 function Totals({ totals }: { totals: ImportTotals }) {
   return (
+    <>
     <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
       <Stat label="Valid rows" value={`${totals.valid} / ${totals.rows}`} />
       <Stat label="Holders" value={num(totals.holders)} />
@@ -245,6 +247,20 @@ function Totals({ totals }: { totals: ImportTotals }) {
       />
       {(totals.alreadyDrafted ?? 0) > 0 && <Stat label="Already drafted" value={`${num(totals.alreadyDrafted)} left out`} tone="bad" />}
     </div>
+    {(totals.review ?? []).length > 0 && (
+      <div className="rounded-md border border-destructive/50 bg-destructive/5 p-3 text-sm" role="alert">
+        <p className="font-medium">Instruments to review (not posted)</p>
+        <ul className="mt-1 list-disc pl-5">
+          {totals.review.map((r) => (
+            <li key={r.label}>
+              {r.reason}: {r.rows} row{r.rows === 1 ? "" : "s"} (line{r.lines.length === 1 ? "" : "s"} {r.lines.slice(0, 10).join(", ")}
+              {r.lines.length > 10 ? ", ..." : ""})
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+    </>
   );
 }
 

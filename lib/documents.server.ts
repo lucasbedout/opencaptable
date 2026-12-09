@@ -65,8 +65,22 @@ export function isFolder(v: unknown): v is DocumentFolder {
 }
 
 /** MIME type from the extension, confirmed by the file's first bytes. Rejects anything else. */
-export function detectMimeType(fileName: string, bytes: Uint8Array, opts: { ocfPackage?: boolean } = {}): string {
+export function detectMimeType(
+  fileName: string,
+  bytes: Uint8Array,
+  opts: { ocfPackage?: boolean; registerPayload?: boolean } = {}
+): string {
   const ext = fileExtension(sanitizeFilename(fileName));
+  // A register import's JSON payload, kept as its original (ADR-0007, lib/register/import). Accepted
+  // ONLY from that code path, never as an ordinary document upload.
+  if (opts.registerPayload && ext === "json") {
+    try {
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      throw new DocumentError("The file content does not match its .json extension.");
+    }
+    return "application/json";
+  }
   if (opts.ocfPackage && OCF_MIME_BY_EXT[ext]) {
     const zip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
     let json = false;
@@ -162,11 +176,11 @@ export async function storeDocument(db: TenantDb, input: StoreDocumentInput): Pr
  */
 export async function stageDocumentBytes(
   db: TenantDb,
-  input: { bytes: Uint8Array; fileName: string; folder: DocumentFolder; id: string }
+  input: { bytes: Uint8Array; fileName: string; folder: DocumentFolder; id: string; registerPayload?: boolean }
 ): Promise<{ storagePath: string; sha256: string; mime: string; size: number }> {
   if (input.bytes.byteLength === 0) throw new DocumentError("The file is empty.");
   if (input.bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("The file is larger than 25 MB.");
-  const mime = detectMimeType(input.fileName, input.bytes);
+  const mime = detectMimeType(input.fileName, input.bytes, { registerPayload: input.registerPayload === true });
   const storagePath = newStoragePath(db, input.folder, input.fileName, input.id);
   const { error } = await db.storage.upload(DOCUMENT_BUCKET, storagePath, input.bytes, { contentType: mime, upsert: false });
   if (error) throw storageFailure("upload", error);
@@ -190,6 +204,8 @@ export async function finalizeUpload(db: TenantDb, input: {
   id?: string;
   /** Refuse the file unless its bytes hash to this (the hash checked when it was staged). */
   expectedSha256?: string;
+  /** The kept payload of a register import: .json is accepted (lib/register/import only). */
+  registerPayload?: boolean;
 }): Promise<DbDocument> {
   // The path must be one this company was handed: "<company_id>/<folder>/<uuid>/<name>".
   if (!input.storagePath.startsWith(`${db.companyId}/${input.folder}/`) || input.storagePath.includes(".."))
@@ -201,7 +217,7 @@ export async function finalizeUpload(db: TenantDb, input: {
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOCUMENT_BYTES) throw new DocumentError("Invalid file size.");
-  const mime = detectMimeType(input.fileName, bytes);
+  const mime = detectMimeType(input.fileName, bytes, { registerPayload: input.registerPayload === true });
   const sha256 = sha256Hex(bytes);
   if (input.expectedSha256 && input.expectedSha256 !== sha256)
     throw new DocumentError("The stored file does not match the one that was proposed. Upload it again.", 409);

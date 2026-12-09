@@ -1,6 +1,6 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { attachCodec, encodeInsertRows, isEncryptedTable } from "@/lib/field-codec.server";
+import { attachCodec, blindKey, encodeInsertRows, encodeUpdateBody, isEncryptedTable, type EncryptedTable } from "@/lib/field-codec.server";
 import { decryptBytes, encryptBytes, encryptionEnabled, isEncryptedBytes } from "@/lib/field-crypto.server";
 
 // The ONLY way server code touches company data with the service role (ADR-0006).
@@ -33,8 +33,36 @@ export const TENANT_TABLES = [
   "company_secrets",
   "webhook_endpoints",
   "webhook_deliveries",
+  "shareholder_accounts",
+  "security_classes",
+  "share_pools",
+  "pool_authorizations",
+  "register_counters",
+  "register_operations",
+  "register_lines",
+  "security_class_terms",
+  "register_grant_links",
+  "register_import_batches",
+  "register_import_files",
+  "register_import_rows",
+  "register_evidence",
+  "register_valuations",
 ] as const;
 export type TenantTable = (typeof TENANT_TABLES)[number];
+
+/**
+ * Database functions server code may call, always for this company only: tenantDb passes its own
+ * company as p_company (a caller cannot name another one). Each runs as one transaction.
+ */
+export const TENANT_RPCS = [
+  "register_post_operation",
+  "register_complete_exercise",
+  "register_withdraw_exercise",
+  "register_add_authorization",
+  "register_set_class_retired",
+  "register_import_publish",
+] as const;
+export type TenantRpc = (typeof TENANT_RPCS)[number];
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -121,6 +149,23 @@ export function tenantDb(companyId: string) {
       return data === true;
     },
     /**
+     * Rows for a register writer (a SECURITY DEFINER function that inserts what it is given): ids
+     * set, blind indexes computed, encrypted columns encrypted with this company's key. The function
+     * never sees a plaintext value.
+     */
+    encodeRows: <R extends Record<string, unknown>>(table: EncryptedTable, rows: R[]): R[] => encodeInsertRows(table, companyId, rows) as R[],
+    /** One row's columns for an update a writer applies (AAD = its id). */
+    encodeUpdate: (table: EncryptedTable, id: string, values: Record<string, unknown>) => encodeUpdateBody(table, companyId, id, values),
+    /** The blind index to filter on instead of an encrypted column (a source id, a class code). */
+    blindKey: (table: EncryptedTable, column: string, value: string) => blindKey(companyId, table, column, value),
+    /** One allow-listed database function, pinned to this company (p_company). */
+    rpc: async <T = unknown>(fn: TenantRpc, args: Record<string, unknown>): Promise<{ data: T | null; error: { message: string; code?: string } | null }> => {
+      if (!(TENANT_RPCS as readonly string[]).includes(fn)) throw new TenantError(`tenantDb: ${fn} is not allowed`);
+      if ("p_company" in args) throw new TenantError("tenantDb: p_company is set by tenantDb");
+      const { data, error } = await client.rpc(fn as never, { ...args, p_company: companyId } as never);
+      return { data: (data ?? null) as T | null, error: error ? { message: error.message, code: error.code } : null };
+    },
+    /**
      * Encryption backfill only (lib/encrypt-existing.server.ts): rows exactly as stored, scoped to
      * this company, no decryption. Never use it to show data.
      */
@@ -194,6 +239,11 @@ export function tenantDb(companyId: string) {
             throw new TenantError("tenantDb: only staged uploads can be removed");
         }
         return client.storage.from(bucket).remove(paths);
+      },
+      /** Remove objects: only temporary staging copies (equity documents are never deleted). */
+      removeStaging: (paths: string[]) => {
+        if (paths.some((p) => !p.startsWith(`${companyId}/import-staging/`))) throw new TenantError("tenantDb: only import staging copies can be removed");
+        return client.storage.from("register-import-staging").remove(paths.map(bucketPath));
       },
       /**
        * Signed download URL for a document row read through this tenantDb (so it belongs to the

@@ -3,7 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { tenantDb, type TenantDb } from "@/lib/tenant-db";
 import { DOCUMENT_BUCKET } from "@/lib/documents.server";
 import { DOCUMENT_FOLDERS } from "@/lib/documents";
-import { aadFor, decodeValue, encodeLegacyAuditRow, encodeValue, ENCRYPTED_COLUMNS, type EncryptedTable, type FieldKind } from "@/lib/field-codec.server";
+import { aadFor, decodeValue, encodeLegacyAuditRow, encodeValue, ENCRYPTED_COLUMNS, LEGACY_ENCRYPTED_TABLES, type EncryptedTable, type FieldKind } from "@/lib/field-codec.server";
 import { encryptText, encryptionEnabled, isEncryptedText } from "@/lib/field-crypto.server";
 
 // One-off backfill (docs/encryption.md "Turning encryption on"), run by POST /api/ops/encrypt-existing.
@@ -71,7 +71,8 @@ export async function encryptCompany(companyId: string): Promise<CompanyReport> 
     if (report.errors.length < 20) report.errors.push(`${where}: ${e instanceof Error ? e.message : String(e)}`);
   };
 
-  for (const table of Object.keys(ENCRYPTED_COLUMNS) as EncryptedTable[]) {
+  // Register tables (ADR-0007) were encrypted from their first row: only the older tables need it.
+  for (const table of LEGACY_ENCRYPTED_TABLES) {
     const cols = Object.keys(ENCRYPTED_COLUMNS[table]);
     await eachRow(db, table, ["id", ...cols].join(", "), async (r) => {
       const change = legacyRowChanges(table, companyId, r);

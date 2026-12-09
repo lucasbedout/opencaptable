@@ -178,6 +178,20 @@ describe("preview = drafts (QA #3, #4, #18)", () => {
     expect(r.rows[0].problems).toEqual([]);
     expect(r.strikeNote).toBeNull();
   });
+
+  it("PDF extraction: the instrument label as written decides, so an ABSA the model called BSA is held for review", async () => {
+    const { rowsFromExtraction } = await import("./import.server");
+    const base = { holder_email: "y@acme.test", holder_name: "Y", shares: 5, grant_date: "2025-02-01", strike_price: 1, vesting_start_date: null, cliff_months: null, vesting_months: null, grant_reference: null, subscription_price: null };
+    const rows = rowsFromExtraction([
+      { ...base, equity_type: "BSA", instrument_label: "ABSA 2024" },
+      { ...base, equity_type: "BSA", instrument_label: "BSA AIR" },
+      { ...base, equity_type: "BSPCE", instrument_label: "BSPCE 2025-1" },
+      { ...base, equity_type: "SO", instrument_label: null },
+    ]);
+    expect(rows.map((r) => r.equity_type)).toEqual([null, null, "BSPCE", "SO"]);
+    expect(rows[0].problems.join(" ")).toMatch(/ABSA .*needs review/);
+    expect(rows[1].problems.join(" ")).toMatch(/BSA AIR .*needs review/);
+  });
 });
 
 describe("staging: the preview stores no document (QA #17, round 2)", () => {

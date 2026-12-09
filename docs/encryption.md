@@ -17,6 +17,12 @@ That is the rule. What they cannot see is listed below.
 | `equity_audit_log` | the audit trigger copies whole rows, so `before` / `after` hold the same ciphertexts as the source row; `reason` and `source_document` too | actor, action, entity, dates |
 | `documents` | `title`, `file_name`, `note` | folder, size, MIME type, sha256 of the plaintext, dates |
 | Storage `equity-documents` | every object: document files, agent uploads waiting for approval, staged import files | object path (built from ids only) |
+| Share register (ADR-0007): `shareholder_accounts` | the holder's whole identity (`display_name`, names, birth date and place, nationality, legal name and form, registration number, representative, address, email), `source_id`, `note`, `change_reason`, `source_document` | id, account number, kind, linked `user_id`, dates |
+| `security_classes`, `security_class_terms` | `code`, `name`, `nominal_value`, exercise ratio and price (and their dated versions), `characteristics`, `source_id`, reasons | id, kind, category, currency, underlying class, dates |
+| `share_pools`, `pool_authorizations` | `name`, `quantity`, `resolution`, `source_id`, reasons | ids, pool, return rule, dates |
+| `register_operations`, `register_lines` | `quantity`, ratio, `rounding`, `unit_price`, `nominal_value_after`, `description`, `source_id`, reasons, sources | ids, operation number, kind, status, effective and inscription dates, `adjustment` flag, `pool_effect`, FKs, approver and author |
+| `register_import_batches`, `_files`, `_rows` | label, decisions, sheets summary, file name, every staged record and its problems (`data`, `issues`, `source_id`); staged rows are deleted when the batch is published or abandoned, and by the daily expiry | status, dates, hashes, sizes, payload section and position; `last_error` holds a code only |
+| `register_evidence`, `register_valuations`, `register_grant_links` | signers, signature reference, note, price, basis, reasons | roles, methods, dates, hashes, FKs |
 | `webhook_deliveries.payload` | a grant's share count, a document's title, a draft's summary (copied encrypted by the trigger; the app writes the human summary right before sending) | event type, ids, dates |
 
 Not encrypted: identity (`profiles`, `company_members`: names, emails, roles), `companies`,
@@ -49,6 +55,18 @@ Help center, education pages, public pages and the knowledge base are not affect
     (a company has at most a few thousand rows). The CHECK constraints that inspected these values
     are gone; the same bounds live in `lib/validation.ts`, used by every write path.
   - New rows get their id from the app (the AAD needs it).
+  - A value that must be unique or looked up (a class code, a pool name, a source id) also gets a
+    blind index: `*_key` = HMAC-SHA256 with a key derived from the company key
+    (`BLIND_INDEXES` in the codec). The database enforces uniqueness on it; the app filters on it.
+    Equal values of one company have equal indexes (that much is visible); nothing else is.
+  - The share register's rules (no negative position on any date, pool coverage, ratios, split
+    and correction lines) cannot run in SQL on ciphertext. They run in the app
+    (`lib/register/validate.ts`) against the ledger read at version N; the SQL writers
+    (`register_post_operation`, `register_complete_exercise`, `register_withdraw_exercise`,
+    `register_add_authorization`, `register_set_class_retired`, `register_import_publish`) lock
+    the company's `register_counters` row, refuse the write if the version moved (`OC001`: the
+    app reads, validates and writes again, 3 times at most), number, insert and bump the version.
+    Register tables refuse inserts made outside these writers.
   - Files are never served by a raw Storage signed URL (it would serve ciphertext).
     `/api/documents/<id>` checks access with the caller's session (RLS, `can_read_document`) and
     streams the decrypted file. MCP `get_document` returns a 2-minute app link

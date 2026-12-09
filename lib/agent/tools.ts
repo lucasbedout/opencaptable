@@ -10,6 +10,7 @@
 //   - no hard deletes: grants are cancelled, company facts are superseded;
 //   - duplicate-grant rejection and validation of every field.
 
+import { classifyInstrument, GRANT_TYPES, grantTypeProblem } from "@/lib/instruments";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { tenantDb, type TenantDb } from "@/lib/tenant-db";
 import { AccountError, changeLoginEmail, ensureLogin } from "@/lib/accounts.server";
@@ -33,7 +34,7 @@ import {
 } from "@/lib/pending-exercise";
 import { apiToAllocation, dbToApi, type ApiAllocation } from "@/lib/allocations";
 import { STRIKE_PRICE_REQUIRED } from "@/lib/vesting-defaults";
-import { poolUsage } from "@/lib/company-facts-pool";
+import { poolUsage, withRegister } from "@/lib/company-facts-pool";
 import {
   MAX_PRICE_PER_SHARE,
   MAX_VESTING_MONTHS,
@@ -75,6 +76,7 @@ import { importVestingChoice } from "@/lib/import/validate";
 import { EXPORT_TOOLS } from "./tools-export";
 import { WEBHOOK_TOOLS } from "./tools-webhooks";
 import { OCF_TOOLS } from "./tools-ocf";
+import { registerTools } from "./register-tools";
 
 export { ToolError } from "./tool-error";
 
@@ -91,7 +93,7 @@ export interface ToolContext {
 /** What a write would do. Returned by a dry run, stored on the pending change. */
 export interface ChangePreview {
   summary: string;
-  entity: "allocations" | "company_members" | "company_facts" | "documents" | "document_links";
+  entity: "allocations" | "company_members" | "company_facts" | "documents" | "document_links" | "register_operations";
   entityId: string | null;
   before: unknown;
   after: unknown;
@@ -136,7 +138,7 @@ export interface ToolDef {
 type Args = Record<string, unknown>;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EQUITY_TYPES = ["BSPCE", "BSA", "SO"] as const;
+const EQUITY_TYPES = GRANT_TYPES;
 
 function has(args: Args, key: string) {
   return Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined;
@@ -240,7 +242,11 @@ function departureNote(departure: string | null): string {
 function equityTypeArg(args: Args, key: string, required: boolean) {
   const v = str(args, key, required as false);
   if (v === undefined) return undefined;
-  if (!(EQUITY_TYPES as readonly string[]).includes(v)) throw new ToolError(`${key} must be one of ${EQUITY_TYPES.join(", ")}`);
+  if (!(EQUITY_TYPES as readonly string[]).includes(v)) {
+    // Exact values only. Say why a near miss ("ABSA", "BSA AIR") is refused instead of mapping it.
+    const why = grantTypeProblem(classifyInstrument(v));
+    throw new ToolError(`${key} must be one of ${EQUITY_TYPES.join(", ")}${why ? ` (${why})` : ""}`);
+  }
   return v as (typeof EQUITY_TYPES)[number];
 }
 
@@ -545,10 +551,11 @@ async function newGrantChecks(holderId: string | null, shares: number, facts: Co
   const { data, error } = await db().from("allocations").select("*").is("cancelled_at", null);
   if (error) throw dbFail(error);
   const rows = (data ?? []) as DbAllocation[];
-  const pool = poolUsage(rows, facts);
+  const { registerPoolFigures } = await import("@/lib/register/grants.server");
+  const pool = withRegister(poolUsage(rows, facts), await registerPoolFigures(db()));
   const warnings = grantSizeWarnings(shares, {
     poolAvailable: pool.poolSize > 0 ? pool.available : null,
-    fullyDiluted: pool.fullyDilutedEntered || null,
+    fullyDiluted: (pool.source === "register" ? pool.fullyDilutedComputed : pool.fullyDilutedEntered) || null,
   });
   const departures = holderId
     ? rows.filter((r) => r.user_id === holderId && r.termination_date).map((r) => r.termination_date as string).sort()
@@ -749,7 +756,9 @@ const TOOL_DEFS: ToolDef[] = [
       const active = rows.filter((r) => !r.cancelled_at).map((r) => ({ row: r, api: dbToApi(r) }));
       // Pool and per-grant figures from the same helpers as the admin screen: lapsed shares and a
       // leaver's forfeited unvested shares return to the pool, exercised shares stay used.
-      const pool = poolUsage(rows, facts);
+      const { registerPoolFigures } = await import("@/lib/register/grants.server");
+      const grantPool = poolUsage(rows, facts);
+      const pool = withRegister(grantPool, await registerPoolFigures(db()));
       const figures = new Map(active.map((g) => [g.api.id, grantFigures(g.row, facts)]));
       const held = (g: { api: ApiAllocation }) => figures.get(g.api.id)?.held ?? 0;
       const signed = active.filter((g) => g.api.status === "signed").reduce((s, g) => s + held(g), 0);
@@ -810,9 +819,9 @@ const TOOL_DEFS: ToolDef[] = [
           /** Shares on the letters of active grants, before lapses and forfeits. */
           granted_shares: pool.granted,
           /** Held: granted - lapsed - forfeited (what the pool counts as used). */
-          active_granted_shares: pool.used,
+          active_granted_shares: grantPool.used,
           signed_shares: signed,
-          promised_shares: pool.used - signed,
+          promised_shares: grantPool.used - signed,
           exercised_shares: pool.exercised,
           lapsed_shares: pool.lapsed,
           forfeited_shares: pool.forfeited,
@@ -823,8 +832,10 @@ const TOOL_DEFS: ToolDef[] = [
           pool_used: pool.used,
           pool_remaining: pool.available,
           pool_used_pct: pool.usedPct === null ? null : Math.round(pool.usedPct * 100) / 100,
-          fully_diluted_shares: pool.fullyDilutedEntered,
+          fully_diluted_shares: pool.source === "register" ? pool.fullyDilutedComputed : pool.fullyDilutedEntered,
           fully_diluted_computed: pool.fullyDilutedComputed,
+          /** "register": pool and fully diluted come from the share register; "facts": from the entered figures. */
+          pool_figures_source: pool.source,
           grants_without_vesting: noVesting.length,
           holders: holders.length,
         },
@@ -2006,6 +2017,8 @@ const TOOL_DEFS: ToolDef[] = [
       }
     },
   },
+  // Shareholder register: read it, import into it (ADR-0007).
+  ...registerTools({ db: () => db(), stage }),
   // Public knowledge base (rules, benchmarks, resources). Read-only, no company data.
   ...KNOWLEDGE_TOOLS,
   ...EXPORT_TOOLS,

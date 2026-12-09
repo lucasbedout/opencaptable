@@ -246,3 +246,150 @@ d("Field encryption: the operator only sees ciphertext", () => {
     expect((await appFetch("/api/ops/encrypt-existing", { method: "POST", bearer: "wrong" })).status).toBe(401);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// The shareholder register (ADR-0007): after normal app writes (admin API: accounts, classes, a
+// pool, manual operations, a split, an exercise; MCP: an Equify-style import), every register
+// table holds no plaintext quantity, price, name or address; holders read only their allowed
+// fields; concurrent postings keep gapless numbers.
+// ---------------------------------------------------------------------------------------------
+const R = {
+  ISSUED: 48_271,
+  RIGHTS: 1_237,
+  PRICE: 7.3123,
+  NOMINAL: 0.0417,
+  NAME: "Zéphyrin Quaglia",
+  ADDRESS: "17 impasse Xylophone",
+  CLASS: `ZQ-${randomUUID().slice(0, 4)}`,
+  POOL: `Plan Xylophone ${randomUUID().slice(0, 4)}`,
+};
+const REG_NUMBERS = [R.ISSUED, R.RIGHTS, R.PRICE, R.NOMINAL, R.ISSUED * 3, R.RIGHTS * 3].map(String);
+/** A raw dump with ciphertexts, hashes, ids and timestamps removed: what is left is what the operator reads. */
+const readable = (v: unknown) =>
+  JSON.stringify(v)
+    .replace(/enc:v1:[A-Za-z0-9+/=.]+/g, "<enc>")
+    .replace(/[0-9a-f]{64}/g, "<hash>")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
+    .replace(/\d{4}-\d{2}-\d{2}T[0-9:.+]+/g, "<ts>");
+const REGISTER_TABLES = [
+  "shareholder_accounts", "security_classes", "security_class_terms", "share_pools", "pool_authorizations", "register_operations",
+  "register_lines", "register_import_batches", "register_import_files", "register_import_rows", "register_grant_links",
+] as const;
+
+d("Field encryption: the share register", () => {
+  const reg = { holder: "", account: "", ao: "", bspce: "", pool: "", imported: "", cookieHolder: "" };
+  const post = async (operation: Record<string, unknown>, reason = "Recorded from the signed minutes (fictional)") => {
+    const r = await appFetch("/api/admin/register/operations", { cookie: admin, method: "POST", body: JSON.stringify({ action: "post", operation, reason }) });
+    const body = await r.json();
+    if (r.status !== 200) throw new Error(`post ${operation.kind}: ${r.status} ${JSON.stringify(body)}`);
+    return body.result as { id: string; operation_number: number };
+  };
+  const setup = async (action: string, payload: Record<string, unknown>) => {
+    const r = await appFetch("/api/admin/register/setup", { cookie: admin, method: "POST", body: JSON.stringify({ action, ...payload }) });
+    const body = await r.json();
+    if (r.status !== 200) throw new Error(`${action}: ${r.status} ${JSON.stringify(body)}`);
+    return body;
+  };
+
+  beforeAll(async () => {
+    if (!admin) admin = await sessionCookie(await signIn(PEOPLE.alice.email, { mfa: true }), ACME);
+    const today = new Date().toISOString().slice(0, 10);
+    // Bruno's linked account (other suites may have made one): his identity is set on a new one.
+    const { data: linked } = await serviceClient().from("shareholder_accounts").select("id").eq("company_id", ACME).eq("user_id", PEOPLE.bruno.id).maybeSingle();
+    reg.holder =
+      linked?.id ??
+      (await setup("create_account", { account: { kind: "individual", first_name: "Bruno", last_name: "Petit", user_id: PEOPLE.bruno.id } })).account.id;
+    reg.account = (await setup("create_account", { account: { kind: "individual", first_name: "Zéphyrin", last_name: "Quaglia", address: R.ADDRESS, birth_date: "1977-07-07", email: "zq@fictional.test" } })).account.id;
+    reg.ao = (await setup("create_class", { securityClass: { code: R.CLASS, name: "Actions Xylophone", kind: "ordinary_share", nominal_value: R.NOMINAL, created_on: "2024-01-01" } })).securityClass.id;
+    reg.bspce = (await setup("create_class", { securityClass: { code: `${R.CLASS}-B`, name: "BSPCE Xylophone", kind: "bspce", underlying_class_id: reg.ao, exercise_ratio_numerator: 1, exercise_ratio_denominator: 1, exercise_price: R.PRICE, created_on: "2024-01-01" } })).securityClass.id;
+    reg.pool = (await setup("create_pool", { pool: { name: R.POOL, security_class_id: reg.bspce } })).pool.id;
+    await setup("authorize_pool", { authorization: { pool_id: reg.pool, quantity: R.RIGHTS * 2, authorized_on: "2024-01-01", resolution: "AGE Xylophone (fictional)" } });
+    await post({ kind: "issuance", effective_date: today, unit_price: R.PRICE, description: `Souscription ${R.NAME}`, lines: [{ account_id: reg.account, security_class_id: reg.ao, quantity: R.ISSUED }, { account_id: reg.holder, security_class_id: reg.ao, quantity: 11 }] });
+    await post({ kind: "issuance", effective_date: today, lines: [{ account_id: reg.account, security_class_id: reg.bspce, quantity: R.RIGHTS, pool_id: reg.pool }] });
+    await post({ kind: "split", effective_date: today, security_class_id: reg.ao, ratio_numerator: 3, ratio_denominator: 1, nominal_value_after: R.NOMINAL / 3 });
+    // After the 3:1 split each BSPCE gives 3 shares (decision 3): the exercise uses those terms.
+    await post({ kind: "exercise", effective_date: today, from_class_id: reg.bspce, to_class_id: reg.ao, holders: [{ account_id: reg.account, quantity: R.RIGHTS, pool_id: reg.pool }] });
+    // An import, by an agent, in a company of its own.
+    const { newCompany } = await import("./register-helpers");
+    reg.imported = await newCompany("Encrypted Import SAS");
+    const token = "eqa_" + randomBytes(32).toString("base64url");
+    await serviceClient().from("agent_tokens").insert({ company_id: reg.imported, name: `enc-reg-${randomUUID().slice(0, 6)}`, token_hash: createHash("sha256").update(token).digest("hex"), scopes: ["read", "write"], mode: "live" });
+    const { syntheticPayload } = await import("@/lib/register/import/synthetic-payload");
+    const payload = syntheticPayload({ label: `enc ${randomUUID()}` });
+    payload.accounts = payload.accounts!.map((a) => (a.source_id === "H-001" ? { ...a, first_name: "Zéphyrin", last_name: "Quaglia", address: R.ADDRESS } : a));
+    const imp = await mcp(token, "import_register", { ...payload, reason: "Migration from Equify (fictional)" });
+    expect(imp.published).toBe(true);
+    reg.cookieHolder = await sessionCookie(await signIn(PEOPLE.bruno.email), ACME);
+  }, 120_000);
+
+  it("every register table holds ciphertext only: no quantity, price, name or address", async () => {
+    let seen = 0;
+    for (const t of REGISTER_TABLES) {
+      const { data, error } = await serviceClient().from(t).select("*").in("company_id", [ACME, reg.imported]);
+      expect(error, t).toBeNull();
+      seen += data!.length;
+      const s = readable(data);
+      for (const n of REG_NUMBERS) expect(s, `${t}: plaintext ${n}`).not.toMatch(new RegExp(`(^|[^0-9.])${n.replace(".", "\\.")}([^0-9]|$)`));
+      for (const w of [R.NAME, "Zéphyrin", "Quaglia", R.ADDRESS, "Xylophone", R.CLASS, "Ana", "Fictive", "Imaginaire"]) expect(s, `${t}: ${w}`).not.toContain(w);
+    }
+    expect(seen).toBeGreaterThan(20);
+    const { data: lines } = await serviceClient().from("register_lines").select("quantity, pool_effect").eq("company_id", ACME).limit(50);
+    for (const l of lines!) enc(l.quantity);
+    const { data: ops } = await serviceClient().from("register_operations").select("*").eq("company_id", reg.imported);
+    for (const o of ops!) {
+      enc(o.source_id);
+      expect(o.operation_number).toBeGreaterThan(0);
+      expect(o.effective_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(o.inscription_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+    const { data: acct } = await serviceClient().from("shareholder_accounts").select("*").eq("id", reg.account).single();
+    for (const c of ["display_name", "first_name", "last_name", "birth_date", "address", "email"]) enc(acct![c]);
+    expect(acct!.account_number).toBeGreaterThan(0);
+  });
+
+  it("audit copies of register rows are ciphertext; staged import rows are gone after the publish", async () => {
+    const { data } = await serviceClient().from("equity_audit_log").select("before, after, reason, source_document").in("entity", [...REGISTER_TABLES]).eq("company_id", ACME).order("created_at", { ascending: false }).limit(200);
+    expect(data!.length).toBeGreaterThan(5);
+    const s = readable(data);
+    for (const w of [R.NAME, R.ADDRESS, "Xylophone", String(R.ISSUED)]) expect(s).not.toContain(w);
+    const { count } = await serviceClient().from("register_import_rows").select("id", { count: "exact", head: true }).eq("company_id", reg.imported);
+    expect(count).toBe(0);
+  });
+
+  it("the app reads every figure back (admin)", async () => {
+    const t = await (await appFetch("/api/admin/register/cap-table", { cookie: admin })).json();
+    const mine = t.capTable.holdings.find((h: { account_id: string; security_class_id: string }) => h.account_id === reg.account && h.security_class_id === reg.ao);
+    expect(mine.quantity).toBe(R.ISSUED * 3 + R.RIGHTS * 3);
+    expect(t.accounts.find((a: { id: string }) => a.id === reg.account).display_name).toBe(R.NAME);
+    const ops = await (await appFetch("/api/admin/register/operations", { cookie: admin })).json();
+    expect(JSON.stringify(ops)).toContain(`Souscription ${R.NAME}`);
+  });
+
+  it("a holder reads their own account and lines, decrypted, and only the allowed fields", async () => {
+    const r = await appFetch(`/api/register/me?date=${new Date().toISOString().slice(0, 10)}`, { cookie: reg.cookieHolder });
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body.holdings).toEqual(expect.arrayContaining([{ account_id: reg.holder, security_class_id: reg.ao, quantity: 33 }]));
+    const s = JSON.stringify(body);
+    for (const w of [R.NAME, "Souscription", String(R.PRICE), "approved_by", "description", "unit_price", "source_id", R.CLASS]) expect(s, w).not.toContain(w);
+    for (const o of body.operations) expect(Object.keys(o).sort()).toEqual(["effective_date", "id", "inscription_date", "kind", "lines", "operation_number"]);
+    expect(body.classes.find((c: { id: string }) => c.id === reg.ao)).toEqual({ id: reg.ao, name: "Actions Xylophone", kind: "ordinary_share", category: "share" });
+    // The session itself cannot select the other columns.
+    const { client } = await signIn(PEOPLE.bruno.email);
+    for (const col of ["description", "unit_price", "source_id", "approved_by", "ratio_numerator"])
+      expect((await client.from("register_operations").select(col).limit(1)).error, col).not.toBeNull();
+    expect((await client.from("register_lines").select("pool_id").limit(1)).error).not.toBeNull();
+  });
+
+  it("two concurrent postings keep gapless numbers", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const [a, b] = await Promise.all([
+      post({ kind: "issuance", effective_date: today, lines: [{ account_id: reg.holder, security_class_id: reg.ao, quantity: 1 }] }),
+      post({ kind: "issuance", effective_date: today, lines: [{ account_id: reg.holder, security_class_id: reg.ao, quantity: 2 }] }),
+    ]);
+    expect(Math.abs(a.operation_number - b.operation_number)).toBe(1);
+    const { data } = await serviceClient().from("register_operations").select("operation_number").eq("company_id", ACME).eq("status", "posted").order("operation_number");
+    const n = data!.map((x) => x.operation_number as number);
+    expect(n).toEqual(Array.from({ length: n.length }, (_, i) => i + 1));
+  });
+});

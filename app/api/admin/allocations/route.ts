@@ -8,6 +8,7 @@
 //                               (lib/vesting-templates.ts; template "no_vesting" = fully vested at grant)
 //   PATCH { id, status } | { id, vesting }   status or vesting change, audited like every admin edit
 //   DELETE ?id=                 -> cancel (never hard-deleted)
+import { isGrantType } from "@/lib/instruments";
 import { NextResponse } from "next/server";
 import { dbErrorResponse } from "@/lib/api-errors";
 import { requireAdmin, UUID_RE } from "@/lib/admin-guard";
@@ -16,7 +17,8 @@ import { getCompanyFacts } from "@/lib/company-facts.server";
 import type { DbAllocation } from "@/lib/database.types";
 import { pendingExerciseAmount } from "@/lib/pending-exercise";
 import { grantPosition } from "@/lib/allocations";
-import { poolUsage } from "@/lib/company-facts-pool";
+import { poolUsage, withRegister } from "@/lib/company-facts-pool";
+import { grantRegisterWarnings, registerPoolFigures } from "@/lib/register/grants.server";
 import { vestingFromRequest } from "@/lib/vesting-templates";
 import type { VestingTerms } from "@/lib/company-facts";
 import { checkDate, normalizeName, parseShareCount } from "@/lib/validation";
@@ -74,9 +76,13 @@ export async function GET() {
       user: person ? { id: person.user_id, email: person.email, fullName: person.full_name } : null,
     };
   });
+  // Once the company keeps its share register here, the register gives the pool and fully diluted
+  // figures; the grants are checked against it (decision 2).
+  const [register, registerLinks] = await Promise.all([registerPoolFigures(db), grantRegisterWarnings(db)]);
   return NextResponse.json({
     allocations,
-    pool: poolUsage(rows, facts),
+    pool: withRegister(poolUsage(rows, facts), register),
+    registerLinks,
     // Admin prompt: "N grants have no vesting: set it".
     withoutVesting: allocations.filter((a) => !a.vesting.recorded).length,
   });
@@ -95,7 +101,7 @@ export async function POST(request: Request) {
   const { userId, grantDate, shares, equityType, strikePrice, status, grantReference } = body;
   if (typeof userId !== "string" || !UUID_RE.test(userId) || typeof grantDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(grantDate) || !shares || !equityType)
     return NextResponse.json({ error: "userId, grantDate, shares, and equityType are required" }, { status: 400 });
-  if (equityType !== "BSPCE" && equityType !== "BSA" && equityType !== "SO")
+  if (!isGrantType(equityType))
     return NextResponse.json({ error: "equityType must be BSPCE, BSA, or SO" }, { status: 400 });
   if (status !== undefined && status !== "signed" && status !== "promised")
     return NextResponse.json({ error: "status must be signed or promised" }, { status: 400 });
