@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ACME, PEOPLE, anonClient, appFetch, serviceClient, sessionCookie, signIn } from "./helpers";
-import { actor, db, newCompany, scenarioSetup } from "./register-helpers";
+import { actor, db, encInsert, newCompany, scenarioSetup } from "./register-helpers";
 
 const tag = randomUUID().slice(0, 6);
 
@@ -14,9 +14,8 @@ async function linked(company: string, userId: string, name: string) {
   const svc = serviceClient();
   const { data } = await svc.from("shareholder_accounts").select("id").eq("company_id", company).eq("user_id", userId).maybeSingle();
   if (data) return data.id as string;
-  const r = await svc.from("shareholder_accounts").insert({ company_id: company, kind: "individual", display_name: name, user_id: userId, created_by: "test" }).select("id").single();
-  if (r.error) throw r.error;
-  return r.data.id as string;
+  // Through the codec: the name is an encrypted column and the app gives the row its id.
+  return encInsert(company, "shareholder_accounts", { kind: "individual", display_name: name, user_id: userId, created_by: "test" });
 }
 
 async function grantLines(company: string, operationId: string) {
@@ -160,15 +159,17 @@ describe("agent tools: set_holder_group and set_grant_vesting", () => {
     const { applyChange } = await import("@/lib/agent/approvals");
     const applied = await applyChange(company, r.json.change_id, "admin:overview-test@fictional.test");
     expect(applied).toMatchObject({ status: "applied", result: { changed: true, group: "founder" } });
-    const { data: audit } = await serviceClient().from("equity_audit_log").select("company_id, action, approved_by, reason").eq("entity", "shareholder_accounts").eq("entity_id", s.holderA.id).eq("action", "UPDATE");
-    expect(audit).toEqual([{ company_id: company, action: "UPDATE", approved_by: "admin:overview-test@fictional.test", reason: "Founder per the bylaws (fictional)" }]);
+    // Through tenantDb: the reason is ciphertext to the service role.
+    const { data: audit } = await (await db(company)).from("equity_audit_log").select("*").eq("entity", "shareholder_accounts").eq("entity_id", s.holderA.id).eq("action", "UPDATE");
+    expect(audit).toHaveLength(1);
+    expect(audit![0]).toMatchObject({ company_id: company, action: "UPDATE", approved_by: "admin:overview-test@fictional.test", reason: "Founder per the bylaws (fictional)" });
   });
 
   it("live mode sets a group, refuses an unknown group, and a no-op changes nothing", async () => {
     expect((await mcp(t.live, "set_holder_group", { account_number: s.holderB.account_number, group: "investor", reason: "Fund (fictional)" })).json).toMatchObject({ changed: true, group: "investor" });
     expect((await mcp(t.live, "set_holder_group", { account_number: s.holderB.account_number, group: "investor", reason: "again" })).json).toMatchObject({ changed: false });
     expect((await mcp(t.live, "set_holder_group", { account_number: s.holderB.account_number, group: "advisor", reason: "nope" })).isError).toBe(true);
-    const reg = await mcp(t.live, "get_register", { as_of: "2024-12-31" });
+    const reg = await mcp(t.live, "get_register", { as_of: "2024-12-31", basis: "effective" });
     expect(reg.json.holdings).toEqual(expect.arrayContaining([expect.objectContaining({ account_number: s.holderB.account_number, group: "investor" })]));
   });
 
@@ -218,7 +219,8 @@ describe("agent tools: set_holder_group and set_grant_vesting", () => {
     const { loadCompanyOverview } = await import("@/lib/register/overview.server");
     const d = await db(company);
     expect(await loadCompanyOverview({ isAdmin: false, companyId: company, db: d })).toBeNull();
-    const o = (await loadCompanyOverview({ isAdmin: true, companyId: company, db: d }, new Date("2026-12-08T12:00:00Z")))!;
+    // A date after the test's own postings: holdings count from the inscription date (today).
+    const o = (await loadCompanyOverview({ isAdmin: true, companyId: company, db: d }, new Date("2031-01-01T12:00:00Z")))!;
     // 100 issued + 16 BSPCE granted + 4 still in the 20-right pool; the BSA AIR class holds nothing.
     expect(o.figures).toMatchObject({ fullyDilutedShares: 120, shareholders: 1 });
     expect(o.ownership.fullyDiluted.groups.map((g) => [g.group, g.shares])).toEqual([["founder", 112], ["investor", 4], ["pool", 4]]);

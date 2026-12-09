@@ -49,7 +49,7 @@ beforeAll(async () => {
   if (error) throw error;
   const p = await serviceClient().from("profiles").insert({ id: u.user.id, email, full_name: null });
   if (p.error) throw p.error;
-  const m = await serviceClient().from("company_members").insert({ company_id: companyA, user_id: u.user.id, role: "holder", email, full_name: "Iris Fictive" });
+  const m = await serviceClient().from("company_members").insert({ company_id: companyA, user_id: u.user.id, role: "holder", status: "active", email, full_name: "Iris Fictive" });
   if (m.error) throw m.error;
   holder = await signIn(email);
 
