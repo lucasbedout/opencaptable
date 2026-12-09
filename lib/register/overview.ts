@@ -24,6 +24,8 @@ export interface GrantVesting {
   vesting_start_date: string;
   cliff_months: number;
   total_months: number;
+  /** Vesting stops on this date (the holder left); null or absent while it runs to the end of the schedule. */
+  vesting_end_date?: string | null;
 }
 
 export interface OverviewInput {
@@ -83,8 +85,10 @@ export interface VestingHolder {
   vested: number;
   /** Earliest vesting start among the holder's grants; null when no terms are recorded. */
   start: string | null;
-  /** Date the last grant is fully vested; null when no terms are recorded. */
+  /** Date the last grant is fully vested, or stopped vesting when that came first; null when no terms are recorded. */
   end: string | null;
+  /** True when vesting stopped before the end of the schedule (a recorded vesting end date). */
+  stopped: boolean;
 }
 export interface VestingView {
   today: string;
@@ -107,6 +111,8 @@ export interface CompanyOverview {
   };
   ownership: { fullyDiluted: OwnershipView; issued: OwnershipView };
   rounds: RoundRow[];
+  /** Share plans (pools) in the register: the overview links to their page when there is one. */
+  planCount: number;
   vesting: VestingView | null;
 }
 
@@ -178,8 +184,9 @@ const monthEnd = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMont
 /**
  * Rights granted (net of rights returned or forfeited) and rights vested, for all holders, month
  * by month, with a point on today. Vesting follows each grant's recorded terms (linear monthly
- * after the cliff); a holder never vests more than they were granted net. Grants without terms
- * count as granted but not as vested.
+ * after the cliff) and stops on the grant's vesting end date when one is recorded (the holder
+ * left); a holder never vests more than they were granted net. Grants without terms count as
+ * granted but not as vested.
  */
 export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: string, names: Map<string, string> = new Map()): VestingView | null {
   const posted = new Map(postedInOrder(ledger.operations).map((o) => [o.id, o]));
@@ -192,7 +199,18 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
     .filter((g) => g.id && termsOf.has(g.id))
     .map((g) => {
       const t = termsOf.get(g.id!)!;
-      return { account: g.account_id, shares: g.quantity, start: parseDateOnly(t.vesting_start_date), terms: { cliffMonths: t.cliff_months, totalMonths: t.total_months, yearlyPercentages: [] as number[] } };
+      const start = parseDateOnly(t.vesting_start_date);
+      const fullyVested = addMonthsUTC(start, t.total_months);
+      const stop = t.vesting_end_date ? parseDateOnly(t.vesting_end_date) : null;
+      return {
+        account: g.account_id,
+        shares: g.quantity,
+        start,
+        stop,
+        // The date nothing more vests: the end of the schedule, or the vesting end date when it comes first.
+        end: stop && stop < fullyVested ? stop : fullyVested,
+        terms: { cliffMonths: t.cliff_months, totalMonths: t.total_months, yearlyPercentages: [] as number[] },
+      };
     });
   const dateOf = (l: { operation_id: string }) => posted.get(l.operation_id)!.effective_date;
 
@@ -205,7 +223,7 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
     const net = netGranted(at);
     const atDate = parseDateOnly(at);
     const vestedBy = new Map<string, number>();
-    for (const g of withTerms) vestedBy.set(g.account, (vestedBy.get(g.account) ?? 0) + (g.start <= atDate ? vestedSharesAt({ shares: g.shares, vestingStartDate: g.start }, g.terms, atDate) : 0));
+    for (const g of withTerms) vestedBy.set(g.account, (vestedBy.get(g.account) ?? 0) + (g.start <= atDate ? vestedSharesAt({ shares: g.shares, vestingStartDate: g.start, terminationDate: g.stop }, g.terms, atDate) : 0));
     const perHolder = new Map<string, { granted: number; vested: number }>();
     for (const [account, n] of net) if (n > 0) perHolder.set(account, { granted: n, vested: Math.max(0, Math.min(vestedBy.get(account) ?? 0, n)) });
     let granted = 0;
@@ -218,7 +236,7 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
   };
 
   const starts = [...grants.map(dateOf), ...withTerms.map((g) => toDateOnly(g.start))].sort();
-  const ends = [today, ...withTerms.map((g) => toDateOnly(addMonthsUTC(g.start, g.terms.totalMonths)))].sort();
+  const ends = [today, ...withTerms.map((g) => toDateOnly(g.end))].sort();
   const first = parseDateOnly(starts[0]);
   const last = monthEnd(parseDateOnly(ends[ends.length - 1]));
   const dates = new Set<string>();
@@ -233,8 +251,9 @@ export function vestingView(ledger: LedgerData, terms: GrantVesting[], today: st
     .map(([account, h]) => {
       const own = withTerms.filter((g) => g.account === account);
       const startDates = own.map((g) => toDateOnly(g.start)).sort();
-      const endDates = own.map((g) => toDateOnly(addMonthsUTC(g.start, g.terms.totalMonths))).sort();
-      return { name: names.get(account) ?? "Unknown holder", granted: h.granted, vested: h.vested, start: startDates[0] ?? null, end: endDates[endDates.length - 1] ?? null };
+      const endDates = own.map((g) => toDateOnly(g.end)).sort();
+      const stopped = own.some((g) => g.stop !== null && g.stop < addMonthsUTC(g.start, g.terms.totalMonths));
+      return { name: names.get(account) ?? "Unknown holder", granted: h.granted, vested: h.vested, start: startDates[0] ?? null, end: endDates[endDates.length - 1] ?? null, stopped };
     })
     .sort((a, b) => b.granted - a.granted || a.name.localeCompare(b.name));
   return { today, granted: now.granted, vested: now.vested, grantsWithoutTerms: grants.length - withTerms.length, points, holders };
@@ -274,6 +293,7 @@ export function companyOverview(input: OverviewInput): CompanyOverview {
       issued: ownershipView(issued, 0, accounts),
     },
     rounds,
+    planCount: ledger.pools.length,
     vesting: vestingView(ledger, input.vesting, today, new Map(input.accounts.map((a) => [a.id, a.display_name]))),
   };
 }

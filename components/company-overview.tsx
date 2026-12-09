@@ -3,6 +3,7 @@
 // Company overview on the home page, for admins only. Renders what the server computed
 // (lib/register/overview.ts via overview.server.ts): no figure is fetched or derived here.
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useTheme } from "next-themes";
 import { TriangleAlert } from "lucide-react";
 import { Area, ComposedChart, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from "recharts";
@@ -44,9 +45,16 @@ function useFormat() {
 export function CompanyOverviewSection({ overview }: { overview: CompanyOverview }) {
   return (
     <section className="space-y-3" aria-labelledby="company-overview-title">
-      <h2 id="company-overview-title" className="text-lg font-semibold tracking-tight text-foreground">
-        Company overview
-      </h2>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="company-overview-title" className="text-lg font-semibold tracking-tight text-foreground">
+          Company overview
+        </h2>
+        {overview.planCount > 0 && (
+          <Link href="/admin/plans" className="text-sm text-muted-foreground hover:text-foreground">
+            Share plans
+          </Link>
+        )}
+      </div>
       <OverviewFigures figures={overview.figures} />
       <OwnershipCard ownership={overview.ownership} />
       {overview.rounds.length > 0 && <FundingRoundsCard rounds={overview.rounds} />}
@@ -295,7 +303,7 @@ function VestingCard({ vesting }: { vesting: VestingView }) {
                 <th className="pb-1.5 pl-3 text-right font-normal">Granted</th>
                 <th className="pb-1.5 pl-3 text-right font-normal">Vested</th>
                 <th className="w-[28%] pb-1.5 pl-3 font-normal">Share vested</th>
-                <th className="pb-1.5 pl-3 text-right font-normal">Fully vested</th>
+                <th className="pb-1.5 pl-3 text-right font-normal">Vesting ends</th>
               </tr>
             </thead>
             <tbody>

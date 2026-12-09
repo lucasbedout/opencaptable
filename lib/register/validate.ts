@@ -283,9 +283,11 @@ function local(s: State, input: PostingInput, ctx: ValidationContext, index: num
       if (delta !== 0) lines.push({ id: newId(), operation_id: op.id, line_no: lines.length + 1, account_id, security_class_id: cls!.id, quantity: delta, pool_id: null, pool_effect: null, reverses_line_id: null });
     }
     if (lines.length === 0) fail("nothing_to_split", `nothing to split: no holder of ${cls!.code} on ${date}`);
-    // Rights on this class: new dated terms (parity adjusted, L228-98 and following).
+    // Rights on this class: new dated terms (parity adjusted, L228-98 and following). Only rights
+    // that existed on the split's date: one created later (an import replays the history with every
+    // class already there) was issued on the split shares, at its own terms.
     for (const right of s.classes.values()) {
-      if (right.category !== "right" || right.underlying_class_id !== cls!.id) continue;
+      if (right.category !== "right" || right.underlying_class_id !== cls!.id || right.created_on > date) continue;
       const t = termsAt({ classes: [...s.classes.values()], terms: s.terms }, right.id, date);
       if (!t?.ratio_numerator || !t.ratio_denominator) continue;
       const n = t.ratio_numerator * num!;

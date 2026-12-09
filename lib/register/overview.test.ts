@@ -165,6 +165,21 @@ describe("vestingView", () => {
     expect(noTerms.every((h) => h.vested === 0 && h.start === null)).toBe(true);
   });
 
+  it("stops vesting on a grant's vesting end date (the holder left), and says so on the holder", () => {
+    // e1's grant (g1: 3,000 from 2024-01-15) stops on 2025-07-20: 18 full months of 48, for good.
+    const left = vesting.map((t) => (t.line_id === "g1" ? { ...t, vesting_end_date: "2025-07-20" } : t));
+    const r = vestingView(ledger, left, today, new Map([["e1", "Ada (fictional)"]]))!;
+    const frozen = Math.floor((3000 * 18) / 48);
+    expect(r.vested).toBe(v.vested - Math.floor((3000 * 34) / 48) + frozen);
+    expect(r.granted).toBe(v.granted); // the unvested rights stay granted until a movement lapses them
+    const ada = r.holders.find((h) => h.name === "Ada (fictional)")!;
+    expect(ada).toMatchObject({ vested: frozen, end: "2025-07-20", stopped: true });
+    expect(r.holders.filter((h) => h.name !== "Ada (fictional)").every((h) => !h.stopped)).toBe(true);
+    // Before the end date the curve is the same; after it, e1 adds nothing more, today or scheduled.
+    expect(r.points.find((p) => p.date === "2025-06-30")!.vested).toBe(v.points.find((p) => p.date === "2025-06-30")!.vested);
+    expect(r.points.at(-1)!.scheduled).toBe(v.points.at(-1)!.scheduled! - 3000 + frozen);
+  });
+
   it("leaves out a grant a correction reversed", () => {
     const l = [...lines.filter((x) => x.id !== "g7"), { operation_id: "op6", line_no: 9, account_id: "e1", security_class_id: BSPCE, quantity: -3000, pool_id: POOL, pool_effect: "grant" as const, reverses_line_id: "g1" }];
     const r = vestingView({ ...ledger, lines: l }, vesting, today)!;

@@ -5,7 +5,7 @@
 // plus the review's decisions 3 (exercise at the right's terms, split-adjusted parity), 6 (effective
 // and inscription dates). Fictional data only.
 import { describe, expect, it } from "vitest";
-import { capTable, holdingOf, holdings, type LedgerClass, type LedgerData } from "./ledger";
+import { capTable, holdingOf, holdings, termsAt, type LedgerClass, type LedgerData } from "./ledger";
 import { validateAuthorization, validateCompletion, validatePosting, validatePostings, validateRetirement, type PostingInput } from "./validate";
 import { buildOperation, OperationInput } from "./operations";
 
@@ -230,6 +230,14 @@ describe("decision 3: the exercise ratio is the right's terms on the exercise da
     // Fully diluted counts the remaining rights at the new parity.
     const t = capTable(l, { asOf: "2024-12-31" });
     expect(t.classes.find((c) => c.code === "BSPCE-24")).toMatchObject({ quantity: 1, as_shares: 10 });
+  });
+  it("a split leaves the terms of a right created after it alone (a history imported with every class already there)", () => {
+    const l = setup();
+    l.classes.push(cls("bspce25", { code: "BSPCE-25", kind: "bspce", category: "right", nominal_value: null, underlying_class_id: "ao", exercise_ratio_numerator: 1, exercise_ratio_denominator: 1, exercise_price: 5, created_on: "2025-01-01" }));
+    ok(issue(l, "2024-02-01", "A", "ao", 100));
+    const sp = ok(post(l, { kind: "split", effective_date: "2024-06-01", inscription_date: "2024-06-01", security_class_id: "ao", ratio_numerator: 10, ratio_denominator: 1, nominal_value_after: 0.1 }));
+    expect(sp.posting.terms.map((t) => t.security_class_id)).toEqual(["bspce"]);
+    expect(termsAt(l, "bspce25", "2025-06-01")).toMatchObject({ ratio_numerator: 1, ratio_denominator: 1, exercise_price: 5 });
   });
   it("the operations input builds the exercise from the terms in force (server passes termsAt)", () => {
     const parsed = OperationInput.parse({ kind: "exercise", effective_date: "2024-07-01", from_class_id: "00000000-0000-4000-8000-000000000001", to_class_id: "00000000-0000-4000-8000-000000000002", holders: [{ account_id: "00000000-0000-4000-8000-000000000003", quantity: 3 }] });

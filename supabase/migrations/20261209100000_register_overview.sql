@@ -29,6 +29,8 @@ CREATE TABLE public.register_grant_vesting (
   vesting_start_date date NOT NULL,
   cliff_months integer NOT NULL CHECK (cliff_months BETWEEN 0 AND 600),
   total_months integer NOT NULL CHECK (total_months BETWEEN 0 AND 600),
+  -- Vesting stops on this date (the holder's last day): null while it runs to the end of the schedule.
+  vesting_end_date date,
   replaces_id uuid,
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -41,7 +43,8 @@ CREATE TABLE public.register_grant_vesting (
   CONSTRAINT register_grant_vesting_line_fkey FOREIGN KEY (company_id, line_id) REFERENCES public.register_lines(company_id, id),
   CONSTRAINT register_grant_vesting_replaces_fkey FOREIGN KEY (company_id, replaces_id) REFERENCES public.register_grant_vesting(company_id, id),
   CONSTRAINT register_grant_vesting_document_fkey FOREIGN KEY (company_id, document_id) REFERENCES public.documents(company_id, id),
-  CONSTRAINT register_grant_vesting_cliff CHECK (cliff_months <= total_months)
+  CONSTRAINT register_grant_vesting_cliff CHECK (cliff_months <= total_months),
+  CONSTRAINT register_grant_vesting_end CHECK (vesting_end_date IS NULL OR vesting_end_date >= vesting_start_date)
 );
 -- One first row per grant, and each row replaced at most once: concurrent writers cannot fork the chain.
 CREATE UNIQUE INDEX register_grant_vesting_first_idx ON public.register_grant_vesting (company_id, line_id) WHERE replaces_id IS NULL;

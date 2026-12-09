@@ -14,12 +14,12 @@ import { readAll } from "./read-all.server";
 /** The terms in force per grant line: the row no other row replaces. */
 export async function loadGrantVesting(db: TenantDb): Promise<GrantVesting[]> {
   const rows = await readAll((a, b) =>
-    db.from("register_grant_vesting").select("id, line_id, vesting_start_date, cliff_months, total_months, replaces_id").order("id").range(a, b)
+    db.from("register_grant_vesting").select("id, line_id, vesting_start_date, cliff_months, total_months, vesting_end_date, replaces_id").order("id").range(a, b)
   );
   const replaced = new Set(rows.map((r) => r.replaces_id).filter(Boolean));
   return rows
     .filter((r) => !replaced.has(r.id))
-    .map((r) => ({ line_id: r.line_id, vesting_start_date: r.vesting_start_date, cliff_months: Number(r.cliff_months), total_months: Number(r.total_months) }));
+    .map((r) => ({ line_id: r.line_id, vesting_start_date: r.vesting_start_date, cliff_months: Number(r.cliff_months), total_months: Number(r.total_months), vesting_end_date: r.vesting_end_date ?? null }));
 }
 
 export async function loadCompanyOverview(ctx: Pick<CompanyContext, "isAdmin" | "companyId" | "db">, now: Date = new Date()): Promise<CompanyOverview | null> {

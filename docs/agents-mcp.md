@@ -57,7 +57,7 @@ that company, and tools reject arguments they do not declare (there is no compan
 | `check_register_import` | read | Dry run of a register import: what would be created, problems with keys and options, differences, the register after. Writes nothing |
 | `import_register` | write | Publish a checked register import in one transaction, or nothing. Same arguments as the check, plus `reason` |
 | `set_holder_group` | write | Classify a register account (`account_number` or `source_id`) as `founder`, `investor`, `employee` or `other` (`null` clears). Groups the company overview's ownership |
-| `set_grant_vesting` | write | Record a register grant's vesting terms (`operation_number`, holder or `line_no`, `vesting_start_date`, `cliff_months`, `total_months`). A new call replaces the terms in force; history is kept |
+| `set_grant_vesting` | write | Record a register grant's vesting terms (`operation_number`, holder or `line_no`, `vesting_start_date`, `cliff_months`, `total_months`, and `vesting_end_date` when the holder left: vesting stops on that date). A new call replaces the terms in force; history is kept |
 | `search_knowledge` | read | Curated equity resources from opencaptable.dev. See [Knowledge base tools](#knowledge-base-tools) |
 | `get_rules` | read | US or France equity rules from opencaptable.dev |
 | `get_benchmarks` | read | Market benchmarks (pool size, grant sizes, ...) from opencaptable.dev |

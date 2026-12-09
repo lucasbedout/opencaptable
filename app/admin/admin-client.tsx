@@ -519,6 +519,13 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
             >
               Documents
             </Link>
+            {/* Share plans have their own pages too (the list, then one page per plan). */}
+            <Link
+              href="/admin/plans"
+              className="inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
+            >
+              Plans
+            </Link>
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
             <TabsTrigger value="company">Company</TabsTrigger>

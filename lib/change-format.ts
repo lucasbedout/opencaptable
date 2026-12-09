@@ -115,6 +115,7 @@ const LABELS: Record<string, string> = {
   equity_type: "Type",
   grant_date: "Grant date",
   vesting_start_date: "Vesting start",
+  vesting_end_date: "Vesting end",
   signature_date: "Signature date",
   strike_price: "Strike price",
   subscription_price: "Subscription price",

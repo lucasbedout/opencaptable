@@ -1894,6 +1894,7 @@ export type Database = {
           replaces_id: string | null
           source_document: string | null
           total_months: number
+          vesting_end_date: string | null
           vesting_start_date: string
         }
         Insert: {
@@ -1910,6 +1911,7 @@ export type Database = {
           replaces_id?: string | null
           source_document?: string | null
           total_months: number
+          vesting_end_date?: string | null
           vesting_start_date: string
         }
         Update: {
@@ -1926,6 +1928,7 @@ export type Database = {
           replaces_id?: string | null
           source_document?: string | null
           total_months?: number
+          vesting_end_date?: string | null
           vesting_start_date?: string
         }
         Relationships: []

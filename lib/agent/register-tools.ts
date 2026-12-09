@@ -154,7 +154,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
       name: "list_register_operations",
       title: "List register movements",
       scope: "read",
-      description: "Posted register movements in order (number, date, kind, lines per holder and class), from a number on. Up to 200 per call. A grant line (pool_effect grant) shows its vesting terms, or null when none are recorded.",
+      description: "Posted register movements in order (number, date, kind, lines per holder and class), from a number on. Up to 200 per call. A grant line (pool_effect grant) shows its vesting terms (with vesting_end_date when vesting was stopped), or null when none are recorded.",
       inputSchema: {
         type: "object",
         properties: {
@@ -214,7 +214,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
                   quantity: l.quantity,
                   pool_effect: l.pool_effect,
                   ...(l.pool_effect === "grant" && l.quantity > 0
-                    ? { vesting: t ? { vesting_start_date: t.vesting_start_date, cliff_months: t.cliff_months, total_months: t.total_months } : null }
+                    ? { vesting: t ? { vesting_start_date: t.vesting_start_date, cliff_months: t.cliff_months, total_months: t.total_months, vesting_end_date: t.vesting_end_date ?? null } : null }
                     : {}),
                 };
               }),
@@ -336,6 +336,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
       scope: "write",
       description:
         "Record the vesting terms of a grant in the register (a line with pool_effect grant, see list_register_operations): start date, cliff and total months, vesting monthly after the cliff. " +
+        "When the holder left, pass vesting_end_date (their last day): nothing vests after it. It does not lapse the unvested rights: record that as a register movement. " +
         "Name the grant by its operation number, plus the holder (account_number or source_id) when the operation grants to several holders, or line_no. " +
         "Recording again replaces the terms in force; earlier terms stay in the history. Grants without terms are left out of the vested figures. Audited.",
       inputSchema: {
@@ -347,6 +348,7 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           vesting_start_date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD: the date vesting counts from." },
           cliff_months: { type: "integer", minimum: 0, maximum: 600, description: "Months before anything vests; what accrued until then vests at the cliff." },
           total_months: { type: "integer", minimum: 0, maximum: 600, description: "Months until everything has vested (0: vested at the start). At least cliff_months." },
+          vesting_end_date: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD: the date vesting stops, for a holder who left (their last day). Omit or null: vesting runs to the end of the schedule." },
           source_document: { type: "string", description: "The signed document the terms come from (plan rules, grant letter), precise enough to find it again." },
           reason: { type: "string", description: "Why, in one sentence. Required." },
         },
@@ -366,6 +368,10 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
         const cliff = months("cliff_months");
         const total = months("total_months");
         if (cliff > total) throw new ToolError("cliff_months cannot exceed total_months");
+        const end = args.vesting_end_date ?? null;
+        if (end !== null && (typeof end !== "string" || !DATE_RE.test(end) || new Date(`${end}T00:00:00Z`).toISOString().slice(0, 10) !== end))
+          throw new ToolError("vesting_end_date must be a date, YYYY-MM-DD, or null");
+        if (end !== null && end < start) throw new ToolError("vesting_end_date cannot be before vesting_start_date");
         if (!Number.isInteger(args.operation_number)) throw new ToolError("operation_number must be an integer");
         if (args.line_no !== undefined && !Number.isInteger(args.line_no)) throw new ToolError("line_no must be an integer");
         const sourceDocument = typeof args.source_document === "string" && args.source_document.trim() ? args.source_document.trim().slice(0, 500) : null;
@@ -392,19 +398,19 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
           throw new ToolError(`Operation ${op.operation_number} has ${grants.length} grant lines (${grants.map((g) => g.line_no).join(", ")}): pass the holder or line_no`);
         const line = grants[0];
 
-        const { data: chain, error: vErr } = await d.from("register_grant_vesting").select("id, replaces_id, vesting_start_date, cliff_months, total_months").eq("line_id", line.id);
+        const { data: chain, error: vErr } = await d.from("register_grant_vesting").select("id, replaces_id, vesting_start_date, cliff_months, total_months, vesting_end_date").eq("line_id", line.id);
         if (vErr) throw dbFail(vErr, "read the vesting terms");
         const replaced = new Set((chain ?? []).map((r) => r.replaces_id).filter(Boolean));
         const current = (chain ?? []).find((r) => !replaced.has(r.id)) ?? null;
-        const after = { vesting_start_date: start, cliff_months: cliff, total_months: total };
-        if (current && current.vesting_start_date === start && current.cliff_months === cliff && current.total_months === total)
+        const after = { vesting_start_date: start, cliff_months: cliff, total_months: total, vesting_end_date: end };
+        if (current && current.vesting_start_date === start && current.cliff_months === cliff && current.total_months === total && (current.vesting_end_date ?? null) === end)
           return { changed: false, operation_number: op.operation_number, line_no: line.line_no, vesting: after };
         const holder = account ?? (await d.from("shareholder_accounts").select("account_number, display_name").eq("id", line.account_id).maybeSingle()).data;
         stage(ctx, {
-          summary: `Vesting of the grant in operation ${op.operation_number}${holder ? ` to account ${holder.account_number} (${holder.display_name})` : ""}: ${line.quantity} rights from ${start}, ${cliff}-month cliff, ${total} months`,
+          summary: `Vesting of the grant in operation ${op.operation_number}${holder ? ` to account ${holder.account_number} (${holder.display_name})` : ""}: ${line.quantity} rights from ${start}, ${cliff}-month cliff, ${total} months${end ? `, vesting stops on ${end}` : ""}`,
           entity: "register_grant_vesting",
           entityId: line.id,
-          before: current ? { vesting_start_date: current.vesting_start_date, cliff_months: current.cliff_months, total_months: current.total_months } : null,
+          before: current ? { vesting_start_date: current.vesting_start_date, cliff_months: current.cliff_months, total_months: current.total_months, vesting_end_date: current.vesting_end_date ?? null } : null,
           after,
           targetVersion: current?.id ?? null,
         });
