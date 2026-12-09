@@ -49,14 +49,14 @@ CREATE UNIQUE INDEX register_grant_vesting_replaced_once_idx ON public.register_
 CREATE INDEX register_grant_vesting_line_idx ON public.register_grant_vesting (company_id, line_id);
 COMMENT ON TABLE public.register_grant_vesting IS 'Vesting terms of register grants (pool_effect grant). Append-only: a change replaces the current row once.';
 
--- The line must be a grant (pool_effect grant, positive quantity); a replacement must replace the
--- terms of the same grant.
+-- The line must be a grant (pool_effect grant); a replacement must replace the terms of the same
+-- grant. The quantity is encrypted (docs/encryption.md): the app checks that it is positive.
 CREATE OR REPLACE FUNCTION public.register_grant_vesting_check()
 RETURNS trigger LANGUAGE plpgsql SET search_path = public AS $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM public.register_lines l
-    WHERE l.company_id = NEW.company_id AND l.id = NEW.line_id AND l.pool_effect = 'grant' AND l.quantity > 0
+    WHERE l.company_id = NEW.company_id AND l.id = NEW.line_id AND l.pool_effect = 'grant'
   ) THEN
     RAISE EXCEPTION 'vesting terms need a grant line (pool_effect grant) of this company' USING ERRCODE = 'check_violation';
   END IF;

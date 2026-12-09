@@ -88,7 +88,7 @@ async function findAccount(d: TenantDb, args: Record<string, unknown>, required 
   }
   if (hasNumber && !Number.isInteger(args.account_number)) throw new ToolError("account_number must be an integer");
   const q = d.from("shareholder_accounts").select("id, account_number, display_name, holder_group, updated_at");
-  const { data, error } = await (hasNumber ? q.eq("account_number", args.account_number as number) : q.eq("source_id", args.source_id as string)).maybeSingle();
+  const { data, error } = await (hasNumber ? q.eq("account_number", args.account_number as number) : q.eq("source_key", d.blindKey("shareholder_accounts", "source_id", args.source_id as string))).maybeSingle();
   if (error) throw dbFail(error, "read the account");
   if (!data) throw new ToolError("No such account in this company's register", "not_found");
   return data;
@@ -380,12 +380,14 @@ export function registerTools({ db, stage }: Deps): ToolDef[] {
         if (opErr) throw dbFail(opErr, "read the operation");
         if (!op) throw new ToolError(`No posted operation ${args.operation_number} in this company's register`, "not_found");
         const account = await findAccount(d, args, false);
-        let q = d.from("register_lines").select("id, line_no, account_id, quantity").eq("operation_id", op.id).eq("pool_effect", "grant").gt("quantity", 0);
+        let q = d.from("register_lines").select("id, line_no, account_id, quantity").eq("operation_id", op.id).eq("pool_effect", "grant");
         if (account) q = q.eq("account_id", account.id);
         if (args.line_no !== undefined) q = q.eq("line_no", args.line_no as number);
-        const { data: grants, error: lErr } = await q;
+        const { data: grantLines, error: lErr } = await q;
         if (lErr) throw dbFail(lErr, "read the grant");
-        if (!grants?.length) throw new ToolError(`Operation ${op.operation_number} has no grant line${account ? ` for account ${account.account_number}` : ""}`, "not_found");
+        // The quantity is encrypted in the database: the sign is checked here, on the decrypted value.
+        const grants = (grantLines ?? []).filter((g) => Number(g.quantity) > 0);
+        if (!grants.length) throw new ToolError(`Operation ${op.operation_number} has no grant line${account ? ` for account ${account.account_number}` : ""}`, "not_found");
         if (grants.length > 1)
           throw new ToolError(`Operation ${op.operation_number} has ${grants.length} grant lines (${grants.map((g) => g.line_no).join(", ")}): pass the holder or line_no`);
         const line = grants[0];

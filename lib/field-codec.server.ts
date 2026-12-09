@@ -83,6 +83,8 @@ export const ENCRYPTED_COLUMNS = {
   },
   register_lines: { quantity: "int" },
   register_grant_links: { change_reason: "text" },
+  // Vesting terms of register grants: dates and month counts stay readable, like the grant schedule on allocations.
+  register_grant_vesting: { change_reason: "text", source_document: "text" },
   register_import_batches: { label: "text", resolutions: "json", sheets: "json", change_reason: "text" },
   register_import_files: { file_name: "text" },
   register_import_rows: { source_id: "text", data: "json", issues: "json" },
@@ -145,6 +147,7 @@ const AUDIT_REASON_SOURCE: Partial<Record<EncryptedTable, string[]>> = {
   pool_authorizations: ["change_reason"],
   register_operations: ["change_reason"],
   register_grant_links: ["change_reason"],
+  register_grant_vesting: ["change_reason"],
   register_import_batches: ["change_reason"],
   register_evidence: ["change_reason", "note"],
   register_valuations: ["change_reason"],

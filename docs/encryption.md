@@ -23,6 +23,7 @@ That is the rule. What they cannot see is listed below.
 | `register_operations`, `register_lines` | `quantity`, ratio, `rounding`, `unit_price`, `nominal_value_after`, `description`, `source_id`, reasons, sources | ids, operation number, kind, status, effective and inscription dates, `adjustment` flag, `pool_effect`, FKs, approver and author |
 | `register_import_batches`, `_files`, `_rows` | label, decisions, sheets summary, file name, every staged record and its problems (`data`, `issues`, `source_id`); staged rows are deleted when the batch is published or abandoned, and by the daily expiry | status, dates, hashes, sizes, payload section and position; `last_error` holds a code only |
 | `register_evidence`, `register_valuations`, `register_grant_links` | signers, signature reference, note, price, basis, reasons | roles, methods, dates, hashes, FKs |
+| `register_grant_vesting` | reason, source document | vesting start date, cliff and total months, FKs |
 | `webhook_deliveries.payload` | a grant's share count, a document's title, a draft's summary (copied encrypted by the trigger; the app writes the human summary right before sending) | event type, ids, dates |
 
 Not encrypted: identity (`profiles`, `company_members`: names, emails, roles), `companies`,
