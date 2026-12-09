@@ -142,7 +142,38 @@ is always added, only the email is held back, and the admin gets the sign-in lin
 2. Caps: a company younger than 7 days sends 10 per rolling 24 hours and 25 in its first week, then
    100 per 24 hours (`lib/invite-limits.ts`, counter `public.reserve_invite_email`). Reason `cap`.
    The first cap hit of the day emails `ALERT_EMAIL` (company id, age, counts, recipient domains).
-3. Counter unreachable: no email (reason `unavailable`).
+3. Per recipient, across all companies: 1 invite email per address per rolling 24 hours and 3 per 7
+   days (`inviteRecipientDecision`, counter `public.reserve_invite_recipient` on an HMAC-SHA256 of the
+   lowercased address keyed from `SECRETS_ENCRYPTION_KEY`, never the address). Checked before the
+   company caps and not counted against them. Reason `recipient_cap`.
+4. A company name that reads as a link (rows older than the name check): no email (reason `name_link`).
+5. Counter unreachable, or `SECRETS_ENCRYPTION_KEY` missing: no email (reason `unavailable`).
+
+The invite wording (`invite_company`, `invite_from` in the login's user metadata, read by
+`supabase/templates/magic-link.html`) is removed right after the invite email is sent and again at
+sign-in, so a later ordinary sign-in email never names an inviter or a company.
+
+### Invitations must be accepted
+
+Hosted, every membership created for someone else (admin invite, add member with a grant, CSV / xlsx
+/ OCF import, agent `upsert_holder` / `import_grant`) starts as `company_members.status = 'invited'`.
+The column defaults to `'invited'`; the company creator and self-host sign-ins write `'active'`, and
+rows that existed before `20261209010000_invite_acceptance.sql` stayed `'active'`. While invited:
+
+- RLS: `public.is_member` and `public.is_company_admin` require `status = 'active'`, and a person
+  reads their own membership row only once active. Nothing of the company is readable through PostgREST.
+- App: `membershipsOf` (lib/tenant.ts) returns active memberships only, so no context, no switcher,
+  no dashboard, no API, no exports. Admins still see the person as Invited and can prepare grants.
+- After sign-in, `/invitations` comes first: one card per invitation ("<company> invited you. Invited
+  by <inviter email>. OpenCaptable does not check who runs a company: accept only if you know them.").
+  Accept: `active` (audited). Decline (`public.decline_invitation`): the row is removed, or kept as
+  `declined` when equity was already recorded for the person; the company cannot invite that address
+  again for 30 days (`public.invite_declines`, a hash of company and address; the trigger
+  `company_members_invite_guard` backs up every write path).
+
+Names: company legal and short names and people's display names are refused when they contain a URL,
+an email address or a domain-like token (`containsLinkOrEmail` in `lib/validation.ts`): "Names can't
+contain links or email addresses."
 
 Temporary inbox domains (`lib/disposable-email/`, refresh `node bin/refresh-disposable-domains.mjs`)
 cannot create a company or get a sign-in link for an address without a login.

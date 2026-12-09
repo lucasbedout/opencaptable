@@ -37,15 +37,32 @@ vi.mock("@/lib/rate-limit.server", () => ({
 }));
 vi.mock("@/lib/tenant", () => ({ isHostedMode: () => box.hosted }));
 vi.mock("@/lib/app-config", () => ({ appConfig: () => ({ appUrl: "https://app.example.test/" }) }));
+// Keys the recipient HMAC (lib/invite-email.server.ts inviteRecipientHmac).
+process.env.SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
-import { inviterLabel, sendInviteEmail } from "@/lib/invite-email.server";
+import { inviteRecipientHmac, inviterLabel, sendInviteEmail } from "@/lib/invite-email.server";
 import type { TenantDb } from "@/lib/tenant-db";
 
 type Row = { id: string; domain: string; status: string; at: number };
+type RecipientRow = { id: string; hmac: string; status: string; at: number };
 
-function fakeCompany(createdAt: Date) {
+// Shared by every company of a test: the per-recipient counter is global. Follows
+// public.reserve_invite_recipient: insert, then count 'pending' and 'sent' rows of that HMAC.
+let recipients: RecipientRow[] = [];
+
+function fakeCompany(createdAt: Date, name = "Oct Pentest Co") {
   const rows: Row[] = [];
   const db = {
+    reserveInviteRecipient: async (hmac: string) => {
+      const now = Date.now();
+      const row = { id: `x${recipients.length + 1}`, hmac, status: "pending", at: now };
+      recipients.push(row);
+      const live = recipients.filter((r) => r.hmac === hmac && (r.status === "pending" || r.status === "sent") && r.at > now - 7 * 86400_000);
+      return { id: row.id, sent_last_24h: live.filter((r) => r.at > now - 86400_000).length, sent_last_7d: live.length };
+    },
+    settleInviteRecipient: async (id: string, status: string) => {
+      recipients.find((r) => r.id === id)!.status = status;
+    },
     reserveInviteEmail: async (domain: string) => {
       const now = Date.now();
       const row = { id: `r${rows.length + 1}`, domain, status: "pending", at: now };
@@ -65,7 +82,7 @@ function fakeCompany(createdAt: Date) {
       rows.find((r) => r.id === id)!.status = status;
     },
   };
-  return { rows, company: { id: "aaaa0000-0000-4000-8000-00000000000a", name: "Oct Pentest Co", db: db as unknown as TenantDb } };
+  return { rows, company: { id: "aaaa0000-0000-4000-8000-00000000000a", name, db: db as unknown as TenantDb } };
 }
 
 const invite = (i: number, domain = "acme-corp.test") => ({
@@ -76,6 +93,7 @@ const invite = (i: number, domain = "acme-corp.test") => ({
 });
 
 beforeEach(() => {
+  recipients = [];
   box.hosted = true;
   box.mails = [];
   box.alerts = [];
@@ -136,7 +154,11 @@ describe("sendInviteEmail (the one invite email guard)", () => {
     const company = {
       id: "aaaa0000-0000-4000-8000-00000000000a",
       name: "X",
-      db: { reserveInviteEmail: async () => Promise.reject(new Error("db down")) } as unknown as TenantDb,
+      db: {
+        reserveInviteRecipient: async () => ({ id: "x1", sent_last_24h: 1, sent_last_7d: 1 }),
+        settleInviteRecipient: async () => undefined,
+        reserveInviteEmail: async () => Promise.reject(new Error("db down")),
+      } as unknown as TenantDb,
     };
     const r = await sendInviteEmail(company, invite(1));
     expect(r.emailSent).toBe(false);
@@ -184,6 +206,73 @@ describe("sendInviteEmail (the one invite email guard)", () => {
     for (let i = 1; i <= 12; i++) await sendInviteEmail(company, invite(i));
     expect(box.mails).toHaveLength(12);
     expect(rows).toHaveLength(0);
+  });
+
+  it("one invite email per recipient a day, across companies; held back ones are not counted for the company", async () => {
+    const a = fakeCompany(new Date(Date.now() - 60 * 86400_000));
+    const b = fakeCompany(new Date(Date.now() - 60 * 86400_000));
+    expect((await sendInviteEmail(a.company, invite(1))).emailSent).toBe(true);
+    // Same address, other company, same day: no email.
+    const again = await sendInviteEmail(b.company, invite(1));
+    expect(again).toEqual({
+      emailSent: false,
+      emailPaused: "Invite saved. This person already got an invite email today; share the link yourself.",
+      emailPausedReason: "recipient_cap",
+      emailError: null,
+      signInUrl: "https://app.example.test/login",
+    });
+    // Same address, any case: same counter.
+    expect((await sendInviteEmail(a.company, { ...invite(1), email: "PERSON1@acme-corp.test" })).emailPausedReason).toBe("recipient_cap");
+    expect(box.mails).toHaveLength(1);
+    // Not counted against company b, no alert.
+    expect(b.rows).toHaveLength(0);
+    expect(box.alerts).toHaveLength(0);
+    // Another address still goes out.
+    expect((await sendInviteEmail(b.company, invite(2))).emailSent).toBe(true);
+    // Only an HMAC reaches the counter, never the address.
+    for (const r of recipients) expect(r.hmac).toMatch(/^[0-9a-f]{64}$/);
+    expect(recipients.some((r) => r.hmac.includes("person"))).toBe(false);
+  });
+
+  it("three invite emails per recipient a week", async () => {
+    const { company } = fakeCompany(new Date(Date.now() - 60 * 86400_000));
+    const hmac = inviteRecipientHmac("person1@acme-corp.test");
+    // Two sent earlier this week (more than a day ago), as the database would hold them.
+    recipients.push({ id: "old1", hmac, status: "sent", at: Date.now() - 3 * 86400_000 }, { id: "old2", hmac, status: "sent", at: Date.now() - 2 * 86400_000 });
+    expect((await sendInviteEmail(company, invite(1))).emailSent).toBe(true);
+    recipients.find((r) => r.status === "sent" && r.at > Date.now() - 60_000)!.at = Date.now() - 25 * 3600_000;
+    const fourth = await sendInviteEmail(company, invite(1));
+    expect(fourth.emailPausedReason).toBe("recipient_cap");
+    expect(box.mails).toHaveLength(1);
+  });
+
+  it("a company held back by its own cap does not use up the recipient's daily email", async () => {
+    const { company } = fakeCompany(new Date());
+    for (let i = 1; i <= 10; i++) await sendInviteEmail(company, invite(i));
+    expect((await sendInviteEmail(company, invite(11))).emailPausedReason).toBe("cap");
+    const other = fakeCompany(new Date(Date.now() - 60 * 86400_000));
+    expect((await sendInviteEmail(other.company, invite(11))).emailSent).toBe(true);
+  });
+
+  it("the recipient HMAC: keyed, lowercased, and refused without the server secret", () => {
+    expect(inviteRecipientHmac(" Person@Acme.test ")).toBe(inviteRecipientHmac("person@acme.test"));
+    expect(inviteRecipientHmac("person@acme.test", Buffer.alloc(32, 1).toString("base64"))).not.toBe(inviteRecipientHmac("person@acme.test"));
+    expect(() => inviteRecipientHmac("person@acme.test", "")).toThrow();
+  });
+
+  it("no email at all when the company name reads as a link (older rows)", async () => {
+    const { rows, company } = fakeCompany(new Date(), "Claim your shares at evil.example");
+    const r = await sendInviteEmail(company, invite(1));
+    expect(r).toMatchObject({ emailSent: false, emailPausedReason: "name_link" });
+    expect(r.emailPaused).toMatch(/^Invite saved\./);
+    expect(box.mails).toHaveLength(0);
+    expect(rows).toHaveLength(0);
+    expect(recipients).toHaveLength(0);
+  });
+
+  it("an inviter name that reads as a link is left out of the email", () => {
+    expect(inviterLabel("Go to evil.example", "mallory@acme-corp.test")).toBe("mallory@acme-corp.test");
+    expect(inviterLabel("Mallory", "mallory@acme-corp.test")).toBe("Mallory (mallory@acme-corp.test)");
   });
 
   it("the email names the inviter with their email address", async () => {

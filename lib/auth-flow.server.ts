@@ -2,7 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { ensureProfile, clearInviteContext } from "@/lib/accounts.server";
-import { ACTIVE_COMPANY_COOKIE, isHostedMode, membershipsOf } from "@/lib/tenant";
+import { ACTIVE_COMPANY_COOKIE, isHostedMode, membershipRows } from "@/lib/tenant";
 import { selfHostJoin } from "@/lib/self-host.server";
 import { postSignInPath } from "@/lib/auth-redirect";
 import { hasVerifiedSecondFactor } from "@/lib/mfa-factors";
@@ -35,12 +35,13 @@ export async function finishSignIn(
         return { refusal };
       }
     }
-    const memberships = await membershipsOf(user.id);
+    // Active memberships only; invitations waiting for an answer are shown first (/invitations).
+    const { active: memberships, invited } = await membershipRows(user.id);
     const active = (await cookies()).get(ACTIVE_COMPANY_COOKIE)?.value ?? null;
     // The session just created reads the login's factors from the auth server (user.factors as fallback).
     const listed = await supabase.auth.mfa.listFactors().catch(() => null);
     const enrolled = hasVerifiedSecondFactor(listed?.data?.all ?? user.factors);
-    const path = postSignInPath({ hosted: isHostedMode(), memberships, activeCompanyId: active, next, enrolled });
+    const path = postSignInPath({ hosted: isHostedMode(), memberships, activeCompanyId: active, next, enrolled, pendingInvitations: invited });
     const company = memberships.find((m) => m.company_id === active) ?? memberships[0];
     await recordOnboardingEvent({ userId: user.id, companyId: company?.company_id ?? null, step: "signed_in", detail: path.split("?")[0] });
     return { path };

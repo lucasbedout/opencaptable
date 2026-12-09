@@ -46,9 +46,11 @@ import {
   checkVestingBounds,
   grantSizeWarnings,
   normalizeDocumentTitle,
+  nameLinkError,
   normalizeName,
   normalizeText,
 } from "@/lib/validation";
+import { DECLINED_MESSAGE, declinedRecently, newMemberStatus } from "@/lib/invitations.server";
 import { factsForAgent, resolveNewGrantVesting, VESTING_TEMPLATE_NAMES } from "./vesting-arg";
 import { effectiveVesting, grantVestingFromRow } from "@/lib/vesting";
 import { grantFigures, holderTotals } from "./holder-figures";
@@ -231,6 +233,9 @@ function emailArg(args: Args, key = "email"): string {
 function nameArg(args: Args, key: string): string {
   const v = normalizeName(str(args, key, true));
   if (!v) throw new ToolError(`${key} is required`);
+  // Names appear in invite emails and on the holder's screens: no links, no addresses.
+  const linkError = nameLinkError(v);
+  if (linkError) throw new ToolError(`${key}: ${linkError}`);
   return v;
 }
 
@@ -420,8 +425,15 @@ type Attribution = {
 /**
  * Add a person to this company as a holder. Their login is shared with any other company they
  * belong to (created when missing, no email sent); nothing from another company is read or returned.
+ * Hosted: the membership starts as 'invited' (the person accepts it after signing in); an address that
+ * declined an invitation from this company less than 30 days ago is refused.
  */
 async function addHolder(email: string, fullName: string, attribution: Attribution, ctx: ToolContext, linkDoc = true): Promise<Holder> {
+  if (await declinedRecently(db(), email).catch((e) => {
+    console.error("[agent] declined check:", e instanceof Error ? e.message : e);
+    throw new ToolError("Could not check this address. Try again.", "internal");
+  }))
+    throw new ToolError(DECLINED_MESSAGE, "conflict");
   let userId: string;
   try {
     userId = (await ensureLogin(email, fullName, ctx.agent.actor)).userId;
@@ -431,7 +443,7 @@ async function addHolder(email: string, fullName: string, attribution: Attributi
   }
   const { data, error } = await db()
     .from("company_members")
-    .insert({ user_id: userId, role: "holder", email, full_name: fullName, ...attribution })
+    .insert({ user_id: userId, role: "holder", status: newMemberStatus(), email, full_name: fullName, ...attribution })
     .select()
     .single();
   if (error) throw dbFail(error, "add the holder");

@@ -36,7 +36,7 @@ describe.runIf(PHASE === "seed")("restore drill: before the backup", () => {
       ids[key] = u.data.user.id;
       const prof = await svc.from("profiles").insert({ id: u.data.user.id, email, full_name: `Drill ${key} (fictional)`, role: "user" });
       if (prof.error) throw prof.error;
-      const r = await svc.from("company_members").insert({ company_id: company, user_id: u.data.user.id, role, email, full_name: `Drill ${key} (fictional)`, updated_by: "test", changed_via: "test", change_reason: "Restore drill" });
+      const r = await svc.from("company_members").insert({ company_id: company, user_id: u.data.user.id, role, email, full_name: `Drill ${key} (fictional)`, status: "active", updated_by: "test", changed_via: "test", change_reason: "Restore drill" });
       if (r.error) throw r.error;
     }
     const d = await db(company);

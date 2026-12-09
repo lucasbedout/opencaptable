@@ -11,6 +11,7 @@ import type { InstrumentKind } from "@/lib/instruments";
 
 export type DocumentFolder = "bylaws" | "meetings" | "plans" | "grant_letters" | "register" | "fundraising" | "other" | "import_source";
 export type MemberRole = "owner" | "admin" | "holder";
+export type MemberStatus = "invited" | "active" | "declined";
 export type LlmProvider = "anthropic" | "openai" | "gateway";
 
 export type Json =
@@ -305,6 +306,7 @@ export type Database = {
       }
       company_members: {
         Row: {
+          accepted_at: string | null
           approved_by: string | null
           change_reason: string | null
           changed_via: string | null
@@ -317,11 +319,13 @@ export type Database = {
           invited_by: string | null
           role: MemberRole
           source_document: string | null
+          status: MemberStatus
           updated_at: string
           updated_by: string | null
           user_id: string
         }
         Insert: {
+          accepted_at?: string | null
           approved_by?: string | null
           change_reason?: string | null
           changed_via?: string | null
@@ -334,11 +338,13 @@ export type Database = {
           invited_by?: string | null
           role?: MemberRole
           source_document?: string | null
+          status?: MemberStatus
           updated_at?: string
           updated_by?: string | null
           user_id: string
         }
         Update: {
+          accepted_at?: string | null
           approved_by?: string | null
           change_reason?: string | null
           changed_via?: string | null
@@ -351,6 +357,7 @@ export type Database = {
           invited_by?: string | null
           role?: MemberRole
           source_document?: string | null
+          status?: MemberStatus
           updated_at?: string
           updated_by?: string | null
           user_id?: string
@@ -1921,6 +1928,34 @@ export type Database = {
       settle_invite_email: {
         Args: {
           p_company: string
+          p_id: string
+          p_status: string
+        }
+        Returns: undefined
+      }
+      invite_declined_recently: {
+        Args: {
+          p_company: string
+          p_email: string
+        }
+        Returns: boolean
+      }
+      decline_invitation: {
+        Args: {
+          p_company: string
+          p_user: string
+          p_actor: string
+        }
+        Returns: string
+      }
+      reserve_invite_recipient: {
+        Args: {
+          p_hmac: string
+        }
+        Returns: Json
+      }
+      settle_invite_recipient: {
+        Args: {
           p_id: string
           p_status: string
         }

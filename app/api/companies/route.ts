@@ -9,6 +9,7 @@ import { DISPOSABLE_EMAIL_MESSAGE, isDisposableEmail } from "@/lib/disposable-em
 import { ACTIVE_COMPANY_COOKIE, getSessionUser, isHostedMode, membershipsOf } from "@/lib/tenant";
 import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
 import { clientIp } from "@/lib/rate-limit.server";
+import { nameLinkError } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,9 @@ export async function POST(request: Request) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (name.length < 2 || name.length > 200) return NextResponse.json({ error: "Company name: 2 to 200 characters." }, { status: 400 });
   const shortName = (typeof body.shortName === "string" && body.shortName.trim() ? body.shortName.trim() : name).slice(0, 80);
+  // Both names appear in invite emails: nothing a mail client would turn into a link.
+  const linkError = nameLinkError(name) ?? nameLinkError(shortName);
+  if (linkError) return NextResponse.json({ error: "name_has_link", message: linkError }, { status: 400 });
   const country = typeof body.country === "string" && /^[A-Za-z]{2}$/.test(body.country) ? body.country.toUpperCase() : null;
   const currency = typeof body.currency === "string" && /^[A-Za-z]{3}$/.test(body.currency) ? body.currency.toUpperCase() : "EUR";
 

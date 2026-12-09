@@ -42,16 +42,17 @@ VALUES
 INSERT INTO public.profiles (id, email, full_name, role)
 SELECT id, email, raw_user_meta_data->>'full_name', 'user' FROM auth.users WHERE email LIKE '%.test';
 
-INSERT INTO public.company_members (company_id, user_id, role, email, full_name, updated_by, changed_via, change_reason) VALUES
-  ('aaaa0000-0000-4000-8000-00000000000a', '11111111-1111-4111-8111-111111111111', 'owner',  'alice@acme.test',    'Alice Martin',  'system:seed', 'seed', 'Seed data'),
-  ('aaaa0000-0000-4000-8000-00000000000a', '22222222-2222-4222-8222-222222222222', 'holder', 'bruno@acme.test',    'Bruno Petit',   'system:seed', 'seed', 'Seed data'),
-  ('aaaa0000-0000-4000-8000-00000000000a', '33333333-3333-4333-8333-333333333333', 'holder', 'chloe@acme.test',    'Chloé Durand',  'system:seed', 'seed', 'Seed data'),
-  ('aaaa0000-0000-4000-8000-00000000000a', '44444444-4444-4444-8444-444444444444', 'holder', 'david@acme.test',    'David Leroy',   'system:seed', 'seed', 'Seed data'),
-  ('aaaa0000-0000-4000-8000-00000000000a', '88888888-8888-4888-8888-888888888888', 'holder', 'zoe@both.test',      'Zoé Morel',     'system:seed', 'seed', 'Seed data'),
-  ('bbbb0000-0000-4000-8000-00000000000b', '55555555-5555-4555-8555-555555555555', 'owner',  'gaston@globex.test', 'Gaston Lefort', 'system:seed', 'seed', 'Seed data'),
-  ('bbbb0000-0000-4000-8000-00000000000b', '66666666-6666-4666-8666-666666666666', 'holder', 'helene@globex.test', 'Hélène Roux',   'system:seed', 'seed', 'Seed data'),
-  ('bbbb0000-0000-4000-8000-00000000000b', '77777777-7777-4777-8777-777777777777', 'holder', 'igor@globex.test',   'Igor Blanc',    'system:seed', 'seed', 'Seed data'),
-  ('bbbb0000-0000-4000-8000-00000000000b', '88888888-8888-4888-8888-888888888888', 'holder', 'zoe@both.test',      'Zoé M.',        'system:seed', 'seed', 'Seed data');
+-- status 'active': seed people already accepted (an invitation starts as 'invited').
+INSERT INTO public.company_members (company_id, user_id, role, email, full_name, updated_by, changed_via, change_reason, status) VALUES
+  ('aaaa0000-0000-4000-8000-00000000000a', '11111111-1111-4111-8111-111111111111', 'owner',  'alice@acme.test',    'Alice Martin',  'system:seed', 'seed', 'Seed data', 'active'),
+  ('aaaa0000-0000-4000-8000-00000000000a', '22222222-2222-4222-8222-222222222222', 'holder', 'bruno@acme.test',    'Bruno Petit',   'system:seed', 'seed', 'Seed data', 'active'),
+  ('aaaa0000-0000-4000-8000-00000000000a', '33333333-3333-4333-8333-333333333333', 'holder', 'chloe@acme.test',    'Chloé Durand',  'system:seed', 'seed', 'Seed data', 'active'),
+  ('aaaa0000-0000-4000-8000-00000000000a', '44444444-4444-4444-8444-444444444444', 'holder', 'david@acme.test',    'David Leroy',   'system:seed', 'seed', 'Seed data', 'active'),
+  ('aaaa0000-0000-4000-8000-00000000000a', '88888888-8888-4888-8888-888888888888', 'holder', 'zoe@both.test',      'Zoé Morel',     'system:seed', 'seed', 'Seed data', 'active'),
+  ('bbbb0000-0000-4000-8000-00000000000b', '55555555-5555-4555-8555-555555555555', 'owner',  'gaston@globex.test', 'Gaston Lefort', 'system:seed', 'seed', 'Seed data', 'active'),
+  ('bbbb0000-0000-4000-8000-00000000000b', '66666666-6666-4666-8666-666666666666', 'holder', 'helene@globex.test', 'Hélène Roux',   'system:seed', 'seed', 'Seed data', 'active'),
+  ('bbbb0000-0000-4000-8000-00000000000b', '77777777-7777-4777-8777-777777777777', 'holder', 'igor@globex.test',   'Igor Blanc',    'system:seed', 'seed', 'Seed data', 'active'),
+  ('bbbb0000-0000-4000-8000-00000000000b', '88888888-8888-4888-8888-888888888888', 'holder', 'zoe@both.test',      'Zoé M.',        'system:seed', 'seed', 'Seed data', 'active');
 
 -- Company facts (round figures, obviously fictitious)
 INSERT INTO public.company_facts (company_id, key, value, effective_date, source_document, note, created_by)

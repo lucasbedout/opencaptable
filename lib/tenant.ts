@@ -45,6 +45,8 @@ export interface CompanyContext {
   db: TenantDb;
   /** "admin:<email>", written to updated_by. */
   actor: string;
+  /** Invitations (other companies) waiting for this person's answer: pages show them first. */
+  pendingInvitations: number;
 }
 
 /** The signed-in user (verified with the auth server) and the session's assurance level. */
@@ -60,19 +62,99 @@ export async function getSessionUser(): Promise<{ user: User; aal: "aal1" | "aal
   return { user, aal };
 }
 
-/** Every company this user belongs to. Global lookup, filtered by the caller's own user id. */
+/**
+ * Every company this user belongs to: ACTIVE memberships only. An invitation the person has not
+ * accepted yet ('invited') is not a membership anywhere in the app (no data, no switcher, no
+ * context); see invitationsOf. Global lookup, filtered by the caller's own user id.
+ */
 export async function membershipsOf(userId: string): Promise<Membership[]> {
+  return (await membershipRows(userId)).active;
+}
+
+/** Active memberships and the number of invitations waiting for an answer, in one query. */
+export async function membershipRows(userId: string): Promise<{ active: Membership[]; invited: number }> {
+  if (!UUID_RE.test(userId)) return { active: [], invited: 0 };
+  const { data, error } = await createAdminClient()
+    .from("company_members")
+    .select("company_id, user_id, role, email, full_name, status, created_at, company:companies!inner(id, name, short_name, currency, country, require_mfa, plan)")
+    .eq("user_id", userId)
+    .in("status", ["active", "invited"])
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(`memberships: ${error.message}`);
+  const rows = (data ?? []) as unknown as (Membership & { status: string })[];
+  return {
+    active: rows.filter((m) => m.status === "active").map(({ status: _s, ...m }) => (void _s, m)),
+    invited: rows.filter((m) => m.status === "invited").length,
+  };
+}
+
+/** An invitation waiting for the person's answer: who invited them, to which company. */
+export interface PendingInvitation {
+  companyId: string;
+  companyName: string;
+  /** The inviter's email in that company (the admin who invited, else the owner). */
+  inviterEmail: string | null;
+  role: MemberRole;
+  invitedAt: string;
+}
+
+/** The caller's own pending invitations (status 'invited'). Global lookup by the caller's user id. */
+export async function invitationsOf(userId: string): Promise<PendingInvitation[]> {
   if (!UUID_RE.test(userId)) return [];
   const { data, error } = await createAdminClient()
     .from("company_members")
-    .select("company_id, user_id, role, email, full_name, created_at, company:companies!inner(id, name, short_name, currency, country, require_mfa, plan)")
+    .select("company_id, role, invited_by, approved_by, created_at, company:companies!inner(id, name)")
     .eq("user_id", userId)
+    .eq("status", "invited")
     .order("created_at", { ascending: true });
-  if (error) throw new Error(`memberships: ${error.message}`);
-  return (data ?? []) as unknown as Membership[];
+  if (error) throw new Error(`invitations: ${error.message}`);
+  const rows = (data ?? []) as unknown as {
+    company_id: string;
+    role: MemberRole;
+    invited_by: string | null;
+    approved_by: string | null;
+    created_at: string;
+    company: { id: string; name: string };
+  }[];
+  return Promise.all(
+    rows.map(async (r) => ({
+      companyId: r.company_id,
+      companyName: r.company.name,
+      inviterEmail: await inviterEmailOf(r.company_id, r.invited_by, r.approved_by),
+      role: r.role,
+      invitedAt: r.created_at,
+    }))
+  );
 }
 
-function buildContext(user: User, aal: "aal1" | "aal2", memberships: Membership[], membership: Membership): CompanyContext {
+/**
+ * Who to name as the inviter: the admin who invited (invited_by), else the admin who approved the
+ * agent's change ("admin:<email>"), else the company's first owner. Only active members of that
+ * company are named.
+ */
+async function inviterEmailOf(companyId: string, invitedBy: string | null, approvedBy: string | null): Promise<string | null> {
+  const db = tenantDb(companyId);
+  if (invitedBy && UUID_RE.test(invitedBy)) {
+    const { data } = await db.from("company_members").select("email").eq("user_id", invitedBy).eq("status", "active").maybeSingle();
+    if (data?.email) return data.email;
+  }
+  const approver = approvedBy?.startsWith("admin:") ? approvedBy.slice("admin:".length).trim().toLowerCase() : "";
+  if (approver) {
+    const { data } = await db.from("company_members").select("email").eq("email", approver).eq("status", "active").in("role", ["owner", "admin"]).maybeSingle();
+    if (data?.email) return data.email;
+  }
+  const { data: owner } = await db
+    .from("company_members")
+    .select("email")
+    .eq("role", "owner")
+    .eq("status", "active")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  return owner?.email ?? null;
+}
+
+function buildContext(user: User, aal: "aal1" | "aal2", memberships: Membership[], membership: Membership, pendingInvitations: number): CompanyContext {
   const adminRole = membership.role === "owner" || membership.role === "admin";
   const mfaRequired = adminRole && membership.company.require_mfa && aal !== "aal2";
   return {
@@ -89,21 +171,23 @@ function buildContext(user: User, aal: "aal1" | "aal2", memberships: Membership[
     isAdmin: adminRole && !mfaRequired,
     db: tenantDb(membership.company_id),
     actor: `admin:${user.email}`,
+    pendingInvitations,
   };
 }
 
 /**
- * The caller's company context, or null when signed out or not a member of any company.
+ * The caller's company context, or null when signed out or not a member of any company (an
+ * invitation not accepted yet does not count).
  * The cookie only selects among the caller's own memberships.
  */
 export async function getCompanyContext(): Promise<CompanyContext | null> {
   const session = await getSessionUser();
   if (!session) return null;
-  const memberships = await membershipsOf(session.user.id);
+  const { active: memberships, invited } = await membershipRows(session.user.id);
   if (memberships.length === 0) return null;
   const wanted = (await cookies()).get(ACTIVE_COMPANY_COOKIE)?.value;
   const membership = memberships.find((m) => m.company_id === wanted) ?? memberships[0];
-  return buildContext(session.user, session.aal, memberships, membership);
+  return buildContext(session.user, session.aal, memberships, membership, invited);
 }
 
 type Guard = { ctx: CompanyContext } | { response: NextResponse };

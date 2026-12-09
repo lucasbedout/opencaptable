@@ -44,6 +44,8 @@ export async function POST(request: Request) {
     .from("company_members")
     .select("user_id, email, full_name, role")
     .eq("user_id", targetId)
+    // Only someone who accepted: a company has no say over the login of a person it merely invited.
+    .eq("status", "active")
     .maybeSingle();
   if (error) return dbErrorResponse("admin reset-mfa", error);
 

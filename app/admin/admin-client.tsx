@@ -17,6 +17,8 @@ interface MemberRow {
   full_name: string | null;
   avatar_url?: string | null;
   role: "owner" | "admin" | "holder";
+  /** invited: has not accepted yet (sees nothing of the company). declined: refused, kept for its equity history. */
+  status?: "invited" | "active" | "declined";
   created_at?: string;
   /** Set when every active grant of the person carries a departure date. */
   departure?: { terminationDate: string; status: "left" | "leaving" } | null;
@@ -786,6 +788,19 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
                             )}
                             {member.id === user.id && (
                               <span className="text-xs text-muted-foreground">(You)</span>
+                            )}
+                            {member.status === "invited" && (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-warning/10 text-warning"
+                                title="Has not accepted yet: sees nothing of the company until they do."
+                              >
+                                Invited
+                              </span>
+                            )}
+                            {member.status === "declined" && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-muted text-muted-foreground" title="Declined the invitation.">
+                                Declined
+                              </span>
                             )}
                             {member.departure && (
                               <span

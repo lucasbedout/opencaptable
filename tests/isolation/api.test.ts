@@ -436,7 +436,7 @@ describe("Agent tokens are scoped to their company", () => {
     const { data: created } = await svc.auth.admin.createUser({ email, email_confirm: true });
     const userId = created.user!.id;
     await svc.from("profiles").insert({ id: userId, email, full_name: null });
-    await svc.from("company_members").insert({ company_id: GLOBEX, user_id: userId, role: "holder", email, full_name: "Globex Secret Name" });
+    await svc.from("company_members").insert({ company_id: GLOBEX, user_id: userId, role: "holder", email, full_name: "Globex Secret Name", status: "active" });
 
     const add = await mcp(tokens.acmeLive, "upsert_holder", { email, full_name: "Known to Acme", source_document: "iso test", reason: "iso test" });
     expect(add.isError).toBe(false);

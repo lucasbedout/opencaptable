@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { appConfig } from "@/lib/app-config";
 import { safeNext } from "@/lib/auth-redirect";
-import { setInviteContext } from "@/lib/accounts.server";
+import { clearInviteContextById, setInviteContext } from "@/lib/accounts.server";
 import { signCompanyLabel } from "@/lib/confirm-label.server";
 
 export interface InviteInfo {
@@ -52,12 +52,19 @@ export async function sendMagicLink(
     label = sig ? { name, sig } : null;
   }
 
-  const { error } = await supabase.auth.signInWithOtp({
-    email,
-    options: {
-      emailRedirectTo: magicLinkRedirect(appConfig().appUrl, opts.next ?? "/dashboard", label),
-      shouldCreateUser: opts.createUser ?? true,
-    },
-  });
-  return error ? error.message : null;
+  try {
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: {
+        emailRedirectTo: magicLinkRedirect(appConfig().appUrl, opts.next ?? "/dashboard", label),
+        shouldCreateUser: opts.createUser ?? true,
+      },
+    });
+    return error ? error.message : null;
+  } finally {
+    // Supabase rendered the email during that request: the invite wording is used up. Removed now
+    // so the next ordinary sign-in email of this login never names the inviter or the company (the
+    // sign-in callback clears it again as a backstop).
+    if (opts.invite) await clearInviteContextById(opts.invite.userId);
+  }
 }
