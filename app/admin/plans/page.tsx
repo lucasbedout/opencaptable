@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ChevronLeft } from "lucide-react";
+import { AdminShell } from "@/components/admin/admin-shell";
+import { CompanyBrandProvider } from "@/components/company-brand";
 import { Card } from "@/components/ui/card";
 import { Hint } from "@/components/ui/hint";
 import { brandFor } from "@/lib/brand.server";
 import { formatYearMonth } from "@/lib/date-only";
 import { INSTRUMENT_LABELS } from "@/lib/instruments";
 import { loadPlans } from "@/lib/register/plans.server";
-import { pageContext } from "@/lib/viewer.server";
+import { pageContext, viewerFor } from "@/lib/viewer.server";
 import { planFormat } from "./format";
 
 export const dynamic = "force-dynamic";
@@ -20,18 +21,14 @@ export default async function AdminPlansPage() {
 
   // Computed here, server-side, through the company-scoped client: only this admin page reaches the browser.
   const plans = await loadPlans(ctx);
-  const f = planFormat(brandFor(ctx));
+  const brand = brandFor(ctx);
+  const f = planFormat(brand);
   const th = "pb-1.5 pl-2.5 text-right font-normal align-bottom";
   const num = "py-2.5 pl-2.5 text-right tabular-nums align-top";
 
   return (
-    <main className="min-h-screen bg-background">
-      <div className="mx-auto max-w-5xl px-4 py-8">
-        <Link href="/admin" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-          <ChevronLeft className="h-4 w-4" />
-          Admin
-        </Link>
-        <h1 className="mb-3 text-lg font-semibold tracking-tight">Share plans</h1>
+    <CompanyBrandProvider brand={brand}>
+      <AdminShell user={ctx.user} profile={viewerFor(ctx)} active="plans">
         {plans.length === 0 ? (
           <Card className="p-6 text-sm text-muted-foreground">No plans yet.</Card>
         ) : (
@@ -85,7 +82,7 @@ export default async function AdminPlansPage() {
             </div>
           </Card>
         )}
-      </div>
-    </main>
+      </AdminShell>
+    </CompanyBrandProvider>
   );
 }

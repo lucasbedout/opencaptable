@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ChevronLeft, ChevronRight, FileText } from "lucide-react";
+import { AdminShell } from "@/components/admin/admin-shell";
+import { CompanyBrandProvider } from "@/components/company-brand";
 import { Card } from "@/components/ui/card";
 import { brandFor } from "@/lib/brand.server";
 import { addMonthsUTC, parseDateOnly, toDateOnly } from "@/lib/calculations";
@@ -8,7 +10,7 @@ import { formatDateOnly } from "@/lib/date-only";
 import { INSTRUMENT_LABELS } from "@/lib/instruments";
 import type { PlanDocument, PlanHolder, PlanMovement } from "@/lib/register/plans";
 import { loadPlanDetail } from "@/lib/register/plans.server";
-import { pageContext } from "@/lib/viewer.server";
+import { pageContext, viewerFor } from "@/lib/viewer.server";
 import { planFormat } from "../format";
 
 export const dynamic = "force-dynamic";
@@ -52,7 +54,8 @@ export default async function AdminPlanPage({ params }: { params: Promise<{ id: 
   const detail = await loadPlanDetail(ctx, id);
   if (!detail) notFound();
   const { plan, holders } = detail;
-  const f = planFormat(brandFor(ctx));
+  const brand = brandFor(ctx);
+  const f = planFormat(brand);
   const date = (d: string) => formatDateOnly(d, f.locale);
 
   const tiles = [
@@ -129,13 +132,13 @@ export default async function AdminPlanPage({ params }: { params: Promise<{ id: 
   );
 
   return (
-    <main className="min-h-screen bg-background">
-      <div className="mx-auto max-w-5xl px-4 py-8">
+    <CompanyBrandProvider brand={brand}>
+      <AdminShell user={ctx.user} profile={viewerFor(ctx)} active="plans">
         <Link href="/admin/plans" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
           <ChevronLeft className="h-4 w-4" />
           Share plans
         </Link>
-        <h1 className="text-lg font-semibold tracking-tight">{plan.name}</h1>
+        <h2 className="text-lg font-semibold tracking-tight">{plan.name}</h2>
         <p className="mb-4 mt-1 text-sm text-muted-foreground">{plan.kind ? INSTRUMENT_LABELS[plan.kind] : ""}</p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {tiles.map((t) => (
@@ -156,17 +159,17 @@ export default async function AdminPlanPage({ params }: { params: Promise<{ id: 
         {holders.length === 0 && <Card className="mt-6 p-6 text-sm text-muted-foreground">No grants yet.</Card>}
         {current.length > 0 && (
           <section className="mt-6">
-            <h2 className="mb-2 text-sm font-medium tracking-tight">Holders</h2>
+            <h3 className="mb-2 text-sm font-medium tracking-tight">Holders</h3>
             {rows(current)}
           </section>
         )}
         {former.length > 0 && (
           <section className="mt-6">
-            <h2 className="mb-2 text-sm font-medium tracking-tight">Former holders</h2>
+            <h3 className="mb-2 text-sm font-medium tracking-tight">Former holders</h3>
             {rows(former)}
           </section>
         )}
-      </div>
-    </main>
+      </AdminShell>
+    </CompanyBrandProvider>
   );
 }

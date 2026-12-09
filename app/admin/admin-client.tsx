@@ -3,9 +3,9 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { Settings, ChevronLeft, HelpCircle, Users, Shield, ShieldCheck, Loader2, TrendingUp, Plus, Trash2, UserPlus, Inbox } from "lucide-react";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { UserMenu } from "@/components/auth/user-menu";
+import { Users, Shield, ShieldCheck, Loader2, TrendingUp, Plus, Trash2, UserPlus } from "lucide-react";
+import { AdminShell } from "@/components/admin/admin-shell";
+import type { AdminTab } from "@/lib/admin-sections";
 import { InviteCard } from "@/components/admin/invite-card";
 import { ResetMfaButton } from "@/components/admin/reset-mfa-button";
 import type { User } from "@supabase/supabase-js";
@@ -23,13 +23,11 @@ interface MemberRow {
   /** Set when every active grant of the person carries a departure date. */
   departure?: { terminationDate: string; status: "left" | "leaving" } | null;
 }
-import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { CompanyFacts } from "@/lib/company-facts";
 import { ExportOcfButton } from "@/components/admin/export-ocf-button";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChangesPanel } from "@/components/admin/changes-panel";
 import { ActivityPanel } from "@/components/admin/activity-panel";
 import { CompanyPanel } from "@/components/admin/company-panel";
@@ -55,9 +53,10 @@ interface AdminClientProps {
   facts: CompanyFacts;
   /** Owners manage agent tokens and the company LLM key. */
   isOwner?: boolean;
+  /** The section to open, from /admin?tab=. */
+  initialTab?: AdminTab;
 }
 
-type AdminTab = "people" | "changes" | "register" | "activity" | "webhooks" | "company";
 
 interface AdminAllocation {
   id: string;
@@ -87,10 +86,10 @@ interface AdminAllocation {
   } | null;
 }
 
-export function AdminClient({ user, profile, facts, isOwner = false }: AdminClientProps) {
+export function AdminClient({ user, profile, facts, isOwner = false, initialTab = "people" }: AdminClientProps) {
   const brand = useBrand();
   const router = useRouter();
-  const [tab, setTab] = useState<AdminTab>("people");
+  const [tab, setTab] = useState<AdminTab>(initialTab);
   const [pendingCount, setPendingCount] = useState(0);
   const [mounted, setMounted] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -470,68 +469,7 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
   }
 
   return (
-    <main className="min-h-screen bg-background">
-      <div className="mx-auto max-w-5xl px-4 py-8">
-        {/* Header */}
-        <div className="mb-8">
-          <Link
-            href="/dashboard"
-            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-4"
-          >
-            <ChevronLeft className="h-4 w-4" />
-            Back to Dashboard
-          </Link>
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="font-display text-2xl font-bold text-foreground flex items-center gap-2">
-                <Settings className="h-6 w-6" />
-                Admin Backoffice
-              </h1>
-              <p className="text-muted-foreground text-sm mt-1">
-                People, grants, documents and every change, with who made it and how
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <ThemeToggle />
-              <Link href={brand.helpUrl}>
-                <Button variant="outline">
-                  <HelpCircle className="h-4 w-4 mr-2" />
-                  Help Center
-                </Button>
-              </Link>
-              <UserMenu user={user} profile={profile} />
-            </div>
-          </div>
-        </div>
-
-        <Tabs value={tab} onValueChange={(v) => setTab(v as AdminTab)} className="mb-6">
-          <TabsList>
-            <TabsTrigger value="people">People & grants</TabsTrigger>
-            <TabsTrigger value="changes">
-              <Inbox className="h-3.5 w-3.5 mr-1.5" />
-              Drafted changes{pendingCount > 0 ? ` (${pendingCount})` : ""}
-            </TabsTrigger>
-            <TabsTrigger value="register">Register</TabsTrigger>
-            {/* Documents has its own page (by person, by folder). */}
-            <Link
-              href="/admin/documents"
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
-            >
-              Documents
-            </Link>
-            {/* Share plans have their own pages too (the list, then one page per plan). */}
-            <Link
-              href="/admin/plans"
-              className="inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
-            >
-              Plans
-            </Link>
-            <TabsTrigger value="activity">Activity</TabsTrigger>
-            <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
-            <TabsTrigger value="company">Company</TabsTrigger>
-          </TabsList>
-        </Tabs>
-
+    <AdminShell user={user} profile={profile} active={tab} onSelect={setTab} pendingCount={pendingCount}>
         {tab === "changes" && (
           <ChangesPanel
             onCountChange={setPendingCount}
@@ -1355,7 +1293,6 @@ export function AdminClient({ user, profile, facts, isOwner = false }: AdminClie
           </Card>
         </div>
         )}
-      </div>
-    </main>
+    </AdminShell>
   );
 }

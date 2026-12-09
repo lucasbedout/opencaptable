@@ -1,9 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronLeft } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DocumentsPanel } from "@/components/admin/documents-panel";
 import { DocumentsByPersonView } from "@/components/admin/documents-by-person";
@@ -17,13 +15,7 @@ export function DocumentsClient({ byPerson, targets, isOwner }: { byPerson: Docu
   const [view, setView] = useState<View>("person");
 
   return (
-    <main className="min-h-screen bg-background">
-      <div className="mx-auto max-w-5xl px-4 py-8">
-        <Link href="/admin" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-          <ChevronLeft className="h-4 w-4" />
-          Admin
-        </Link>
-        <h1 className="mb-3 text-lg font-semibold tracking-tight">Documents</h1>
+    <>
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="mb-3">
           <TabsList>
             <TabsTrigger value="person">By person</TabsTrigger>
@@ -42,7 +34,6 @@ export function DocumentsClient({ byPerson, targets, isOwner }: { byPerson: Docu
             onChanged={() => router.refresh()}
           />
         )}
-      </div>
-    </main>
+    </>
   );
 }

@@ -1,8 +1,9 @@
 import { redirect } from "next/navigation";
-import { pageContext } from "@/lib/viewer.server";
+import { pageContext, viewerFor } from "@/lib/viewer.server";
 import { brandFor } from "@/lib/brand.server";
 import { CompanyBrandProvider } from "@/components/company-brand";
 import { loadDocumentsByPerson, loadLinkTargets } from "@/lib/documents-by-person.server";
+import { AdminShell } from "@/components/admin/admin-shell";
 import { DocumentsClient } from "./documents-client";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,9 @@ export default async function AdminDocumentsPage() {
   const [byPerson, targets] = await Promise.all([loadDocumentsByPerson(ctx), loadLinkTargets(ctx)]);
   return (
     <CompanyBrandProvider brand={brandFor(ctx)}>
-      <DocumentsClient byPerson={byPerson} targets={targets} isOwner={ctx.role === "owner"} />
+      <AdminShell user={ctx.user} profile={viewerFor(ctx)} active="documents">
+        <DocumentsClient byPerson={byPerson} targets={targets} isOwner={ctx.role === "owner"} />
+      </AdminShell>
     </CompanyBrandProvider>
   );
 }
