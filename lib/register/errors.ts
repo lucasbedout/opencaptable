@@ -79,10 +79,23 @@ export const DB_MESSAGES: Record<string, string> = {
   internal: "the register could not be written",
 };
 
-export class ConflictRetryExhausted extends Error {
-  code = "version_conflict" as const;
+export class RegisterError extends Error {
+  constructor(
+    message: string,
+    public status = 400,
+    /** A stable code (lib/register/errors.ts, lib/register/validate.ts). */
+    public code: string = status >= 500 ? "internal" : "invalid",
+    /** Validation details for the admin who asked (never stored or logged). */
+    public issues?: unknown[]
+  ) {
+    super(message);
+  }
+}
+
+/** Retries ran out: a retryable 409 for API callers (a RegisterError, so every route maps it). */
+export class ConflictRetryExhausted extends RegisterError {
   constructor(public attempts: number) {
-    super(DB_MESSAGES.version_conflict);
+    super(DB_MESSAGES.version_conflict, 409, "version_conflict");
   }
 }
 

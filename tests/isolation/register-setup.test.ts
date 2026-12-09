@@ -162,7 +162,8 @@ describe("writes", () => {
     });
     expect(crossMember.error?.code).toBe("23503");
     const crossClass = await svc.from("share_pools").insert({ id: randomUUID(), company_id: GLOBEX, name: `x-${tag}`, name_key: key(), security_class_id: ids.acmeRight, created_by: "test" });
-    expect(crossClass.error?.code).toBe("23503");
+    // Refused either by the class guard (the class is not one of GLOBEX's rights: OC400) or the composite key.
+    expect(["23503", "OC400"]).toContain(crossClass.error?.code);
     // Authorizations are written only by the register writer, which pins the company.
     const crossPool = await svc.from("pool_authorizations").insert({ id: randomUUID(), company_id: GLOBEX, pool_id: ids.acmePool, quantity: "1", authorized_on: "2024-01-01", created_by: "test" });
     expect(crossPool.error).not.toBeNull();

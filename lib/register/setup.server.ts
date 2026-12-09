@@ -7,18 +7,8 @@ import type { TenantDb } from "@/lib/tenant-db";
 import type { DbPoolAuthorization, DbSecurityClass, DbShareholderAccount, DbSharePool } from "@/lib/database.types";
 import { AccountInput, AccountPatch, AuthorizationInput, ClassInput, ClassPatch, PoolInput, issuesText } from "./setup";
 
-export class RegisterError extends Error {
-  constructor(
-    message: string,
-    public status = 400,
-    /** A stable code (lib/register/errors.ts, lib/register/validate.ts). */
-    public code: string = status >= 500 ? "internal" : "invalid",
-    /** Validation details for the admin who asked (never stored or logged). */
-    public issues?: unknown[]
-  ) {
-    super(message);
-  }
-}
+import { RegisterError } from "./errors";
+export { RegisterError };
 
 export interface Attribution {
   actor: string;
