@@ -14,7 +14,7 @@ export interface Viewer {
   adminRole?: boolean;
   /** Admin role, but the TOTP step is still to do in this session. */
   mfaPending?: boolean;
-  /** A verified authenticator exists (so the pending step is "verify", not "set up"). */
+  /** A verified second factor exists (so the pending step is "verify", not "set up"). */
   mfaEnrolled?: boolean;
   companies?: { id: string; name: string }[];
   activeCompanyId?: string;
@@ -138,7 +138,7 @@ export function UserMenu({ user, profile }: UserMenuProps) {
                   className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
                 >
                   <KeyRound className="h-4 w-4" />
-                  {profile?.mfaEnrolled ? "Verify authenticator to administer" : "Set up authenticator to administer"}
+                  {profile?.mfaEnrolled ? "Verify it's you to administer" : "Add a second factor to administer"}
                 </button>
                 <div className="my-1 h-px bg-border" />
               </>
@@ -154,7 +154,7 @@ export function UserMenu({ user, profile }: UserMenuProps) {
                 className="w-full flex items-center gap-2 px-2 py-1.5 text-sm rounded-md hover:bg-muted transition-colors"
               >
                 <KeyRound className="h-4 w-4" />
-                Regenerate recovery codes
+                Second factor and recovery codes
               </button>
             )}
 

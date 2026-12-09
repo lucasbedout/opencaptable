@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { tenantDb, UUID_RE, type TenantDb } from "@/lib/tenant-db";
 import type { DbCompany, DbMember, MemberRole } from "@/lib/database.types";
+import { hasVerifiedSecondFactor } from "@/lib/mfa-factors";
 
 // Who is calling, for which company (ADR-0006).
 //
@@ -25,7 +26,7 @@ export type Membership = Pick<DbMember, "company_id" | "user_id" | "role" | "ema
 
 export interface CompanyContext {
   user: User;
-  /** Assurance level of this session: aal2 once a TOTP code was verified. */
+  /** Assurance level of this session: aal2 once a second factor (code or passkey) was verified. */
   aal: "aal1" | "aal2";
   memberships: Membership[];
   membership: Membership;
@@ -36,6 +37,8 @@ export interface CompanyContext {
   adminRole: boolean;
   /** The company requires MFA for admins and this session is not aal2 yet. */
   mfaRequired: boolean;
+  /** This login has a verified second factor (authenticator app or passkey). */
+  mfaEnrolled: boolean;
   /** Owner or admin with MFA satisfied: may use admin powers. */
   isAdmin: boolean;
   /** Company-scoped service-role client. */
@@ -82,6 +85,7 @@ function buildContext(user: User, aal: "aal1" | "aal2", memberships: Membership[
     role: membership.role,
     adminRole,
     mfaRequired,
+    mfaEnrolled: hasVerifiedSecondFactor(user.factors),
     isAdmin: adminRole && !mfaRequired,
     db: tenantDb(membership.company_id),
     actor: `admin:${user.email}`,
@@ -105,8 +109,8 @@ export async function getCompanyContext(): Promise<CompanyContext | null> {
 type Guard = { ctx: CompanyContext } | { response: NextResponse };
 
 /**
- * API guard. `admin: true` needs owner/admin AND, when the company requires it, a TOTP-verified
- * session (403 mfa_required otherwise). `owner: true` needs the owner role.
+ * API guard. `admin: true` needs owner/admin AND, when the company requires it, a session verified
+ * with a second factor (aal2; 403 mfa_required otherwise). `owner: true` needs the owner role.
  */
 export async function requireCompany(opts: { admin?: boolean; owner?: boolean } = {}): Promise<Guard> {
   const session = await getSessionUser();
@@ -119,7 +123,7 @@ export async function requireCompany(opts: { admin?: boolean; owner?: boolean } 
     if (ctx.mfaRequired)
       return {
         response: NextResponse.json(
-          { error: "mfa_required", message: "Verify your authenticator code first (/mfa)." },
+          { error: "mfa_required", message: "Verify your second factor first (/mfa).", redirect: "/mfa?next=/admin" },
           { status: 403 }
         ),
       };

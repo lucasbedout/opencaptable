@@ -171,7 +171,13 @@ describe("#8 MFA step-up on every page for enrolled owners and admins", () => {
   it("leaves alone: not enrolled yet, holders / aal2 (mfaRequired false), and the exit paths", () => {
     expect(mfaStepUpRedirect("/dashboard", { mfaRequired: true, enrolled: false })).toBeNull();
     expect(mfaStepUpRedirect("/dashboard", { mfaRequired: false, enrolled: true })).toBeNull();
-    for (const p of ["/mfa", "/mfa?next=/admin", "/logout", "/onboarding", "/onboarding/import", "/login"])
+    for (const p of ["/mfa", "/mfa?next=/admin", "/logout", "/login"])
       expect(mfaStepUpRedirect(p, { mfaRequired: true, enrolled: true }), p).toBeNull();
+  });
+
+  it("no onboarding exception for an owner who HAS a second factor (aal1): they verify it first", () => {
+    expect(mfaStepUpRedirect("/onboarding", { mfaRequired: true, enrolled: true })).toBe("/mfa?next=%2Fonboarding");
+    expect(mfaStepUpRedirect("/onboarding/import", { mfaRequired: true, enrolled: true })).toBe("/mfa?next=%2Fonboarding%2Fimport");
+    expect(mfaStepUpRedirect("/onboarding/import", { mfaRequired: true, enrolled: false })).toBeNull();
   });
 });

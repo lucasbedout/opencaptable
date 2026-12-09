@@ -87,7 +87,7 @@ vi.mock("@/lib/mfa-recovery.server", () => ({
     box.calls.push({ fn: "consume", args });
     return box.codeOk;
   },
-  deleteTotpFactors: async (...args: unknown[]) => {
+  deleteSecondFactors: async (...args: unknown[]) => {
     box.calls.push({ fn: "deleteFactors", args });
     return 1;
   },

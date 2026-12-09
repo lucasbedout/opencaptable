@@ -4,12 +4,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { getCompanyContext, getSessionUser, isHostedMode } from "@/lib/tenant";
 import { CreateCompanyForm } from "./create-company-form";
 import { onboardingStepLabel, ONBOARDING_STEPS } from "@/lib/auth-redirect";
+import { onboardingAccessFor } from "@/lib/onboarding.server";
+import { recordOnboardingEvent } from "@/lib/onboarding-events.server";
 
 export const dynamic = "force-dynamic";
 
 // Hosted onboarding. The account (magic link) is done by the time anyone lands here, so the steps
-// shown are: 1. your company (you become owner) 2. authenticator (TOTP, on /mfa) 3. import the
-// cap table (Excel / CSV or PDF grant letters) as drafts you review and apply.
+// shown are: 1. your company (you become owner) 2. import the cap table (Excel / CSV, PDF grant
+// letters or OCF) as drafts 3. secure your account (a second factor, on /mfa), then review and apply.
+// The second factor is asked AFTER the import: an owner who never enrolled one may upload and draft
+// while the company holds no applied data (onboardingAccess, lib/auth-redirect.ts). An owner who has
+// one verifies it first, here too.
 export default async function OnboardingPage() {
   const session = await getSessionUser();
   if (!session) redirect(isHostedMode() ? "/signup" : "/login");
@@ -24,7 +29,9 @@ export default async function OnboardingPage() {
     );
   }
   if (!ctx.adminRole) redirect("/dashboard");
-  if (ctx.mfaRequired) redirect("/mfa?next=/onboarding");
+  const access = await onboardingAccessFor(ctx);
+  if (access === "step_up") redirect(ctx.mfaEnrolled ? "/mfa?next=%2Fonboarding" : "/mfa?next=%2Fadmin");
+  await recordOnboardingEvent({ userId: ctx.user.id, companyId: ctx.companyId, step: "onboarding_viewed" });
 
   return (
     <Shell step="import" title={`Import ${ctx.company.short_name}'s cap table`} description="Every row becomes a draft. Nothing is live until you review the totals and apply.">
@@ -33,9 +40,12 @@ export default async function OnboardingPage() {
           <p className="font-medium">Upload a spreadsheet or grant letters</p>
           <p className="text-sm text-muted-foreground">.xlsx, .csv (columns mapped for you) or PDF grant letters (read by AI)</p>
         </Link>
-        <Link href="/admin" className="block rounded-md border p-4 hover:bg-muted">
+        <Link href={access === "deferred" ? "/mfa?next=%2Fadmin&from=onboarding" : "/admin"} className="block rounded-md border p-4 hover:bg-muted">
           <p className="font-medium">Skip: go to the admin</p>
-          <p className="text-sm text-muted-foreground">Add people by hand, connect an AI agent over MCP, invite your team.</p>
+          <p className="text-sm text-muted-foreground">
+            Add people by hand, connect an AI agent over MCP, invite your team.
+            {access === "deferred" ? " You add a second factor first." : ""}
+          </p>
         </Link>
       </div>
     </Shell>

@@ -4,7 +4,8 @@ import { getCompanyFacts, publicFacts } from "@/lib/company-facts.server";
 import { CompanyFactsProvider } from "@/components/company-facts-provider";
 import { CompanyBrandProvider } from "@/components/company-brand";
 import { getHolderDocuments } from "@/lib/holder-documents.server";
-import { companyGrantCount, hasVerifiedTotp, pageContext, viewerFor } from "@/lib/viewer.server";
+import { companyGrantCount, pageContext, viewerFor } from "@/lib/viewer.server";
+import { onboardingAccessFor } from "@/lib/onboarding.server";
 import { brandFor } from "@/lib/brand.server";
 
 export const dynamic = "force-dynamic";
@@ -41,10 +42,12 @@ export default async function DashboardPage({
     );
   }
 
-  const [documents, mfaEnrolled, grantCount] = await Promise.all([
+  // Company figures (the grant count) are for owners / admins with MFA satisfied only. An owner who
+  // has not enrolled a second factor yet may still import drafts while the company is empty.
+  const [documents, grantCount, access] = await Promise.all([
     getHolderDocuments(ctx.companyId, ctx.user.id),
-    ctx.adminRole ? hasVerifiedTotp() : Promise.resolve(false),
     companyGrantCount(ctx),
+    ctx.mfaRequired ? onboardingAccessFor(ctx) : Promise.resolve(null),
   ]);
 
   return (
@@ -53,9 +56,10 @@ export default async function DashboardPage({
         <CompanyFactsProvider facts={facts}>
           <DashboardClient
             user={ctx.user}
-            profile={viewerFor(ctx, { mfaEnrolled })}
+            profile={viewerFor(ctx, { mfaEnrolled: ctx.mfaEnrolled })}
             documents={documents}
             companyGrantCount={grantCount}
+            importOpen={access === "deferred"}
           />
         </CompanyFactsProvider>
       </CompanyBrandProvider>

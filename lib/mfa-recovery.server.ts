@@ -11,6 +11,7 @@ import {
   recoveryPepper,
   type MfaResetEvent,
 } from "@/lib/mfa-recovery";
+import { secondFactorsToDelete } from "@/lib/mfa-factors";
 
 // Authenticator recovery, per login (not company data). Every function takes the user id the
 // caller already proved: the signed-in user for their own codes, or a member of the owner's
@@ -92,18 +93,21 @@ export async function consumeRecoveryCode(userId: string, typed: unknown): Promi
   return (used ?? []).length === 1;
 }
 
-/** Delete every TOTP factor of this login (admin API). Returns how many were removed. */
-export async function deleteTotpFactors(userId: string): Promise<number> {
+/**
+ * Delete every second factor of this login, authenticator apps (TOTP) and passkeys (WebAuthn),
+ * verified or not (admin API). Returns how many were removed.
+ */
+export async function deleteSecondFactors(userId: string): Promise<number> {
   checkUser(userId);
   const admin = createAdminClient().auth.admin.mfa;
   const { data, error } = await admin.listFactors({ userId });
-  if (error) throw new RecoveryError(`Could not list the authenticators: ${error.message}`);
-  const totp = (data?.factors ?? []).filter((f) => f.factor_type === "totp");
-  for (const f of totp) {
+  if (error) throw new RecoveryError(`Could not list the second factors: ${error.message}`);
+  const factors = secondFactorsToDelete(data?.factors);
+  for (const f of factors) {
     const { error: delError } = await admin.deleteFactor({ id: f.id, userId });
-    if (delError) throw new RecoveryError(`Could not remove the authenticator: ${delError.message}`);
+    if (delError) throw new RecoveryError(`Could not remove a second factor: ${delError.message}`);
   }
-  return totp.length;
+  return factors.length;
 }
 
 /** Sign this login out of every session but `keepSessionId`. Never throws: the reset already happened. */
