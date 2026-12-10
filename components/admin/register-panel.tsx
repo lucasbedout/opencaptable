@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { INSTRUMENT_KINDS, INSTRUMENT_LABELS, type InstrumentKind } from "@/lib/instruments";
 import type { CapTable } from "@/lib/register/ledger";
+import { RegisterCapTable } from "./register-cap-table";
 import { RegisterReports } from "./register-reports";
 
 type Account = { id: string; account_number: number; display_name: string; kind: "individual" | "legal_entity"; email: string | null; user_id: string | null; archived_at: string | null };
@@ -40,7 +41,10 @@ export function RegisterPanel() {
   const [pools, setPools] = useState<Pool[]>([]);
   const [ops, setOps] = useState<Operation[]>([]);
   const [table, setTable] = useState<CapTable | null>(null);
-  const [cut, setCut] = useState<string>(`date=${today()}`);
+  const [date, setDate] = useState(today());
+  // "before=<operation id>" or "after=<operation id>"; empty reads the end of `date`.
+  const [around, setAround] = useState("");
+  const cut = around || `date=${date}`;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -71,6 +75,7 @@ export function RegisterPanel() {
   }, [reload]);
 
   const accountName = useMemo(() => Object.fromEntries(accounts.map((a) => [a.id, `${a.account_number}. ${a.display_name}`])), [accounts]);
+  const holderName = useMemo(() => Object.fromEntries(accounts.map((a) => [a.id, a.display_name])), [accounts]);
   const classCode = useMemo(() => Object.fromEntries(classes.map((c) => [c.id, c.code])), [classes]);
 
   const act = async (body: unknown, url = "/api/admin/register/operations", done = "Recorded.") => {
@@ -92,33 +97,19 @@ export function RegisterPanel() {
       {error && <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="rounded-md border border-success/50 bg-success/5 p-3 text-sm">{notice}</p>}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Cap table from the register</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4 text-sm">
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">On date</span>
-              <Input type="date" aria-label="Cap table date" defaultValue={today()} onChange={(e) => e.target.value && setCut(`date=${e.target.value}`)} className="w-44" />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">Or around operation</span>
-              <select className="h-9 rounded-md border bg-background px-2" aria-label="Around operation" onChange={(e) => e.target.value && setCut(e.target.value)} defaultValue="">
-                <option value="">(choose)</option>
-                {ops.filter((o) => o.status === "posted").map((o) => (
-                  <optgroup key={o.id} label={`No. ${o.operation_number} ${o.kind} ${o.effective_date}`}>
-                    <option value={`before=${o.id}`}>Just before no. {o.operation_number}</option>
-                    <option value={`after=${o.id}`}>Just after no. {o.operation_number}</option>
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-          </div>
-          {table && <CapTableView table={table} accountName={accountName} />}
-        </CardContent>
-      </Card>
+      <RegisterCapTable
+        table={table}
+        accountName={holderName}
+        operations={ops.filter((o) => o.status === "posted")}
+        date={date}
+        around={around}
+        loading={loading}
+        onDate={(d) => {
+          setDate(d);
+          setAround("");
+        }}
+        onAround={setAround}
+      />
 
       <OperationForm accounts={accounts.filter((a) => !a.archived_at)} classes={classes} pools={pools} onSubmit={(operation, reason) => act({ action: "post", operation, reason })} />
 
@@ -205,84 +196,6 @@ export function RegisterPanel() {
           <p>With an approval-mode token, the import waits in Drafted changes until an admin applies it.</p>
         </CardContent>
       </Card>
-    </div>
-  );
-}
-
-function CapTableView({ table, accountName }: { table: CapTable; accountName: Record<string, string> }) {
-  // Only classes held on this date get a column (retired ones included while still held).
-  const shown = table.classes.filter((c) => c.quantity !== 0);
-  const byAccount = new Map<string, Record<string, number>>();
-  for (const h of table.holdings) byAccount.set(h.account_id, { ...(byAccount.get(h.account_id) ?? {}), [h.security_class_id]: h.quantity });
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-        <Stat label="Date" value={table.date} />
-        <Stat label="Through operation" value={table.through_operation ? `no. ${table.through_operation}` : "-"} />
-        <Stat label="Issued shares" value={num(table.issued_shares)} />
-        <Stat label="Fully diluted" value={num(table.fully_diluted)} />
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full">
-          <thead className="text-left text-xs text-muted-foreground">
-            <tr>
-              <th className="p-1">Account</th>
-              {shown.map((c) => (
-                <th key={c.security_class_id} className="p-1 text-right" title={c.name}>
-                  {c.code}{c.retired ? " (retired)" : ""}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {[...byAccount.entries()].map(([acct, q]) => (
-              <tr key={acct} className="border-t">
-                <td className="p-1">{accountName[acct] ?? acct.slice(0, 8)}</td>
-                {shown.map((c) => (
-                  <td key={c.security_class_id} className="p-1 text-right font-mono">{q[c.security_class_id] ? num(q[c.security_class_id]) : ""}</td>
-                ))}
-              </tr>
-            ))}
-            <tr className="border-t font-medium">
-              <td className="p-1">Total</td>
-              {shown.map((c) => (
-                <td key={c.security_class_id} className="p-1 text-right font-mono">{num(c.quantity)}</td>
-              ))}
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      {table.pools.length > 0 && (
-        <table className="w-full">
-          <thead className="text-left text-xs text-muted-foreground">
-            <tr><th className="p-1">Pool</th><th className="p-1 text-right">Authorized</th><th className="p-1 text-right">Granted</th><th className="p-1 text-right">Exercised</th><th className="p-1 text-right">Returned</th><th className="p-1 text-right">Outstanding</th><th className="p-1 text-right" title="Never granted before the authorization expired">Lapsed</th><th className="p-1 text-right">Available</th></tr>
-          </thead>
-          <tbody>
-            {table.pools.map((p) => (
-              <tr key={p.pool_id} className="border-t">
-                <td className="p-1">{p.name}</td>
-                {[p.authorized, p.granted, p.exercised, p.returned, p.outstanding, p.lapsed, p.available].map((v, i) => (
-                  <td key={i} className="p-1 text-right font-mono">{num(v)}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {table.undetermined.length > 0 && (
-        <p className="text-xs text-muted-foreground">
-          Not in fully diluted (share count set at conversion): {table.undetermined.map((u) => `${num(u.quantity)} ${u.code}`).join(", ")}.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border p-2">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="font-medium">{value}</div>
     </div>
   );
 }

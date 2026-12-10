@@ -21,6 +21,7 @@ const ENTRY_POINTS = [
   ...walk("app/api/register"),
   ...walk("app/api/cron/register-import-purge"),
   "components/admin/register-panel.tsx",
+  "components/admin/register-cap-table.tsx",
   "components/admin/register-reports.tsx",
   "components/register-holdings.tsx",
   "components/company-overview.tsx",
