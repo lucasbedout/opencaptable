@@ -71,6 +71,37 @@ function changedKeys(before: Row, after: Row): string[] {
   return Object.keys(after).filter((k) => !ignore.has(k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
 }
 
+/**
+ * What a run of similar changes is called when Activity folds it into one row ("posted operations"),
+ * or null when changes of this kind are only folded if they read exactly the same.
+ */
+export function changeBatchLabel(e: AuditEntry): string | null {
+  const after = obj(e.after);
+  const inserted = e.action === "INSERT";
+  switch (e.entity) {
+    case "register_operations":
+      return inserted ? (after.status === "posted" ? "posted operations" : "drafted operations") : null;
+    case "register_grant_vesting":
+      return after.replaces_id ? "changed the vesting of grants" : "recorded the vesting of grants";
+    case "shareholder_accounts":
+      return inserted ? "opened accounts" : null;
+    case "security_classes":
+      return inserted ? "created security classes" : null;
+    case "security_class_terms":
+      return "set the terms of security classes";
+    case "share_pools":
+      return inserted ? "created share plans" : null;
+    case "pool_authorizations":
+      return "authorized rights on share plans";
+    case "register_evidence":
+      return inserted ? "linked documents to the register" : null;
+    case "register_valuations":
+      return "recorded valuations";
+    default:
+      return null;
+  }
+}
+
 /** One sentence, without the actor: "granted 200 BSPCE to Alice Martin". */
 export function describeChange(e: AuditEntry, people: Record<string, string>, locale?: string | null): string {
   const day = (v: unknown) => formatDateOnly(String(v ?? ""), locale);

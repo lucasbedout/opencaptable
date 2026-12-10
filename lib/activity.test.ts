@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actorLabel, describeChange, describeDecision, mergeActivity, viaLabel, type AuditEntry, type ChangeDecision } from "./activity";
+import { actorLabel, changeBatchLabel, describeChange, describeDecision, mergeActivity, viaLabel, type AuditEntry, type ChangeDecision } from "./activity";
 
 // Fictitious data only (Acme SAS).
 const people = { "u-1": "Alice Martin" };
@@ -143,5 +143,12 @@ describe("archive and decisions", () => {
       "authorized 5,000 rights on a share plan, on Mar 1, 2025",
     );
     expect(describeChange(entry({ entity: "some_new_table", action: "UPDATE", after: { id: "x" } }), people)).toBe("updated some new table");
+  });
+
+  it("names a run of similar register changes", () => {
+    expect(changeBatchLabel(entry({ entity: "register_operations", after: { status: "posted" } }))).toBe("posted operations");
+    expect(changeBatchLabel(entry({ entity: "register_grant_vesting", after: { replaces_id: null } }))).toBe("recorded the vesting of grants");
+    expect(changeBatchLabel(entry({ entity: "shareholder_accounts", action: "UPDATE", after: { account_number: 7 } }))).toBeNull();
+    expect(changeBatchLabel(entry({ after: { user_id: "u-1", shares: 1200 } }))).toBeNull();
   });
 });

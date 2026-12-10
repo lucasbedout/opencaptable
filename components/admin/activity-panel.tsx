@@ -9,6 +9,7 @@ import { useBrand } from "@/components/company-brand";
 import {
   actorKind,
   actorLabel,
+  changeBatchLabel,
   describeChange,
   describeDecision,
   mergeActivity,
@@ -74,6 +75,10 @@ export function ActivityPanel() {
     icon: "agent" | "person" | "rejected";
     actor: string;
     sentence: string;
+    /** What a run of similar changes is called, when this kind of change folds. */
+    batch: string | null;
+    /** Each change of a folded run, when they do not all read the same. */
+    items: { at: string; sentence: string }[];
     reason: string;
     reasonLabel: string;
     via: string | null;
@@ -93,6 +98,8 @@ export function ActivityPanel() {
         icon: "rejected",
         actor: d.decided_by ? actorLabel(d.decided_by) : "An admin",
         sentence: text(describeDecision(d)),
+        batch: null,
+        items: [],
         reason: text(d.decision_note),
         reasonLabel: d.status === "rejected" ? "Reason" : "Note",
         via: null,
@@ -114,6 +121,8 @@ export function ActivityPanel() {
         icon: actorKind(e.actor) === "agent" ? "agent" : "person",
         actor: actorLabel(e.actor),
         sentence: text(describeChange(e, people, locale)),
+        batch: changeBatchLabel(e),
+        items: [],
         reason: text(e.reason),
         reasonLabel: "Reason",
         via: viaLabel(e.via),
@@ -129,17 +138,21 @@ export function ActivityPanel() {
       row.icon !== "rejected" &&
       last.day === row.day &&
       last.actor === row.actor &&
-      last.sentence === row.sentence &&
+      (last.batch ? last.batch === row.batch : last.sentence === row.sentence) &&
       last.reason === row.reason &&
       last.via === row.via &&
       last.approvedBy === row.approvedBy;
     if (same) {
+      if (last.items.length === 0) last.items.push({ at: last.at, sentence: last.sentence });
+      last.items.push({ at: row.at, sentence: row.sentence });
       last.count += 1;
       for (const src of row.sources) if (!last.sources.some((x) => x.label === src.label && x.documentId === src.documentId)) last.sources.push(src);
     } else {
       rows.push(row);
     }
   }
+  // A folded run shows its batch name unless every change in it reads the same.
+  const folded = (row: Row) => row.batch !== null && row.items.some((x) => x.sentence !== row.sentence);
   const time = (at: string) => new Intl.DateTimeFormat(locale ?? undefined, { timeStyle: "short" }).format(new Date(at));
   const days: { day: string; rows: Row[] }[] = [];
   for (const row of rows) {
@@ -181,7 +194,7 @@ export function ActivityPanel() {
                       {row.icon === "agent" ? <Bot className="h-4 w-4" /> : row.icon === "rejected" ? <XCircle className="h-4 w-4" /> : <User className="h-4 w-4" />}
                     </span>
                     <span className="min-w-0 flex-1 text-sm">
-                      <span className="font-medium">{row.actor}</span> {row.sentence}
+                      <span className="font-medium">{row.actor}</span> {folded(row) ? row.batch : row.sentence}
                     </span>
                     {row.count > 1 && <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">×{row.count}</span>}
                   </>
@@ -201,11 +214,20 @@ export function ActivityPanel() {
                         {line}
                       </summary>
                       <dl className="space-y-1 pb-3 pl-[6.25rem] text-xs">
+                        {folded(row) &&
+                          detail(
+                            "Changes",
+                            <ul className="max-h-64 space-y-0.5 overflow-y-auto">
+                              {row.items.map((x, i) => (
+                                <li key={i}>{x.sentence}</li>
+                              ))}
+                            </ul>,
+                          )}
                         {row.reason && detail(row.reasonLabel, row.reason)}
                         {row.sources.length > 0 &&
                           detail(
                             row.sources.length > 1 ? "Sources" : "Source",
-                            <ul className="space-y-0.5">
+                            <ul className="max-h-64 space-y-0.5 overflow-y-auto">
                               {row.sources.map((src, i) => (
                                 <li key={i} className="flex items-start gap-1">
                                   <FileText className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
