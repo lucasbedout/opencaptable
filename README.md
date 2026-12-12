@@ -1,5 +1,7 @@
 # Open Cap Table
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/themobilefirstco/opencaptable)
+
 Open-source equity portal for startups: every employee logs in and sees their own equity: grants, vesting, strike,
 what it could be worth, and the signed documents behind it. Admins manage people and grants,
 review the changes AI agents draft, and keep the document store. Every change is audited.
