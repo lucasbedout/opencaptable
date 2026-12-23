@@ -284,7 +284,9 @@ export function vestedSharesAt(
   const effective =
     allocation.terminationDate && allocation.terminationDate < at ? allocation.terminationDate : at;
   const months = fullMonthsBetween(allocation.vestingStartDate, effective);
-  const raw = Math.floor((allocation.shares * calculateVestedPercentage(months, terms)) / 100);
+  // The percentage is a float: 2,400 x (1/48 as a percent) comes out just under 50. The tolerance keeps
+  // a whole number of shares whole, and is far below the smallest real fraction of a share.
+  const raw = Math.floor((allocation.shares * calculateVestedPercentage(months, terms)) / 100 + 1e-6);
   return Math.min(raw, allocation.shares - (allocation.lapsedShares ?? 0));
 }
 

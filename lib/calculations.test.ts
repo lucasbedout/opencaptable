@@ -9,6 +9,7 @@ import {
   fullMonthsBetween,
   getStrikePrice,
   parseDateOnly,
+  vestedSharesAt,
   type Allocation,
 } from "./calculations";
 import { exerciseState } from "./allocations";
@@ -342,5 +343,14 @@ describe("funding round dates", () => {
     expect(formatRoundDate("2025-08", "short")).toBe("Aug 2025");
     expect(formatRoundDate("2025")).toBe("2025");
     expect(formatRoundDate(null)).toBe("Date unknown");
+  });
+});
+
+describe("vestedSharesAt", () => {
+  it("vests the exact whole number of shares each month, never one short", () => {
+    const start = parseDateOnly("2024-02-05");
+    const terms = { cliffMonths: 0, totalMonths: 48, yearlyPercentages: [] };
+    for (const shares of [2400, 4800, 1200, 1000, 3333, 9_999_999])
+      for (let m = 0; m <= 48; m++) expect(vestedSharesAt({ shares, vestingStartDate: start }, terms, addMonthsUTC(start, m)), `${shares} at ${m} months`).toBe(Number((BigInt(shares) * BigInt(m)) / BigInt(48)));
   });
 });
