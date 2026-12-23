@@ -177,11 +177,11 @@ function Grant({ grant: g, today, action }: { grant: HolderGrant; today: string;
   const share = g.vested !== null && g.quantity > 0 ? Math.round((g.vested / g.quantity) * 100) : 0;
   const steps: { label: string; date: string | null; done: boolean }[] = [
     { label: "Granted", date: g.grantedOn, done: true },
-    { label: "Signed", date: g.signedOn, done: g.signed },
   ];
+  if (g.signed || !g.returned) steps.push({ label: "Signed", date: g.signedOn, done: g.signed });
   // Vesting that stopped before the cliff never had a first vesting.
-  if (v && (!v.stoppedOn || v.firstVesting <= v.stoppedOn)) steps.push({ label: "First vesting", date: v.firstVesting, done: v.firstVesting <= today });
-  if (v) steps.push(v.stoppedOn ? { label: "Vesting ended", date: v.stoppedOn, done: v.stoppedOn <= today } : { label: "Fully vested", date: v.fullyVested, done: v.fullyVested <= today });
+  if (v && !g.returned && (!v.stoppedOn || v.firstVesting <= v.stoppedOn)) steps.push({ label: "First vesting", date: v.firstVesting, done: v.firstVesting <= today });
+  if (v && !g.returned) steps.push(v.stoppedOn ? { label: "Vesting ended", date: v.stoppedOn, done: v.stoppedOn <= today } : { label: "Fully vested", date: v.fullyVested, done: v.fullyVested <= today });
   const terms: [string, string][] = [["Exercise price", f.price(g.exercisePrice)]];
   if (v) terms.push(["Vesting start", f.date(v.start)], ["Vesting", v.totalMonths === 0 ? "Vested at the start" : `${v.totalMonths} months, ${v.cliffMonths}-month cliff`]);
   else terms.push(["Vesting", "Not recorded"]);
@@ -192,7 +192,7 @@ function Grant({ grant: g, today, action }: { grant: HolderGrant; today: string;
         <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{g.plan}</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">{!g.signed ? <PendingTag /> : g.signedOn ? `Signed ${f.date(g.signedOn)}` : "Signed"}</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">{g.returned ? "Returned" : !g.signed ? <PendingTag /> : g.signedOn ? `Signed ${f.date(g.signedOn)}` : "Signed"}</span>
         </span>
         <span className="text-right text-sm font-medium tabular-nums">{f.number(g.quantity)}</span>
         <span className="hidden w-40 sm:block">

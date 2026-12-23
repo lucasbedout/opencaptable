@@ -13,7 +13,7 @@ export function HolderDetail({ accountId, equity, documents }: { accountId: stri
     <div className="space-y-4">
       <EquitySummary equity={equity} />
       <VestedCurve equity={equity} />
-      <GrantsList equity={equity} action={(g) => (g.signed ? null : <SignedDocumentButton accountId={accountId} lineId={g.lineId} grantedOn={g.grantedOn} documents={documents} />)} />
+      <GrantsList equity={equity} action={(g) => (g.signed || g.returned ? null : <SignedDocumentButton accountId={accountId} lineId={g.lineId} grantedOn={g.grantedOn} documents={documents} />)} />
       <OtherHoldings equity={equity} />
       {internal.length > 0 && (
         <Card className="p-5">

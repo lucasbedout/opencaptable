@@ -31,8 +31,10 @@ export interface HolderGrant {
   exercisePrice: number | null;
   /** Null when no terms are recorded. */
   vesting: { start: string; cliffMonths: number; totalMonths: number; firstVesting: string; fullyVested: string; stoppedOn: string | null } | null;
-  /** Vested today on the recorded terms; null when there are none. */
+  /** Vested today on the recorded terms, never more than its plan has left; null when there are none. */
   vested: number | null;
+  /** Every right of its plan was given back: nothing is left to vest or to sign. */
+  returned: boolean;
   signed: boolean;
   signedOn: string | null;
   documents: GrantDocument[];
@@ -114,6 +116,7 @@ export function holderEquity(input: HolderEquityInput): HolderEquity {
         return [id, Math.max(0, Math.min(net, vested))];
       })
     );
+  const nowByPool = vestedByPool(today);
   const total = (at: string) => [...vestedByPool(at).values()].reduce((s, v) => s + v, 0);
 
   const grants: HolderGrant[] = standing
@@ -140,7 +143,8 @@ export function holderEquity(input: HolderEquityInput): HolderEquity {
                 stoppedOn: t.vesting_end_date && t.vesting_end_date < end ? t.vesting_end_date : null,
               }
             : null,
-        vested: t ? vestedAt(l.id!, l.quantity, today) : null,
+        vested: t ? Math.min(vestedAt(l.id!, l.quantity, today), nowByPool.get(l.pool_id!)!) : null,
+        returned: sum(poolLines.filter((x) => x.pool_id === l.pool_id && isNet(x))) <= 0,
         signed: docs.length > 0,
         signedOn: docs.map((d) => d.signed_on).filter((d): d is string => !!d).sort().at(-1) ?? null,
         documents: docs.map((d) => ({ id: d.id, title: d.title })),
@@ -162,7 +166,6 @@ export function holderEquity(input: HolderEquityInput): HolderEquity {
   }
   const curve = grants.some((g) => g.vesting) ? [...dates].sort().map((date) => ({ date, vested: total(date) })) : [];
 
-  const nowByPool = vestedByPool(today);
   const vested = [...nowByPool.values()].reduce((s, v) => s + v, 0);
   const upcoming = curve.find((p) => p.date > today && p.vested > vested);
   const exercised = 0 - sum(poolLines.filter((l) => l.pool_effect === "exercise"));

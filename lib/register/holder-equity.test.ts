@@ -62,6 +62,12 @@ describe("holderEquity", () => {
     expect(e.curve.at(-1)?.vested).toBe(2100);
   });
 
+  it("shows nothing vested or to sign on a grant given back in full, with no vesting end recorded", () => {
+    const e = run([...ops, op("o2", 2, "2025-10-15", { kind: "cancellation" })], [...grant, line("f1", "o2", -4800, "return")], { vesting });
+    expect(e).toMatchObject({ held: 0, vested: 0, pendingSignature: 0, next: null, grants: [{ quantity: 4800, vested: 0, returned: true }] });
+    expect(run(ops, grant, { vesting }).grants[0].returned).toBe(false);
+  });
+
   it("takes exercised rights out of held and out of the gain, not out of vested", () => {
     const e = run([...ops, op("o2", 2, "2025-12-01", { kind: "exercise" })], [...grant, line("x1", "o2", -400, "exercise"), line("s1", "o2", 400, null, { security_class_id: "share", pool_id: null })], { vesting });
     expect(e).toMatchObject({ granted: 4800, held: 4400, exercised: 400, vested: 2400, shares: [{ name: "share", quantity: 400 }] });
