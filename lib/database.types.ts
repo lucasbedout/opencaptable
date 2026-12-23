@@ -1813,7 +1813,7 @@ export type Database = {
           created_at: string
           created_by: string
           document_id: string
-          entity: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity: "operation" | "account" | "class" | "authorization" | "valuation" | "grant"
           entity_id: string
           id: string
           note: string | null
@@ -1834,7 +1834,7 @@ export type Database = {
           created_at?: string
           created_by: string
           document_id: string
-          entity: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity: "operation" | "account" | "class" | "authorization" | "valuation" | "grant"
           entity_id: string
           id?: string
           note?: string | null
@@ -1855,7 +1855,7 @@ export type Database = {
           created_at?: string
           created_by?: string
           document_id?: string
-          entity?: "operation" | "account" | "class" | "authorization" | "valuation"
+          entity?: "operation" | "account" | "class" | "authorization" | "valuation" | "grant"
           entity_id?: string
           id?: string
           note?: string | null

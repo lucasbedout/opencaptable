@@ -67,7 +67,7 @@ export async function loadDocumentsByPerson(ctx: AdminScope): Promise<DocumentsB
         .from("register_evidence")
         .select("entity, entity_id, document_id")
         .is("removed_at", null)
-        .in("entity", ["account", "operation"])
+        .in("entity", ["account", "operation", "grant"])
         .order("id")
         .range(x, y)
     ),

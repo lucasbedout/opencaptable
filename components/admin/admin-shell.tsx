@@ -15,6 +15,7 @@ const MENU: { section: AdminSection; label: string; href?: string }[] = [
   { section: "people", label: "People & grants" },
   { section: "changes", label: "Drafted changes" },
   { section: "register", label: "Register" },
+  { section: "holders", label: "Holders", href: "/admin/holders" },
   { section: "documents", label: "Documents", href: "/admin/documents" },
   { section: "plans", label: "Plans", href: "/admin/plans" },
   { section: "activity", label: "Activity" },

@@ -39,9 +39,10 @@ agent tokens only the company that issued them.
 
 | Area | What it does |
 |---|---|
-| `/dashboard` | One employee's equity: breakdown, vesting, rounds, projections, their documents |
+| `/dashboard` | One employee's equity: breakdown, vesting, rounds, projections, their documents. When their grants are in the share register: held, vested, next vesting, the vesting curve, each grant with its terms and signed document |
 | `/admin` → People & grants | Members, roles, grants (admin writes apply directly) |
 | `/admin` → Drafted changes | Changes proposed by AI agents. Nothing changes until an admin applies them |
+| `/admin/holders` | Holders of rights in the register: held, vested, pending signature; new grants and signed documents; Access links a register account to a login, or invites the person |
 | `/admin/documents` | Private store, by person or by folder (bylaws, board & shareholder meetings, equity plans, grant letters, share register, fundraising, import files), versions, links |
 | `/admin` → Activity | Every change in plain English: who, how ("via MCP (Claude Code)"), approved by, document |
 | `/admin` → Company | Company facts in effect with their source, agent tokens (owners create and revoke), the model used to read PDFs |

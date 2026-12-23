@@ -229,7 +229,7 @@ export function describeChange(e: AuditEntry, people: Record<string, string>, lo
     case "pool_authorizations":
       return `authorized ${fmt(row.quantity)} rights on a share plan, on ${day(row.authorized_on)}`;
     case "register_evidence": {
-      const target = row.entity === "account" ? "an account" : "an operation";
+      const target = row.entity === "account" ? "an account" : row.entity === "grant" ? "a grant" : "an operation";
       if (e.action === "INSERT") return `linked a document to ${target}`;
       if (!before.removed_at && after.removed_at) return `unlinked a document from ${target}`;
       return `updated a document link on ${target}`;

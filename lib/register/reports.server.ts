@@ -93,7 +93,7 @@ async function storedHash(db: TenantDb, doc: { company_id: string; storage_path:
 
 export const EvidenceInput = z
   .object({
-    entity: z.enum(["operation", "account", "class", "authorization", "valuation"]),
+    entity: z.enum(["operation", "account", "class", "authorization", "valuation", "grant"]),
     entity_id: uuid,
     document_id: uuid,
     role: z.enum(["signed_original", "signature_evidence", "minutes", "supporting"]),

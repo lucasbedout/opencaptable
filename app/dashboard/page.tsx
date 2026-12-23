@@ -7,6 +7,8 @@ import { getHolderDocuments } from "@/lib/holder-documents.server";
 import { companyGrantCount, pageContext, viewerFor } from "@/lib/viewer.server";
 import { onboardingAccessFor } from "@/lib/onboarding.server";
 import { brandFor } from "@/lib/brand.server";
+import { MyEquity } from "@/components/my-equity";
+import { loadOwnEquity } from "@/lib/register/holder-equity.server";
 import { loadCompanyOverview } from "@/lib/register/overview.server";
 import { setupChecklistFor } from "@/lib/setup/state.server";
 import { SetupChecklistCard } from "@/components/setup/setup-checklist";
@@ -50,13 +52,26 @@ export default async function DashboardPage({
   // The company overview is whole-company data: computed here, for admins with the second factor
   // done (ctx.isAdmin) only; null for everyone else.
   // The setup checklist (owners / admins, hosted): step facts and the founder's own draft count only.
-  const [documents, grantCount, access, overview, setup] = await Promise.all([
+  const [documents, grantCount, access, overview, setup, own] = await Promise.all([
     getHolderDocuments(ctx.companyId, ctx.user.id),
     companyGrantCount(ctx),
     ctx.mfaRequired ? onboardingAccessFor(ctx) : Promise.resolve(null),
     ctx.isAdmin ? loadCompanyOverview(ctx) : Promise.resolve(null),
     setupChecklistFor(ctx),
+    // The person's own register account only; null when their equity is not (all) in the register.
+    loadOwnEquity(ctx),
   ]);
+  const setupCard = setup ? (
+    <SetupChecklistCard key="setup" companyId={ctx.companyId} companyName={ctx.company.short_name} checklist={setup.checklist} sampleDrafts={setup.sampleDrafts} />
+  ) : null;
+
+  if (own) {
+    return (
+      <CompanyBrandProvider brand={brand}>
+        <MyEquity user={ctx.user} profile={viewerFor(ctx, { mfaEnrolled: ctx.mfaEnrolled })} own={own} documents={documents} overview={overview} setupCard={setupCard} />
+      </CompanyBrandProvider>
+    );
+  }
 
   return (
     <Suspense fallback={<Loading />}>
@@ -69,11 +84,7 @@ export default async function DashboardPage({
             companyGrantCount={grantCount}
             importOpen={access === "deferred"}
             overview={overview}
-            setupCard={
-              setup ? (
-                <SetupChecklistCard companyId={ctx.companyId} companyName={ctx.company.short_name} checklist={setup.checklist} sampleDrafts={setup.sampleDrafts} />
-              ) : null
-            }
+            setupCard={setupCard}
           />
         </CompanyFactsProvider>
       </CompanyBrandProvider>

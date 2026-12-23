@@ -9,7 +9,8 @@
 //   - documents linked to their account (document_links.shareholder_account_id), the account's own
 //     document_id, and register_evidence rows on the account;
 //   - evidence of register operations with a line on their account
-//     (register_operations.evidence_document_id and register_evidence rows on the operation).
+//     (register_operations.evidence_document_id and register_evidence rows on the operation);
+//   - the signed document of a grant on their account (register_evidence rows on the grant line).
 // Superseded, archived and import_source documents are left out.
 import type { DocumentFolder, MemberRole } from "@/lib/database.types";
 import { DOCUMENT_FOLDERS, FOLDER_LABELS } from "@/lib/documents";
@@ -191,6 +192,7 @@ export function buildDocumentsByPerson(input: DocumentsByPersonInput): Documents
   const operations = new Map(input.operations.filter((o) => o.status !== "withdrawn").map((o) => [o.id, o]));
   const reversed = new Set(input.lines.map((l) => l.reverses_line_id).filter((id): id is string => !!id));
   const accountsOfOperation = new Map<string, Set<string>>();
+  const grantLines = new Map(input.lines.filter((l) => l.pool_effect === "grant").map((l) => [l.id, l]));
   for (const l of input.lines) {
     const op = operations.get(l.operation_id);
     if (!op) continue;
@@ -230,6 +232,12 @@ export function buildDocumentsByPerson(input: DocumentsByPersonInput): Documents
       const a = accounts.get(e.entity_id);
       if (a) add(byAccount.get(a.id), e.document_id, accountChip(a));
     } else if (e.entity === "operation") operationDocs(e.entity_id, e.document_id);
+    else if (e.entity === "grant") {
+      // A signed grant document belongs to that grant's holder only, not to everyone in the operation.
+      const line = grantLines.get(e.entity_id);
+      const op = line && operations.get(line.operation_id);
+      if (line && op) add(byAccount.get(line.account_id), e.document_id, operationChip(op));
+    }
   }
 
   const out: PersonDocuments[] = [...people.values()].map((p) => {

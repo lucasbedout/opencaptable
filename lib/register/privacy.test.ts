@@ -26,6 +26,10 @@ const ENTRY_POINTS = [
   "components/admin/register-reports.tsx",
   "components/register-holdings.tsx",
   "components/company-overview.tsx",
+  "components/holder-equity.tsx",
+  "components/my-equity.tsx",
+  ...walk("components/admin/holders"),
+  ...walk("app/admin/holders"),
 ];
 
 function resolveImport(from: string, spec: string): string | null {

@@ -11,11 +11,16 @@ import { loadLedger } from "./ledger.server";
 import { companyOverview, type CompanyOverview, type GrantVesting, type OverviewAccount } from "./overview";
 import { readAll } from "./read-all.server";
 
-/** The terms in force per grant line: the row no other row replaces. */
-export async function loadGrantVesting(db: TenantDb): Promise<GrantVesting[]> {
-  const rows = await readAll((a, b) =>
-    db.from("register_grant_vesting").select("id, line_id, vesting_start_date, cliff_months, total_months, vesting_end_date, replaces_id").order("id").range(a, b)
-  );
+/** The terms in force per grant line (all, or the given lines): the row no other row replaces. */
+export async function loadGrantVesting(db: TenantDb, lineIds?: string[]): Promise<GrantVesting[]> {
+  const read = (ids?: string[]) =>
+    readAll((a, b) => {
+      const q = db.from("register_grant_vesting").select("id, line_id, vesting_start_date, cliff_months, total_months, vesting_end_date, replaces_id");
+      return (ids ? q.in("line_id", ids) : q).order("id").range(a, b);
+    });
+  const rows: Awaited<ReturnType<typeof read>> = [];
+  if (!lineIds) rows.push(...(await read()));
+  else for (let i = 0; i < lineIds.length; i += 200) rows.push(...(await read(lineIds.slice(i, i + 200))));
   const replaced = new Set(rows.map((r) => r.replaces_id).filter(Boolean));
   return rows
     .filter((r) => !replaced.has(r.id))

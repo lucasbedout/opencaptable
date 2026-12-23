@@ -92,6 +92,16 @@ describe("buildDocumentsByPerson", () => {
     expect(chloe.count).toBe(4);
   });
 
+  it("files the signed document of a grant under that grant's holder only", () => {
+    const input = base();
+    input.documents.push(doc("d-letter", "grant_letters"));
+    input.lines.push({ id: "l-3", operation_id: "op-41", account_id: "acc-6", quantity: 100, pool_effect: "grant", reverses_line_id: null });
+    input.evidence.push({ entity: "grant", entity_id: "l-1", document_id: "d-letter" });
+    const out = buildDocumentsByPerson(input);
+    expect(titles(person(out, "Chloé Dubois"))).toContain("d-letter");
+    expect(titles(person(out, "Northwind Ventures"))).not.toContain("d-letter");
+  });
+
   it("keeps an account without a login and a member without an account as their own people", () => {
     const out = buildDocumentsByPerson(base());
     expect(person(out, "Northwind Ventures").key).toBe("a:acc-6");

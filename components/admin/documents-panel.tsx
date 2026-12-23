@@ -5,7 +5,7 @@ import { Archive, ArchiveRestore, FileText, Info, Link2, Loader2, RefreshCw, Upl
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/admin/confirm-dialog";
-import { createClient } from "@/lib/supabase/client";
+import { postJson, uploadDocument } from "@/lib/upload-document";
 import type { DbDocument, DbDocumentLink, DocumentFolder } from "@/lib/database.types";
 
 type MemberOption = { id: string; email: string; full_name: string | null };
@@ -23,7 +23,6 @@ interface GrantOption {
   user: { id: string; fullName: string | null; email: string } | null;
 }
 
-const BUCKET = "equity-documents";
 const inputCls = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 
 export function DocumentsPanel({
@@ -112,23 +111,14 @@ export function DocumentsPanel({
     }
   };
 
-  const targetBody = (choice: string) => {
+  const targetBody = (choice: string): Record<string, string> | null => {
     if (choice.startsWith("p:")) return { profileId: choice.slice(2) };
     if (choice.startsWith("g:")) return { allocationId: choice.slice(2) };
     if (choice.startsWith("a:")) return { shareholderAccountId: choice.slice(2) };
     return null;
   };
 
-  const post = async (body: Record<string, unknown>) => {
-    const r = await fetch("/api/admin/documents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "Failed");
-    return d;
-  };
+  const post = (body: Record<string, unknown>) => postJson("/api/admin/documents", body);
 
   const upload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,20 +127,10 @@ export function DocumentsPanel({
     setError(null);
     try {
       const targetFolder = replacing ? replacing.folder : upFolder;
-      // 1. Signed upload URL, 2. the browser sends the file straight to Storage, 3. the server
-      // re-reads it, checks the type, hashes it and registers it.
-      const prep = await post({ action: "prepare", folder: targetFolder, fileName: file.name });
-      const { error: upErr } = await createClient().storage.from(BUCKET).uploadToSignedUrl(prep.path, prep.token, file, {
-        contentType: file.type || undefined,
-      });
-      if (upErr) throw new Error(upErr.message);
-      await post({
-        action: "finalize",
-        path: prep.path,
+      await uploadDocument(file, {
         folder: targetFolder,
-        fileName: file.name,
         title: title || (replacing ? replacing.title : undefined),
-        replacesId: replacing?.id ?? null,
+        replacesId: replacing?.id,
         link: replacing ? null : targetBody(linkTarget),
       });
       setFile(null);
